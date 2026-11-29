@@ -368,15 +368,15 @@ test.describe("Round CC · 用量页", () => {
     await expect(cards.nth(0)).toHaveAttribute(
       "aria-label",
       // Round GG 的 G8 在卡片 aria 末尾追加了季节性，活跃时间也随 now 漂。
-      /^alpha：2 个会话，53,900 token，成本 \$0\.25，最近活跃 (刚刚|\d+分钟前|\d+小时前|昨天|\d+天前)(，季节性：.*)?$/
+      /^alpha：2 个会话，53,900 token，成本 \$0\.25，最近活跃 (刚刚|\d+ 分钟前|\d+ 小时前|昨天|\d+ 天前|\d{1,2}-\d{1,2}|\d{4}-\d{2}-\d{2})(，季节性：.*)?$/
     );
     await expect(cards.nth(1)).toHaveAttribute(
       "aria-label",
-      /^beta：1 个会话，6,900 token，成本 \$0\.07，最近活跃 (刚刚|\d+分钟前|\d+小时前|昨天|\d+天前)(，季节性：.*)?$/
+      /^beta：1 个会话，6,900 token，成本 \$0\.07，最近活跃 (刚刚|\d+ 分钟前|\d+ 小时前|昨天|\d+ 天前|\d{1,2}-\d{1,2}|\d{4}-\d{2}-\d{2})(，季节性：.*)?$/
     );
     await expect(cards.nth(2)).toHaveAttribute(
       "aria-label",
-      /^gamma：1 个会话，2,250 token，成本 \$0\.03，最近活跃 (刚刚|\d+分钟前|\d+小时前|昨天|\d+天前)(，季节性：.*)?$/
+      /^gamma：1 个会话，2,250 token，成本 \$0\.03，最近活跃 (刚刚|\d+ 分钟前|\d+ 小时前|昨天|\d+ 天前|\d{1,2}-\d{1,2}|\d{4}-\d{2}-\d{2})(，季节性：.*)?$/
     );
     // 每张卡都有 14 天走势；三种项目不能画成同一张图。
     for (let index = 0; index < 3; index += 1) {
