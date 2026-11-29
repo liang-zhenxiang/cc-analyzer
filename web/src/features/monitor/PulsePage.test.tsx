@@ -227,11 +227,14 @@ describe("PulsePage 活跃会话", () => {
   it("行内文案说「多久前有新记录」，不给「正在运行」的断言", () => {
     mockFeed({
       snapshot: buildSnapshot(NOW, [
-        { mtimeMs: NOW - 12_000, records: [], title: "刚写的会话" }
+        { mtimeMs: NOW - 12_000, records: [], title: "刚写的会话" },
+        { mtimeMs: NOW - 8 * 60_000, records: [], title: "八分钟前的会话" }
       ])
     });
     render(<PulsePage />);
+    // 秒级档保留；分钟及以上走统一的 `formatRelativeTime`（带空格，Issue #400）。
     expect(screen.getByText("12 秒前有新记录")).toBeInTheDocument();
+    expect(screen.getByText("8 分钟前有新记录")).toBeInTheDocument();
     expect(
       screen.getByText("只陈述「多久前有新记录」，不代表会话正在运行。")
     ).toBeInTheDocument();

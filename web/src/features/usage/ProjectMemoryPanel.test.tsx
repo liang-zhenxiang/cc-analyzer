@@ -148,7 +148,7 @@ describe("ProjectMemoryPanel · 三个区块", () => {
     const head = within(header());
     expect(head.getByText("12")).toBeInTheDocument();
     expect(head.getByText("1.2M")).toBeInTheDocument();
-    expect(head.getByText("2小时前")).toBeInTheDocument();
+    expect(head.getByText("2 小时前")).toBeInTheDocument();
 
     for (const title of ["常用命令", "热文件", "坑与恢复"]) {
       expect(screen.getByRole("heading", { level: 3, name: title })).toBeInTheDocument();

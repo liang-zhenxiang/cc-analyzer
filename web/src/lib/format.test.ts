@@ -115,13 +115,43 @@ describe("format helpers", () => {
     expect(formatFullDate(new Date(2026, 4, 31).getTime())).toBe("2026-05-31");
   });
 
-  it("formats relative time labels for the session list", () => {
-    const now = Date.UTC(2026, 8, 23, 12, 0, 0);
-    expect(formatRelativeTime(now - 30_000, now)).toBe("刚刚");
-    expect(formatRelativeTime(now - 5 * 60_000, now)).toBe("5分钟前");
-    expect(formatRelativeTime(now - 3 * 3_600_000, now)).toBe("3小时前");
-    expect(formatRelativeTime(now - 26 * 3_600_000, now)).toBe("昨天");
-    expect(formatRelativeTime(now - 3 * 86_400_000, now)).toBe("3天前");
+  it("formats relative time through one shared set of tiers", () => {
+    // 本地构造本地读：日期分支断言不受运行时区影响。
+    const now = new Date(2026, 8, 23, 12, 0, 0).getTime();
+    const MIN = 60_000;
+    const HOUR = 3_600_000;
+    const DAY = 86_400_000;
+
+    // 60 秒是「刚刚」与分钟档的分界；未来时间戳（时钟偏差）也归「刚刚」。
+    expect(formatRelativeTime(now - 59_000, now)).toBe("刚刚");
+    expect(formatRelativeTime(now + 10_000, now)).toBe("刚刚");
+    expect(formatRelativeTime(now - 60_000, now)).toBe("1 分钟前");
+
+    // 分钟 → 小时：59 分钟仍按分钟，60 分钟换小时。
+    expect(formatRelativeTime(now - 59 * MIN, now)).toBe("59 分钟前");
+    expect(formatRelativeTime(now - 60 * MIN, now)).toBe("1 小时前");
+
+    // 小时 → 天：23h59m 仍是小时，24 小时整单独说「昨天」。
+    expect(formatRelativeTime(now - (23 * HOUR + 59 * MIN), now)).toBe("23 小时前");
+    expect(formatRelativeTime(now - 24 * HOUR, now)).toBe("昨天");
+    expect(formatRelativeTime(now - 47 * HOUR, now)).toBe("昨天");
+    expect(formatRelativeTime(now - 48 * HOUR, now)).toBe("2 天前");
+
+    // 7 天是「N 天前」与日期的分界；同年日期不补年份、不补零。
+    expect(formatRelativeTime(now - 6 * DAY, now)).toBe("6 天前");
+    expect(formatRelativeTime(now - 7 * DAY, now)).toBe("9-16");
+    expect(formatRelativeTime(new Date(2026, 0, 5, 9, 0).getTime(), now)).toBe("1-5");
+
+    // 跨年必须补年份：只写 `12-29` 在 1 月看会被当成本月。
+    expect(formatRelativeTime(new Date(2025, 11, 29, 9, 0).getTime(), now)).toBe(
+      "2025-12-29"
+    );
+
+    // 非法输入不编造一个时间。
+    expect(formatRelativeTime(0, now)).toBe("-");
+    expect(formatRelativeTime(-1, now)).toBe("-");
+    expect(formatRelativeTime(Number.NaN, now)).toBe("-");
+    expect(formatRelativeTime(Number.POSITIVE_INFINITY, now)).toBe("-");
   });
 
   it("buckets sessions by calendar day", () => {

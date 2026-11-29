@@ -58,7 +58,7 @@ describe("FreshnessBadge（E9）", () => {
     expect(badgeOf(at60.container).textContent).toBe("数据截至 13:32（1 小时前）");
   });
 
-  it("23 小时 → 小时；24 小时 → 天", () => {
+  it("23 小时 → 小时；24 小时 → 昨天", () => {
     const at23 = render(
       <FreshnessBadge now={NOW} lastRecordAt={NOW - 23 * 60 * MIN} lastScanAt={NOW - 23 * 60 * MIN} />
     );
@@ -67,7 +67,7 @@ describe("FreshnessBadge（E9）", () => {
     const at24 = render(
       <FreshnessBadge now={NOW} lastRecordAt={NOW - 24 * 60 * MIN} lastScanAt={NOW - 24 * 60 * MIN} />
     );
-    expect(badgeOf(at24.container).textContent).toBe("数据截至 14:32（1 天前）");
+    expect(badgeOf(at24.container).textContent).toBe("数据截至 14:32（昨天）");
   });
 
   it("6 天 → 天；7 天 → 日期（同年只写 M-D）", () => {

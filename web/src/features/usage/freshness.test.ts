@@ -21,6 +21,12 @@ describe("freshness · 无数据", () => {
     expect(badge.staleness).toBe("unknown");
     expect(badge.hint).toBe("上次扫描 3 分钟前，但没有读到任何记录");
   });
+
+  it("hint 的「多久前」走统一分档：超过一天说「昨天」，不再印几千分钟", () => {
+    // 30 小时前扫过：统一函数把 24~48 小时折成「昨天」（Issue #400）。
+    const badge = freshnessOf(NOW, null, NOW - 30 * 60 * MIN);
+    expect(badge.hint).toBe("上次扫描 昨天，但没有读到任何记录");
+  });
 });
 
 describe("freshness · 分级边界", () => {

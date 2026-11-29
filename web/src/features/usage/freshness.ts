@@ -12,11 +12,15 @@
  * - hint 按 staleness 与 lastScanAt 拼：stale 且扫描比记录新 →「正在变化
  *   或等待刷新」类；stale 且扫描也旧 →「可能已停止记录」类；fresh 时给
  *   轻提示或空串。null 的 lastScanAt 各自降级，不编造。
+ * - hint 里的「多久之前」走 `formatRelativeTime`（Issue #400）：这句话出现
+ *   在别处时，同一时刻必须说同一个答案。
  * - HH:MM 用本地时区、`Date.getHours/getMinutes` 手动拼（formatClock 同款
  *   手法）而不是 Intl.DateTimeFormat：徽章要的是「运行机器的本地钟面」，
  *   getHours 天然就是本地时区，且与项目里 formatDayLabel/formatClock 的
  *   全部时间标签保持同一实现路线（无 locale 依赖、输出恒定，e2e 断言不漂）。
  */
+
+import { formatRelativeTime } from "../../lib/format";
 
 export type FreshnessBadgeModel = {
   /** 「数据截至 HH:MM」或「暂无数据」。 */
@@ -53,7 +57,7 @@ export function freshnessOf(
       staleness: "unknown",
       hint: lastScanAt === null
         ? "还没有扫描过会话目录"
-        : `上次扫描 ${minutesBetween(lastScanAt, now)} 分钟前，但没有读到任何记录`
+        : `上次扫描 ${formatRelativeTime(lastScanAt, now)}，但没有读到任何记录`
     };
   }
 
@@ -67,7 +71,7 @@ export function freshnessOf(
       staleness: "fresh",
       hint: lastScanAt === null
         ? ""
-        : `上次扫描 ${minutesBetween(lastScanAt, now)} 分钟前`
+        : `上次扫描 ${formatRelativeTime(lastScanAt, now)}`
     };
   }
 
@@ -79,7 +83,7 @@ export function freshnessOf(
       label,
       minutesAgo,
       staleness: "stale",
-      hint: `上次扫描 ${minutesBetween(lastScanAt, now)} 分钟前，正在变化或等待刷新`
+      hint: `上次扫描 ${formatRelativeTime(lastScanAt, now)}，正在变化或等待刷新`
     };
   }
   // 扫描比记录还旧（或没有扫描时刻）：连扫描都没跟上，提示用户刷新。
@@ -89,7 +93,7 @@ export function freshnessOf(
     staleness: "stale",
     hint: lastScanAt === null
       ? "记录已有一会儿了，建议重新扫描"
-      : `上次扫描 ${minutesBetween(lastScanAt, now)} 分钟前，早于最后一条记录，建议重新扫描`
+      : `上次扫描 ${formatRelativeTime(lastScanAt, now)}，早于最后一条记录，建议重新扫描`
   };
 }
 

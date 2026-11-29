@@ -164,19 +164,35 @@ export function formatFullDate(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** Relative time labels for the session list (刚刚 / N 分钟前 / 更早). */
+/**
+ * 「多久之前」的唯一实现（Issue #400）：会话列表、会话头、搜索结果、项目卡、
+ * 数据新鲜度徽章都走这里。同一个界面里出现「3分钟前」与「3 分钟前」两种写法、
+ * 或者跨年时一处说 `2025-12-31` 另一处只说 `12-31`，都会让人怀疑读的是两份数据。
+ *
+ * 分档以「人一眼能换算成时间」为准，不按精度堆砌：
+ * - 60 秒内（含未来时间戳——时钟偏差不该印成负数）→「刚刚」；
+ * - 60 分钟内给分钟、24 小时内给小时，对应「本次会话」与「今天」两种判断；
+ * - 1 天单独说「昨天」：人话比「1 天前」直接；
+ * - 2~6 天给天数；再旧就印日期——「7 天前」与「3 周前」对判断「还能不能用」
+ *   已经没有区别，日期反而能直接对上日历；
+ * - 日期跨年时补全年份：只写 `1-5` 在 12 月看会被读成今年 1 月 5 日。
+ *
+ * 数字与单位之间留空格（「5 分钟前」），与全站中文排版一致。
+ * 非法输入（0 / 负数 / NaN）返回 `-`，不编造一个时间。
+ */
 export function formatRelativeTime(ms: number, now = Date.now()): string {
-  if (!ms || ms < 0) return "-";
+  if (!Number.isFinite(ms) || ms <= 0) return "-";
   const diff = now - ms;
-  if (diff < 0 || diff < 60_000) return "刚刚";
+  if (diff < 60_000) return "刚刚";
   const minutes = Math.floor(diff / 60_000);
-  if (minutes < 60) return `${minutes}分钟前`;
+  if (minutes < 60) return `${minutes} 分钟前`;
   const hours = Math.floor(diff / 3_600_000);
-  if (hours < 24) return `${hours}小时前`;
+  if (hours < 24) return `${hours} 小时前`;
   const days = Math.floor(diff / 86_400_000);
   if (days === 1) return "昨天";
-  if (days < 7) return `${days}天前`;
+  if (days < 7) return `${days} 天前`;
   const date = new Date(ms);
+  if (date.getFullYear() !== new Date(now).getFullYear()) return formatFullDate(ms);
   return `${date.getMonth() + 1}-${date.getDate()}`;
 }
 

@@ -96,7 +96,7 @@ describe("ProjectCardsPanel", () => {
     expect(alpha.queryByText("tok")).toBeNull();
     expect(alpha.getByText("$4.50")).toBeInTheDocument();
     expect(alpha.getByText("1 个会话 · 2 条消息")).toBeInTheDocument();
-    expect(alpha.getByText("最近活跃 7小时前")).toBeInTheDocument();
+    expect(alpha.getByText("最近活跃 7 小时前")).toBeInTheDocument();
 
     const beta = within(cardOf("beta"));
     expect(beta.getByText("300,000")).toBeInTheDocument();

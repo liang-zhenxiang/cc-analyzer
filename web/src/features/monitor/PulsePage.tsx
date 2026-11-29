@@ -4,7 +4,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { Panel } from "../../components/Panel";
 import { Skeleton, SkeletonBar } from "../../components/Skeleton";
-import { formatClock, formatDurationCompact, formatProjectPath, formatRate, formatTokenCount } from "../../lib/format";
+import { formatClock, formatDurationCompact, formatProjectPath, formatRate, formatRelativeTime, formatTokenCount } from "../../lib/format";
 import { billingReadoutsOf, type BillingWindowReadouts } from "../usage/billingReadouts";
 import { burnRateOf, isWindowClosed, predictLimitReach } from "../usage/billingWindow";
 import { usePlan } from "../usage/planLimits";
@@ -67,11 +67,18 @@ function usePageVisible(): boolean {
   return visible;
 }
 
-/** 「N 秒 / N 分钟前有新记录」——行里唯一一句完整事实，也是字形的文字等价物。 */
-function recencyText(ageMs: number): string {
+/**
+ * 「N 秒 / N 分钟前有新记录」——行里唯一一句完整事实，也是字形的文字等价物。
+ *
+ * 这是**秒级 recency 读数**，不是通用相对时间：实时脉搏的「刚刚有记录」
+ * 与「12 秒前有记录」在判断会话是否还在动时价值不同，把 5 秒前压成「刚刚」
+ * 会抹掉这一档。因此 60 秒内保留秒级；分钟及以上与全站共用
+ * `formatRelativeTime`（Issue #400），不另留一套分钟逻辑。
+ */
+function recencyText(ageMs: number, now: number): string {
   const seconds = Math.floor(ageMs / 1000);
   if (seconds < 60) return `${seconds} 秒前有新记录`;
-  return `${Math.floor(seconds / 60)} 分钟前有新记录`;
+  return `${formatRelativeTime(now - ageMs, now)}有新记录`;
 }
 
 function PulseFeedView({
@@ -286,7 +293,7 @@ function PulsePanels({
                     <span className={styles.sessionProject}>
                       {formatProjectPath(row.projectLabel)}
                     </span>
-                    <span className={styles.sessionAge}>{recencyText(row.ageMs)}</span>
+                    <span className={styles.sessionAge}>{recencyText(row.ageMs, now)}</span>
                   </button>
                 </li>
               ))}
