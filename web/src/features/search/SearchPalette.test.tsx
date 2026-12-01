@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -259,8 +259,12 @@ describe("SearchPalette", () => {
     renderPalette();
     await userEvent.type(inputOf(), "不存在的词");
     await waitFor(() =>
-      expect(screen.getByText(/^没有匹配的记录 · 已索引 [\d,]+ 条$/)).toBeInTheDocument()
+      expect(screen.getByRole("status").textContent).toMatch(
+        /^没有匹配的记录 · 已索引 [\d,]+ 条$/
+      )
     );
+    // 默认筛选下的零命中是 zero，不是「筛选后零命中」。
+    expect(screen.getByRole("status")).toHaveAttribute("data-state", "zero");
   });
 
   it("命中摘要里没有转义字节，按屏幕上看到的字能读到正文", async () => {
@@ -378,7 +382,12 @@ describe("来源过滤器", () => {
     await userEvent.click(chipOf("全部"));
     expect(chipOf("全部")).toHaveAttribute("aria-pressed", "false");
     await waitFor(() => expect(rows()).toHaveLength(0));
-    await waitFor(() => expect(screen.getByText(/^没有匹配的记录 · 已索引 /)).toBeInTheDocument());
+    // 来源不是五档全选 = 筛选非默认：这是「筛选后零命中」，不是「没有匹配的记录」。
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveAttribute("data-state", "filtered-zero")
+    );
+    expect(screen.getByRole("status").textContent).toBe("当前筛选下没有命中");
+    expect(screen.getByRole("button", { name: "清除筛选" })).toBeInTheDocument();
 
     await userEvent.click(chipOf("全部"));
     expect(chipOf("全部")).toHaveAttribute("aria-pressed", "true");
@@ -557,5 +566,461 @@ describe("I7 保存的搜索", () => {
     await user.click(screen.getByRole("button", { name: "删除保存的搜索 构建排查" }));
     expect(savedCards()).toHaveLength(0);
     expect(JSON.parse(window.localStorage.getItem("cca-saved-searches") ?? "[]")).toEqual([]);
+  });
+});
+
+/**
+ * 搜索 2.0（#408）的分布带与筛选。
+ *
+ * 夹具跨六个本地自然日、三个项目：alpha 今天 2 条、-1 一条、-3 一条、-2 一条
+ * 报错、-40 一条；beta -10 两条、-200 一条；gamma -200 一条。时间戳放在本地
+ * 正午，避免日界抖动。所有断言走 data-probe / role / 可访问名，CSS 类名不进断言。
+ */
+const DIST_QUERY = "distneedle";
+const DIST_ALPHA = `${PROJECTS_ROOT}/-repo-d-alpha/alpha.jsonl`;
+const DIST_BETA = `${PROJECTS_ROOT}/-repo-d-beta/beta.jsonl`;
+const DIST_GAMMA = `${PROJECTS_ROOT}/-repo-d-gamma/gamma.jsonl`;
+
+function atLocalDay(offset: number, second = 0): Date {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  date.setHours(12, 0, second, 0);
+  return date;
+}
+
+function isoLocalDay(offset: number): string {
+  const date = atLocalDay(offset);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function distMessage(id: string, text: string, at: Date): string {
+  return JSON.stringify({
+    type: "user",
+    timestamp: at.toISOString(),
+    uuid: id,
+    message: { role: "user", content: text }
+  });
+}
+
+/** 一次失败的工具调用：错误正文只在 error 档出现，供三者交集断言。 */
+function distError(id: string, text: string, at: Date): string[] {
+  return [
+    JSON.stringify({
+      type: "assistant",
+      timestamp: at.toISOString(),
+      uuid: `${id}-use`,
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: `tool-${id}`, name: "Bash", input: { command: "false" } }]
+      }
+    }),
+    JSON.stringify({
+      type: "user",
+      timestamp: at.toISOString(),
+      uuid: `${id}-res`,
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: `tool-${id}`, is_error: true, content: text }]
+      }
+    })
+  ];
+}
+
+function jsonl(lines: string[]): string {
+  return `${lines.join("\n")}\n`;
+}
+
+const DIST_FILES: Record<string, string> = {
+  [DIST_ALPHA]: jsonl([
+    distMessage("da-0", `${DIST_QUERY} alpha today a`, atLocalDay(0, 0)),
+    distMessage("da-1", `${DIST_QUERY} alpha today b`, atLocalDay(0, 1)),
+    distMessage("da-2", `${DIST_QUERY} alpha yesterday`, atLocalDay(-1)),
+    distMessage("da-3", `${DIST_QUERY} alpha three days ago`, atLocalDay(-3)),
+    distMessage("da-4", `${DIST_QUERY} alpha forty days ago`, atLocalDay(-40)),
+    ...distError("da-err", `${DIST_QUERY} alpha failed command`, atLocalDay(-2))
+  ]),
+  [DIST_BETA]: jsonl([
+    distMessage("db-0", `${DIST_QUERY} beta ten a`, atLocalDay(-10)),
+    distMessage("db-1", `${DIST_QUERY} beta ten b`, atLocalDay(-10, 1)),
+    distMessage("db-2", `${DIST_QUERY} beta old`, atLocalDay(-200))
+  ]),
+  [DIST_GAMMA]: jsonl([distMessage("dg-0", `${DIST_QUERY} gamma old`, atLocalDay(-200))])
+};
+
+const statusOf = () => screen.getByRole("status");
+const bandOf = () => document.querySelector<HTMLElement>('[data-probe="search-distribution"]');
+const barsOf = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-probe="search-dist-bar"]')
+];
+const slotsOf = () => [
+  ...document.querySelectorAll<HTMLElement>('[data-probe="search-dist-slot"]')
+];
+const timeRadioOf = (value: string) =>
+  document.querySelector<HTMLElement>(`[data-probe="search-time"] [data-value="${value}"]`);
+const modeRadioOf = (value: string) =>
+  document.querySelector<HTMLElement>(`[data-probe="search-dist-mode"] [data-value="${value}"]`);
+const dayBarOf = (offset: number) =>
+  document.querySelector<HTMLElement>(
+    `[data-probe="search-dist-bar"][data-day="${isoLocalDay(offset)}"]`
+  );
+const captionOf = () =>
+  document.querySelector<HTMLElement>('[data-probe="search-dist-caption"]');
+
+async function searchDistribution() {
+  await userEvent.type(inputOf(), DIST_QUERY);
+  await waitFor(() => expect(bandOf()).not.toBeNull());
+}
+
+describe("搜索 2.0 · 筛选与分布带", () => {
+  beforeEach(() => {
+    sharedSearchIndex.clear();
+    window.localStorage.clear();
+  });
+
+  it("默认：全部时间 / 全部项目 / 按天，无查询时没有分布带", () => {
+    renderPalette(DIST_FILES);
+    expect(screen.getByRole("radio", { name: "全部时间" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByLabelText("按项目过滤搜索结果")).toHaveValue("");
+    expect(bandOf()).toBeNull();
+  });
+
+  it("有查询且有命中 → 分布带出现；7 / 30 / 90 天的槽位数为 7 / 30 / 45", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+
+    expect(bandOf()).toHaveAttribute("data-mode", "day");
+    expect(bandOf()).toHaveAttribute("data-total", "10");
+    // 全部时间：命中跨度 -200…今天 = 201 天 → 每柱 4 天、51 个槽位。
+    expect(bandOf()).toHaveAttribute("data-buckets", "51");
+    expect(captionOf()!.textContent).toContain("每柱 4 天");
+
+    await userEvent.click(timeRadioOf("7")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "7"));
+    expect(barsOf().length + slotsOf().length).toBe(7);
+    expect(statusOf().textContent).toBe("5 条命中 · 已索引 10 条");
+
+    await userEvent.click(timeRadioOf("30")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "30"));
+    expect(statusOf().textContent).toBe("7 条命中 · 已索引 10 条");
+
+    await userEvent.click(timeRadioOf("90")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "45"));
+    expect(statusOf().textContent).toBe("8 条命中 · 已索引 10 条");
+    expect(captionOf()!.textContent).toContain("每柱 2 天");
+  });
+
+  it("近 30 天点今天那根柱 → span 时间档、该柱选中；再点恢复", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.click(timeRadioOf("30")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "30"));
+
+    await userEvent.click(dayBarOf(0)!);
+    await waitFor(() => expect(timeRadioOf("span")).not.toBeNull());
+    expect(timeRadioOf("span")).toHaveAttribute("aria-checked", "true");
+    // 可访问名带「当前自定义区间：」前缀，可见文案是 M/D。
+    expect(timeRadioOf("span")!.textContent).toContain("当前自定义区间：");
+    expect(dayBarOf(0)).toHaveAttribute("data-selected", "true");
+    expect(bandOf()).toHaveAttribute("data-total", "2");
+    expect(statusOf().textContent).toBe("2 条命中 · 已索引 10 条");
+    expect(rows()).toHaveLength(2);
+
+    await userEvent.click(dayBarOf(0)!);
+    await waitFor(() => expect(timeRadioOf("span")).toBeNull());
+    expect(timeRadioOf("30")).toHaveAttribute("aria-checked", "true");
+    expect(bandOf()).toHaveAttribute("data-buckets", "30");
+    expect(statusOf().textContent).toBe("7 条命中 · 已索引 10 条");
+  });
+
+  it("多日桶收窄后展开成逐日柱、没有任何柱选中；再点一天才选中", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.click(timeRadioOf("90")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "45"));
+
+    // -40 那天的桶从 -41 起，覆盖 -41 与 -40 两天。
+    await userEvent.click(dayBarOf(-41)!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "2"));
+    expect(timeRadioOf("span")!.textContent).toContain("–");
+    expect(barsOf().some((bar) => bar.getAttribute("data-selected") === "true")).toBe(false);
+    // 桶内逐日展开：-41 零命中是槽位，-40 是柱。
+    expect(dayBarOf(-40)).not.toBeNull();
+    expect(
+      document.querySelector(`[data-probe="search-dist-slot"][data-day="${isoLocalDay(-41)}"]`)
+    ).not.toBeNull();
+
+    await userEvent.click(dayBarOf(-40)!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "1"));
+    expect(dayBarOf(-40)).toHaveAttribute("data-selected", "true");
+
+    await userEvent.click(dayBarOf(-40)!);
+    await waitFor(() => expect(timeRadioOf("span")).toBeNull());
+    expect(timeRadioOf("90")).toHaveAttribute("aria-checked", "true");
+    expect(bandOf()).toHaveAttribute("data-buckets", "45");
+  });
+
+  it("零命中的日槽位不是按钮，点了不会把分布带弄消失", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.click(timeRadioOf("30")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "30"));
+
+    const empty = document.querySelector<HTMLElement>(
+      `[data-probe="search-dist-slot"][data-day="${isoLocalDay(-5)}"]`
+    );
+    expect(empty).not.toBeNull();
+    expect(empty!.tagName).toBe("DIV");
+    fireEvent.click(empty!);
+
+    expect(timeRadioOf("span")).toBeNull();
+    expect(bandOf()).toHaveAttribute("data-buckets", "30");
+  });
+
+  it("按项目：3 段；点 alpha 段收窄到该项目，再点取消", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.click(modeRadioOf("project")!);
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-probe="search-dist-segment"]')).toHaveLength(3)
+    );
+
+    const segments = () => [
+      ...document.querySelectorAll<HTMLElement>('[data-probe="search-dist-segment"]')
+    ];
+    // 计数降序：alpha 6、beta 3、gamma 1。
+    expect(segments().map((node) => node.getAttribute("data-project"))).toEqual([
+      "-repo-d-alpha",
+      "-repo-d-beta",
+      "-repo-d-gamma"
+    ]);
+    expect(segments()[0].getAttribute("aria-label")).toContain(
+      "repo-d-alpha，6 条命中，占 60%"
+    );
+
+    await userEvent.click(segments()[0]);
+    await waitFor(() => expect(screen.getByLabelText("按项目过滤搜索结果")).toHaveValue("-repo-d-alpha"));
+    expect(screen.getAllByRole("heading").map((node) => node.textContent)).toEqual([
+      "repo-d-alpha"
+    ]);
+    expect(segments()).toHaveLength(1);
+    expect(segments()[0]).toHaveAttribute("data-selected", "true");
+    expect(bandOf()).toHaveAttribute("data-total", "6");
+
+    await userEvent.click(segments()[0]);
+    await waitFor(() => expect(segments()).toHaveLength(3));
+    expect(screen.getByLabelText("按项目过滤搜索结果")).toHaveValue("");
+  });
+
+  it("项目筛选 + 按天：天柱计数之和等于状态 total", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.selectOptions(
+      screen.getByLabelText("按项目过滤搜索结果"),
+      "-repo-d-alpha"
+    );
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-total", "6"));
+
+    const sum = barsOf().reduce(
+      (total, bar) => total + Number(bar.getAttribute("data-count")),
+      0
+    );
+    expect(sum).toBe(6);
+    expect(statusOf().textContent).toBe("6 条命中 · 已索引 10 条");
+  });
+
+  it("来源 + 时间 + 项目是交集：错误档 + 近 7 天 + alpha 只剩那一条报错", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+
+    await userEvent.click(chipOf("全部"));
+    await userEvent.click(chipOf("错误"));
+    await userEvent.click(timeRadioOf("7")!);
+    await userEvent.selectOptions(
+      screen.getByLabelText("按项目过滤搜索结果"),
+      "-repo-d-alpha"
+    );
+
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-total", "1"));
+    expect(statusOf().textContent).toBe("1 条命中 · 已索引 10 条");
+    const remaining = rows();
+    expect(remaining).toHaveLength(1);
+    expect(
+      remaining[0].querySelector("[data-probe='search-source']")!.getAttribute("data-source")
+    ).toBe("error");
+    expect(screen.getAllByRole("heading").map((node) => node.textContent)).toEqual([
+      "repo-d-alpha"
+    ]);
+  });
+
+  it("键盘：带内一个 Tab 止点，←/→ 只移动焦点，Enter 才应用；Home/End 到首末非空柱", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    await userEvent.click(timeRadioOf("90")!);
+    await waitFor(() => expect(bandOf()).toHaveAttribute("data-buckets", "45"));
+
+    const roving = barsOf().filter((bar) => bar.tabIndex === 0);
+    expect(roving).toHaveLength(1);
+    // 默认落点是最后一根有命中的柱（最近）。
+    expect(roving[0]).toBe(barsOf()[barsOf().length - 1]);
+
+    const bars = barsOf();
+    const before = statusOf().textContent;
+    // Tab 进入时焦点落在 roving 柱（最后一根非空柱）；方向键环绕移动。
+    roving[0].focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(bars[0]);
+    expect(statusOf().textContent).toBe(before);
+
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(bars[bars.length - 1]);
+    await userEvent.keyboard("{Home}");
+    expect(document.activeElement).toBe(bars[0]);
+    await userEvent.keyboard("{End}");
+    expect(document.activeElement).toBe(bars[bars.length - 1]);
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(statusOf().textContent).not.toBe(before));
+    // 桶内第一天可能零命中：焦点落在收窄后第一根非空柱，而不是 body。
+    expect(document.activeElement).toBeInstanceOf(HTMLButtonElement);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("三种空态分开：无查询 idle / 默认筛选 zero / 筛选后 filtered-zero 并能清除", async () => {
+    renderPalette(DIST_FILES);
+    expect(statusOf()).toHaveAttribute("data-state", "idle");
+    expect(bandOf()).toBeNull();
+
+    await userEvent.type(inputOf(), "zzz-绝不存在");
+    await waitFor(() => expect(statusOf()).toHaveAttribute("data-state", "zero"));
+    expect(bandOf()).toBeNull();
+    expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
+
+    await userEvent.clear(inputOf());
+    await userEvent.type(inputOf(), DIST_QUERY);
+    await waitFor(() => expect(bandOf()).not.toBeNull());
+    await userEvent.click(timeRadioOf("7")!);
+    await userEvent.selectOptions(
+      screen.getByLabelText("按项目过滤搜索结果"),
+      "-repo-d-gamma"
+    );
+    await waitFor(() => expect(statusOf()).toHaveAttribute("data-state", "filtered-zero"));
+    expect(statusOf().textContent).toBe("当前筛选下没有命中");
+    expect(bandOf()).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(inputOf()).toHaveFocus();
+    expect(screen.getByLabelText("按项目过滤搜索结果")).toHaveValue("");
+    expect(screen.getByRole("radio", { name: "全部时间" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "全部时间" })).toHaveAttribute(
+        "aria-checked",
+        "true"
+      )
+    );
+    await waitFor(() => expect(statusOf()).toHaveAttribute("data-state", "hits"));
+    expect(bandOf()).not.toBeNull();
+  });
+
+  it("分布口径不改变结果：按天 / 按项目切换，结果行数不变", async () => {
+    renderPalette(DIST_FILES);
+    await searchDistribution();
+    const afterDay = rows().length;
+    await userEvent.click(modeRadioOf("project")!);
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-probe="search-dist-segment"]')).toHaveLength(3)
+    );
+    expect(rows()).toHaveLength(afterDay);
+  });
+
+  it("浮层 keydown 不吞原生 select 的 ↑/↓", async () => {
+    renderPalette(DIST_FILES);
+    const select = screen.getByLabelText("按项目过滤搜索结果");
+    select.focus();
+    const event = createEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent(select, event);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("50 条上限：状态用分布 total 而不是被截断的结果数", async () => {
+    const lines = Array.from({ length: 60 }, (_, index) =>
+      distMessage(`many-${index}`, `${DIST_QUERY} 批量 ${index}`, atLocalDay(0, index))
+    );
+    renderPalette({
+      [`${PROJECTS_ROOT}/-repo-d-many/many.jsonl`]: jsonl(lines)
+    });
+    await searchDistribution();
+
+    expect(statusOf().textContent).toBe("60 条命中（显示前 50 条） · 已索引 60 条");
+    expect(rows()).toHaveLength(50);
+    expect(bandOf()).toHaveAttribute("data-total", "60");
+    expect(bandOf()).toHaveAttribute("data-buckets", "1");
+    expect(barsOf()[0]).toHaveAttribute("data-count", "60");
+  });
+});
+
+/**
+ * 分布带的颜色纪律：整块只允许一个图表色相，选中才引入强调色。
+ * 这些断言剥掉注释再查，注释里写「不许 --danger」不能把断言喂绿。
+ */
+describe("搜索 2.0 · 分布带 CSS 不变量", () => {
+  const read = (name: string) =>
+    readFileSync(resolve(process.cwd(), "src/features/search", name), "utf8").replace(
+      /\/\*[\s\S]*?\*\//g,
+      ""
+    );
+  const distCss = read("SearchDistribution.module.css");
+  const paletteCss = read("SearchPalette.module.css");
+
+  it("只有一个图表色相：--chart-1 / --chart-1-soft，不借分类色与语义色", () => {
+    expect(distCss).toContain("var(--chart-1)");
+    expect(distCss).toContain("var(--chart-1-soft)");
+    for (const forbidden of [
+      "--chart-2",
+      "--chart-3",
+      "--chart-4",
+      "--chart-5",
+      "--chart-6",
+      "--cat-",
+      "--danger",
+      "--success",
+      "--warning",
+      "color-mix",
+      "opacity"
+    ]) {
+      expect(distCss).not.toContain(forbidden);
+    }
+    expect(distCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  });
+
+  it("几何写死：柱区 30、带高不超过 56、基线用 border-strong、柱高走内联", () => {
+    expect(distCss).toMatch(/\.plot\s*\{[^}]*height:\s*30px/s);
+    expect(distCss).toMatch(/\.plotDay::after\s*\{[^}]*background:\s*var\(--border-strong\)/s);
+    expect(distCss).not.toMatch(/\.bar\s*\{[^}]*height\s*:/s);
+    expect(distCss).not.toMatch(/height:\s*(5[7-9]|[6-9]\d)px/);
+  });
+
+  it("焦点环画在控件内部，不会被带的内距裁掉", () => {
+    expect(distCss).toMatch(
+      /\.barSlot:focus-visible\s*\{[^}]*outline-offset:\s*var\(--focus-ring-inset\)/s
+    );
+    expect(distCss).toMatch(
+      /\.segment:focus-visible\s*\{[^}]*outline-offset:\s*var\(--focus-ring-inset\)/s
+    );
+  });
+
+  it("面板上限、范围行与状态行按规格收口", () => {
+    expect(paletteCss).toMatch(/\.palette\s*\{[^}]*max-height:\s*min\(78vh,\s*720px\)/s);
+    expect(paletteCss).toMatch(/\.rangeRow\s*\{[^}]*overflow-x:\s*auto/s);
+    expect(paletteCss).toMatch(/\.statusRow\s*\{[^}]*min-height:\s*33px/s);
+    expect(paletteCss).toMatch(/\.projectSelect\s*\{[^}]*appearance:\s*none/s);
+    // 分布带以外也不新增语义色：清除筛选是动作，不是警告。
+    expect(paletteCss).not.toMatch(/\.clearFilters[^}]*--warning/s);
   });
 });
