@@ -495,6 +495,27 @@ The roadmap tracks open issues; each item links to the issue that owns it.
   together
   ([#19](https://github.com/liang-zhenxiang/cc-analyzer/issues/19))
 
+### Up next — the tenth feature pack
+
+Planned after benchmarking ccusage, CodeBurn, opcode and ccstatusline
+([full research](docs/research/competitors-2026-12.md), tracked in
+[#411](https://github.com/liang-zhenxiang/cc-analyzer/issues/411)):
+
+- [ ] Plan profiles 2026-11 — Ultra dropped the 5-hour limit and Fable is
+  capped at half the weekly limit; our presets still say `max20`
+- [ ] Setup-tax audit — what every request carries before you type a word
+  (`api-request-shape` is already in the logs)
+- [ ] Branch and PR cost attribution (`gitBranch` is on every message,
+  `pr-link` is a record type)
+- [ ] Cost-provenance layers — recorded / calculated / estimated / included /
+  unpriced, with their shares
+- [ ] Threshold notifications for the 5-hour and weekly windows
+- [ ] "Why was this session expensive" breakdown
+- [ ] Scheduled auto-archiving
+- [ ] Stable JSON / NDJSON export contract
+- [ ] Codex log ingestion — the first non-Claude data source
+- [ ] Official rate-limit capture via the statusline payload
+
 Have an idea? [Open a feature request](https://github.com/liang-zhenxiang/cc-analyzer/issues/new/choose).
 
 ## Contributing
