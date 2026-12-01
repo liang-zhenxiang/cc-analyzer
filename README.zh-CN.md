@@ -331,6 +331,23 @@ package.json   构建工具链（Tauri CLI）与打包入口
 - [x] **第四批十功能 · 数据实验室** —— 同一份本机日志的十种看法：会话星系、成本地形、最贵时刻名人堂、工具火焰、成本沙盘、工具生态网络、项目文件足迹、对话心跳、每周预算跑道与提示词节奏；全部本地现算、零新增后端命令（随 v0.34.0-beta.1 发布）（[#279](https://github.com/liang-zhenxiang/cc-analyzer/issues/279)）
 - [x] **前端升级到 React 19** —— 已与 `@types/react` / `@types/react-dom` 成套迁移（[#19](https://github.com/liang-zhenxiang/cc-analyzer/issues/19)）
 
+### 下一批 · 第十批十功能
+
+在对标 ccusage、CodeBurn、opcode 与 ccstatusline 之后规划
+（[完整调研](docs/research/competitors-2026-12.md)，跟踪
+[#411](https://github.com/liang-zhenxiang/cc-analyzer/issues/411)）：
+
+- [ ] **计划档案 2026-11** —— Ultra 已取消 5 小时限制、Fable 最多占周限额一半，而我们的预设还写着 `max20`
+- [ ] **请求固定开销审计** —— 你还没输入任何字，每次请求已经带了多少 token（`api-request-shape` 已在日志里）
+- [ ] **分支与 PR 成本归因** —— `gitBranch` 在每条消息上，`pr-link` 是一种记录类型
+- [ ] **成本口径分层** —— 记录 / 计算 / 估算 / 包含 / 无法定价，并给出各自占比
+- [ ] **限额阈值通知** —— 5 小时与周窗口越线时提醒一次
+- [ ] **「这次为什么特别贵」** —— 单会话成本的异常拆解
+- [ ] **定时自动归档**
+- [ ] **稳定的 JSON / NDJSON 导出契约**
+- [ ] **Codex 日志接入** —— 第一个非 Claude 数据源
+- [ ] **官方限额读数** —— 通过 statusline payload 本地捕获
+
 有想法？欢迎
 [提功能请求](https://github.com/liang-zhenxiang/cc-analyzer/issues/new/choose)。
 
