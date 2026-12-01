@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ParsedSession, SessionRecord } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { parseJsonlText } from "../sessions/parseJsonl";
+import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
 import {
   GlobalSearchIndex,
   entryOf,
   entriesOfSession,
+  scanHits,
+  searchDistribution,
   searchEntries,
   snippetOf
 } from "./searchIndex";
@@ -344,5 +347,312 @@ describe("截断与 ANSI 边界", () => {
     const hits = hitsOf(searchEntries(entries, "/etc/hosts"));
     expect(hits.map((h) => h.source)).toEqual(["file-path"]);
     expect(hits[0].haystack).toContain("/etc/hosts");
+  });
+});
+
+// —— 搜索 2.0：时间 / 项目筛选与命中分布 ─────────────────────────────────────
+
+/** 本地时间戳（默认正午，避开日界抖动）；这里只关心日期分量。 */
+const at = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h, 0, 0, 0).getTime();
+
+/** 一条可搜条目：haystack 已小写，与索引构建出的形状一致。 */
+function hitEntry(
+  sessionPath: string,
+  projectLabel: string,
+  recordId: string,
+  timestamp: number,
+  text: string,
+  source: SearchEntry["source"] = "assistant"
+): SearchEntry {
+  return {
+    sessionPath,
+    projectLabel,
+    recordId,
+    timestamp,
+    source,
+    haystack: text.toLowerCase(),
+    text
+  };
+}
+
+const sumCounts = (slots: ReadonlyArray<{ count: number }>): number =>
+  slots.reduce((sum, slot) => sum + slot.count, 0);
+
+/** 「近 7 天」= `[今天零点-6 天, 明天零点)`——含今天、不含明天，与用量页同一段。 */
+function weekOf(now: number): { sinceMs: number; untilMs: number } {
+  const todayStart = dayStartOf(now);
+  return { sinceMs: addLocalDays(todayStart, -6), untilMs: addLocalDays(todayStart, 1) };
+}
+
+describe("搜索筛选：来源 ∩ 时间 ∩ 项目", () => {
+  const now = at(2026, 11, 30, 12);
+  const week = weekOf(now);
+  const entries: SearchEntry[] = [
+    hitEntry("/a.jsonl", "-repo-a", "a-today", at(2026, 11, 30, 9), "needle 今天", "user"),
+    hitEntry("/a.jsonl", "-repo-a", "a-left-edge", week.sinceMs, "needle 窗口左界", "assistant"),
+    hitEntry("/a.jsonl", "-repo-a", "a-too-old", week.sinceMs - 1, "needle 左界前一毫秒", "assistant"),
+    hitEntry("/b.jsonl", "-repo-b", "b-before-until", week.untilMs - 1, "needle 右界前一毫秒", "assistant"),
+    hitEntry("/b.jsonl", "-repo-b", "b-until", week.untilMs, "needle 右界整点", "assistant"),
+    hitEntry("/b.jsonl", "-repo-b", "b-future", at(2027, 3, 1), "needle 未来", "tool-output")
+  ];
+  const ids = (filter?: Parameters<typeof searchEntries>[3]) =>
+    hitsOf(searchEntries(entries, "needle", 50, filter))
+      .map((hit) => hit.recordId)
+      .sort();
+
+  it("sinceMs 含：恰好落在左界的那条进结果", () => {
+    expect(ids({ sinceMs: week.sinceMs })).toEqual([
+      "a-left-edge",
+      "a-today",
+      "b-before-until",
+      "b-future",
+      "b-until"
+    ]);
+  });
+
+  it("untilMs 不含：恰好落在右界的那条不进结果", () => {
+    expect(ids({ untilMs: week.untilMs })).toEqual([
+      "a-left-edge",
+      "a-today",
+      "a-too-old",
+      "b-before-until"
+    ]);
+  });
+
+  it("近 7 天窗口：左右边界都按半开区间裁剪，未来的时间戳不进来", () => {
+    expect(ids(week)).toEqual(["a-left-edge", "a-today", "b-before-until"]);
+    const dist = searchDistribution(entries, "needle", week);
+    expect(dist.total).toBe(3);
+    expect(dist.byDay).toHaveLength(7);
+    expect(sumCounts(dist.byDay)).toBe(3);
+    expect(dist.byDay.some((slot) => slot.count === 0)).toBe(true);
+  });
+
+  it("projectLabels 只留指定项目；空集合等于全筛掉（不是全量降级）", () => {
+    expect(ids({ projectLabels: new Set(["-repo-b"]) })).toEqual([
+      "b-before-until",
+      "b-future",
+      "b-until"
+    ]);
+    expect(ids({ projectLabels: new Set() })).toEqual([]);
+  });
+
+  it("三个筛选取交集，结果与分布计数一致", () => {
+    const filter = {
+      sources: new Set<SearchEntry["source"]>(["assistant"]),
+      ...week,
+      projectLabels: new Set(["-repo-a"])
+    };
+    const groups = searchEntries(entries, "needle", 50, filter);
+    expect(hitsOf(groups).map((hit) => hit.recordId)).toEqual(["a-left-edge"]);
+
+    const dist = searchDistribution(entries, "needle", filter);
+    expect(dist.total).toBe(1);
+    expect(dist.byProject).toEqual([{ projectLabel: "-repo-a", count: 1 }]);
+    expect(sumCounts(dist.byDay)).toBe(1);
+  });
+
+  it("来源筛选行为不变：先过滤再判重，被排除的消息不会占住记录键", () => {
+    const pairs: SearchEntry[] = [
+      hitEntry("/p.jsonl", "-repo-p", "rec-1", at(2026, 11, 30, 9), "needle 消息", "assistant"),
+      hitEntry("/p.jsonl", "-repo-p", "rec-1", at(2026, 11, 30, 9), "needle /repo/p.ts", "file-path")
+    ];
+    expect(
+      hitsOf(searchEntries(pairs, "needle", 50, { sources: new Set(["file-path"]) })).map((hit) => hit.source)
+    ).toEqual(["file-path"]);
+    expect(searchDistribution(pairs, "needle", { sources: new Set(["file-path"]) }).total).toBe(1);
+  });
+});
+
+describe("searchDistribution", () => {
+  const entries: SearchEntry[] = [
+    hitEntry("/a.jsonl", "-alpha", "a1", at(2026, 11, 24, 9), "needle 1", "user"),
+    hitEntry("/a.jsonl", "-alpha", "a2", at(2026, 11, 24, 15), "needle 2"),
+    hitEntry("/a.jsonl", "-alpha", "a3", at(2026, 11, 26, 15), "needle 3"),
+    hitEntry("/b.jsonl", "-beta", "b1", at(2026, 11, 30, 10), "needle 4", "tool-output"),
+    hitEntry("/b.jsonl", "-beta", "b2", at(2026, 11, 26, 10), "needle 5"),
+    hitEntry("/b.jsonl", "-beta", "b3", at(2026, 11, 26, 11), "needle 6")
+  ];
+
+  it("按天聚合：覆盖命中跨度里的每一天，零命中的天也有槽位", () => {
+    const dist = searchDistribution(entries, "needle");
+    expect(dist.total).toBe(6);
+    expect(dist.byDay.map((slot) => slot.count)).toEqual([2, 0, 3, 0, 0, 0, 1]);
+    expect(dist.byDay[0].dayStart).toBe(dayStartOf(at(2026, 11, 24)));
+    expect(dist.byDay.map((slot) => slot.dayStart)).toEqual(
+      Array.from({ length: 7 }, (_, i) => addLocalDays(dayStartOf(at(2026, 11, 24)), i))
+    );
+    expect(sumCounts(dist.byDay)).toBe(dist.total);
+  });
+
+  it("按项目聚合：命中数降序，同数按显示名；只含有命中的项目", () => {
+    const dist = searchDistribution(entries, "needle");
+    expect(dist.byProject).toEqual([
+      { projectLabel: "-alpha", count: 3 },
+      { projectLabel: "-beta", count: 3 }
+    ]);
+    expect(sumCounts(dist.byProject)).toBe(dist.total);
+  });
+
+  it("空查询返回空分布（即使带时间窗口）", () => {
+    const week = weekOf(at(2026, 11, 30));
+    expect(searchDistribution(entries, "", week)).toEqual({ total: 0, byDay: [], byProject: [] });
+    expect(searchDistribution(entries, "   ")).toEqual({ total: 0, byDay: [], byProject: [] });
+  });
+
+  it("零命中：无窗口时没有日槽；有窗口时窗口内每天都是零", () => {
+    expect(searchDistribution(entries, "不存在的词")).toEqual({ total: 0, byDay: [], byProject: [] });
+    const week = weekOf(at(2026, 11, 30));
+    const dist = searchDistribution(entries, "不存在的词", week);
+    expect(dist.total).toBe(0);
+    expect(dist.byDay).toHaveLength(7);
+    expect(dist.byDay.every((slot) => slot.count === 0)).toBe(true);
+    expect(dist.byProject).toEqual([]);
+  });
+
+  it("全部命中在同一天 → 至少一个槽位", () => {
+    const today = [hitEntry("/t.jsonl", "-alpha", "t1", at(2026, 11, 30, 9), "needle a")];
+    const dist = searchDistribution(today, "needle");
+    expect(dist.byDay).toEqual([{ dayStart: dayStartOf(at(2026, 11, 30)), count: 1 }]);
+  });
+
+  it("全部时间：分布域取命中跨度，不从今天往回铺满", () => {
+    const recent = [
+      hitEntry("/r1.jsonl", "-alpha", "d1", at(2026, 11, 28, 9), "needle 1"),
+      hitEntry("/r2.jsonl", "-alpha", "d2", at(2026, 11, 29, 9), "needle 2"),
+      hitEntry("/r3.jsonl", "-alpha", "d3", at(2026, 11, 30, 9), "needle 3")
+    ];
+    expect(searchDistribution(recent, "needle").byDay).toHaveLength(3);
+  });
+
+  it("全部时间：命中断层之间仍保留零命中日槽位", () => {
+    const gap = [
+      hitEntry("/g1.jsonl", "-alpha", "g1", at(2026, 10, 22, 12), "needle 十月"),
+      hitEntry("/g2.jsonl", "-alpha", "g2", at(2026, 12, 1, 12), "needle 十二月")
+    ];
+    const dist = searchDistribution(gap, "needle");
+    // 10/22 → 12/1 共 41 个本地自然日：首末两天各 1 条，中间 39 天为零。
+    expect(dist.byDay).toHaveLength(41);
+    expect(dist.byDay[0].dayStart).toBe(dayStartOf(at(2026, 10, 22)));
+    expect(dist.byDay[40].dayStart).toBe(dayStartOf(at(2026, 12, 1)));
+    expect(dist.byDay.filter((slot) => slot.count > 0)).toHaveLength(2);
+    expect(sumCounts(dist.byDay)).toBe(2);
+  });
+
+  it("全部时间：命中真的跨 201 天时，域就是 201 天——这是命中跨度，不是从今天铺满", () => {
+    const todayStart = dayStartOf(at(2026, 12, 1));
+    const scattered = [0, -1, -3, -10, -40, -200].map((offset, index) =>
+      hitEntry(
+        `/s${index}.jsonl`,
+        "-alpha",
+        `s${index}`,
+        addLocalDays(todayStart, offset) + 12 * 3_600_000,
+        "needle 散布"
+      )
+    );
+    const dist = searchDistribution(scattered, "needle");
+    expect(dist.byDay).toHaveLength(201);
+    expect(dist.byDay[0].dayStart).toBe(addLocalDays(todayStart, -200));
+    expect(dist.byDay[200].dayStart).toBe(todayStart);
+    expect(dist.byDay.filter((slot) => slot.count > 0)).toHaveLength(6);
+  });
+
+  it("不受 50 条结果上限影响：total 与两个聚合都按全部命中算", () => {
+    const many = Array.from({ length: 60 }, (_, i) =>
+      hitEntry(`/many-${i}.jsonl`, "-alpha", `m${i}`, at(2026, 11, 30, 9) + i * 60_000, "needle 批量")
+    );
+    expect(hitsOf(searchEntries(many, "needle", 50))).toHaveLength(50);
+    expect(scanHits(many, "needle")).toHaveLength(60);
+
+    const dist = searchDistribution(many, "needle");
+    expect(dist.total).toBe(60);
+    expect(sumCounts(dist.byDay)).toBe(60);
+    expect(sumCounts(dist.byProject)).toBe(60);
+  });
+
+  it("同一条记录的两条候选只算一次（判重在聚合之前）", () => {
+    const pairs: SearchEntry[] = [
+      hitEntry("/d.jsonl", "-repo-d", "rec-1", at(2026, 11, 30, 9), "needle 消息"),
+      hitEntry("/d.jsonl", "-repo-d", "rec-1", at(2026, 11, 30, 9), "needle /repo/d.ts", "file-path"),
+      hitEntry("/d.jsonl", "-repo-d", "rec-2", at(2026, 11, 30, 10), "needle 另一条", "tool-output")
+    ];
+    const dist = searchDistribution(pairs, "needle");
+    expect(dist.total).toBe(2);
+    expect(sumCounts(dist.byDay)).toBe(2);
+    expect(dist.byProject).toEqual([{ projectLabel: "-repo-d", count: 2 }]);
+    expect(scanHits(pairs, "needle").map((hit) => hit.source)).toEqual(["assistant", "tool-output"]);
+  });
+
+  it("与结果列表同源：未截断时 total === 结果条数", () => {
+    const dist = searchDistribution(entries, "needle");
+    expect(dist.total).toBe(hitsOf(searchEntries(entries, "needle", 1000)).length);
+  });
+
+  it("同一输入两次结果完全一致（顺序也一致）", () => {
+    expect(searchDistribution(entries, "needle")).toEqual(searchDistribution(entries, "needle"));
+  });
+});
+
+describe("跨夏令时：窗口按本地日键推进，不用 +86_400_000", () => {
+  it("美东春季前拨周（2026-03-08）仍是 7 个日键，命中落在正确的日槽", () => {
+    const original = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const now = at(2026, 3, 8, 12);
+      const filter = weekOf(now);
+      const entries = [
+        hitEntry("/dst.jsonl", "-repo-dst", "d1", at(2026, 3, 2, 12), "needle 窗口首日"),
+        hitEntry("/dst.jsonl", "-repo-dst", "d2", now, "needle 今天"),
+        hitEntry("/dst.jsonl", "-repo-dst", "d3", at(2026, 3, 1, 12), "needle 窗口前一天")
+      ];
+      const dist = searchDistribution(entries, "needle", filter);
+      expect(dist.total).toBe(2);
+      expect(dist.byDay).toHaveLength(7);
+      expect(dist.byDay.map((slot) => slot.dayStart)).toEqual(
+        Array.from({ length: 7 }, (_, i) => addLocalDays(filter.sinceMs, i))
+      );
+      expect(dist.byDay[0].count).toBe(1);
+      expect(dist.byDay[6].count).toBe(1);
+
+      // 只有 TZ 切换真的生效时才可能看到 23 小时的那一天；生效即证明日键是
+      // 日历推进而非固定 24 小时——固定 +86400000 的实现在这里会少一天。
+      const dstApplied =
+        new Date(at(2026, 3, 8, 12)).getTimezoneOffset() !==
+        new Date(at(2026, 3, 1, 12)).getTimezoneOffset();
+      if (dstApplied) {
+        // 春季前拨发生在 3/8 凌晨：3/8 零点 → 3/9 零点只有 23 小时。
+        const springForward = dayStartOf(at(2026, 3, 8, 12));
+        expect(addLocalDays(springForward, 1) - springForward).toBe(23 * 3_600_000);
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
+});
+
+describe("GlobalSearchIndex 的分布与项目全集", () => {
+  function indexWithTwoProjects(): GlobalSearchIndex {
+    const index = new GlobalSearchIndex();
+    index.add(
+      meta("/a.jsonl", "-repo-a"),
+      parsed([record("r1", at(2026, 11, 24, 9), "needle one"), record("r2", at(2026, 11, 30, 9), "needle two")])
+    );
+    index.add(meta("/b.jsonl", "-repo-b"), parsed([record("r3", at(2026, 11, 30, 10), "needle three")]));
+    return index;
+  }
+
+  it("distribution 与 search 走同一份条目、同一个 filter", () => {
+    const index = indexWithTwoProjects();
+    const filter = { projectLabels: new Set(["-repo-b"]) };
+    expect(hitsOf(index.search("needle", 50, filter))).toHaveLength(1);
+    const dist = index.distribution("needle", filter);
+    expect(dist.total).toBe(1);
+    expect(dist.byProject).toEqual([{ projectLabel: "-repo-b", count: 1 }]);
+  });
+
+  it("projectLabels 覆盖索引里的全部项目，去重且排序稳定", () => {
+    const index = indexWithTwoProjects();
+    expect(index.projectLabels()).toEqual(["-repo-a", "-repo-b"]);
   });
 });

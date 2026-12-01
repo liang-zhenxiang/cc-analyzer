@@ -10,10 +10,12 @@
   background: var(--overlay);
 }
 
+/* 分布带只在有查询且有命中时占 51px；面板上限提高到 min(78vh, 720px) 正是
+   为这笔固定开销留的余量——最小窗口 640 高时结果区仍有 300px 上下。 */
 .palette {
   display: flex;
   width: min(640px, 100%);
-  max-height: 70vh;
+  max-height: min(78vh, 720px);
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border-strong);
@@ -23,6 +25,7 @@
 }
 
 .input {
+  flex: none;
   padding: var(--sp-2) var(--sp-3);
   border: 0;
   border-bottom: 1px solid var(--border);
@@ -43,6 +46,7 @@
    折成两行会顶掉一屏结果。 */
 .filters {
   display: flex;
+  flex: none;
   flex-wrap: nowrap;
   gap: var(--sp-15);
   overflow-x: auto;
@@ -80,16 +84,152 @@
   outline-offset: var(--focus-ring-offset);
 }
 
-.status {
-  margin: 0;
-  padding: var(--sp-1) var(--sp-3);
+/* 范围行：时间（单选分段）+ 项目（原生 select），两者与来源是交集。
+   各让 33px 内的固定高度；窄面板横向滚动，不折行（折行会顶掉结果）。 */
+.rangeRow {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding: var(--sp-05) var(--sp-3);
   border-bottom: 1px solid var(--border);
+}
+
+.timeGroup {
+  flex: none;
+}
+
+/* 原生 select 保留平台键盘与读屏；右侧 CSS 箭头 5×5。 */
+.projectWrap {
+  position: relative;
+  display: flex;
+  flex: 0 1 168px;
+  min-width: 96px;
+}
+
+.projectWrap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: var(--sp-2);
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--text-tertiary);
+  border-bottom: 1.5px solid var(--text-tertiary);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.projectWrapActive::after {
+  border-color: var(--accent);
+}
+
+.projectSelect {
+  width: 100%;
+  height: var(--control-h);
+  padding: 0 var(--sp-5) 0 var(--sp-2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  appearance: none;
+  cursor: pointer;
+}
+
+/* 选中项目与来源 chip 的选中态同一套语言：accent 边 + accent-soft 底。 */
+.projectActive {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.projectSelect:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 状态行固定 33（含边框）：口径控件随分布带出现/消失时，结果区不跳。 */
+.statusRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 33px;
+  padding: var(--sp-05) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+/* 唯一 live region：命中总数放最前，截断先丢索引读数，不丢命中数。 */
+.status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 命中数是数据，不是警告也不是成功：只给等宽与次级文字色。 */
+.statusNumber {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.modeGroup {
+  flex: none;
+}
+
+/* 筛选后零命中不是错误：文字保持 tertiary，动作链接用 accent。 */
+.clearFilters {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.clearFilters:hover {
+  color: var(--accent-hover);
+}
+
+.clearFilters:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 视觉隐藏但进入可访问名：span 档前的「当前自定义区间：」前缀。 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 .results {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--sp-1);
 }
@@ -193,16 +333,21 @@
 
 /* I7 保存的搜索：输入框旁一枚「保存」，空态时两列卡片。 */
 
+/* 行内动作，不是第二个输入框：宽度按内容、与来源 chips 同一套小控件语言。
+   它独占一行，但不再被 column flex 拉伸成通栏。 */
 .saveButton {
+  flex: none;
+  align-self: flex-start;
+  width: auto;
   margin: var(--sp-1) var(--sp-3) 0;
-  height: var(--control-h);
+  height: var(--control-h-sm);
   padding: 0 var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
-  background: var(--bg-subtle);
+  background: transparent;
   color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-sm);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
   cursor: pointer;
 }
 
@@ -216,6 +361,7 @@
 
 .saveForm {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1) var(--sp-2);
@@ -268,6 +414,7 @@
 
 .saved {
   display: grid;
+  flex: none;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-2);
   max-height: 148px;

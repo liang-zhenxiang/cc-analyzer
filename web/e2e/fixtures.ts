@@ -4433,6 +4433,91 @@ export function handoffScenario(overrides: Partial<MockScenario> = {}): MockScen
   };
 }
 
+/**
+ * 搜索 2.0（#408）分布带夹具：3 个项目、命中跨 6 个本地自然日、总命中 71 条
+ * （> 50 才能验「状态用 total 而不是被截断的结果数」），五类来源里包含一条
+ * 错误命中供三者交集断言。时间戳一律放在本地正午——日界抖动会让「近 7 天」
+ * 的柱数偶发变 6 或 8。
+ *
+ * 命中分布：alpha 今天 60、-1 两条、-3 一条 + 一条报错、-40 一条；beta -10 三条、
+ * -200 两条；gamma -200 一条。近 7 天 64、近 30 天 67、近 90 天 68、全部 71。
+ */
+export const SEARCH_DIST_QUERY = "distneedle";
+
+export function searchDistributionScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const base = defaultScenario(overrides);
+  const atDay = (offsetDays: number, second = 0): string => {
+    const date = new Date();
+    date.setDate(date.getDate() + offsetDays);
+    date.setHours(12, 0, second, 0);
+    return date.toISOString();
+  };
+  const message = (id: string, text: string, at: string): string =>
+    JSON.stringify({
+      type: "user",
+      uuid: id,
+      timestamp: at,
+      message: { role: "user", content: text }
+    });
+  const errorPair = (id: string, text: string, at: string): string[] => [
+    JSON.stringify({
+      type: "assistant",
+      uuid: `${id}-use`,
+      timestamp: at,
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: `tool-${id}`, name: "Bash", input: { command: "false" } }
+        ]
+      }
+    }),
+    JSON.stringify({
+      type: "user",
+      uuid: `${id}-res`,
+      timestamp: at,
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: `tool-${id}`, is_error: true, content: text }
+        ]
+      }
+    })
+  ];
+
+  const alpha = [
+    ...Array.from({ length: 60 }, (_, index) =>
+      message(`alpha-today-${index}`, `${SEARCH_DIST_QUERY} alpha 今天 ${index}`, atDay(0, index))
+    ),
+    message("alpha-yesterday-a", `${SEARCH_DIST_QUERY} alpha 昨天`, atDay(-1)),
+    message("alpha-yesterday-b", `${SEARCH_DIST_QUERY} alpha 昨天第二条`, atDay(-1, 1)),
+    message("alpha-three", `${SEARCH_DIST_QUERY} alpha 三天前`, atDay(-3)),
+    ...errorPair("alpha-error", `${SEARCH_DIST_QUERY} alpha 命令失败`, atDay(-3, 2)),
+    message("alpha-forty", `${SEARCH_DIST_QUERY} alpha 四十天前`, atDay(-40))
+  ];
+  const beta = [
+    message("beta-ten-a", `${SEARCH_DIST_QUERY} beta 十天前`, atDay(-10)),
+    message("beta-ten-b", `${SEARCH_DIST_QUERY} beta 十天前第二条`, atDay(-10, 1)),
+    message("beta-ten-c", `${SEARCH_DIST_QUERY} beta 十天前第三条`, atDay(-10, 2)),
+    message("beta-old-a", `${SEARCH_DIST_QUERY} beta 很久以前`, atDay(-200)),
+    message("beta-old-b", `${SEARCH_DIST_QUERY} beta 很久以前第二条`, atDay(-200, 1))
+  ];
+  const gamma = [
+    message("gamma-old", `${SEARCH_DIST_QUERY} gamma 很久以前`, atDay(-200))
+  ];
+  const lines = (rows: string[]) => `${rows.join("\n")}\n`;
+
+  return {
+    ...base,
+    files: sessionsToFiles([
+      { cwd: "/repo/sdist-alpha", id: "3d2a5442-9c65-4b28-9c30-cc3d1a1b1a11", content: lines(alpha) },
+      { cwd: "/repo/sdist-beta", id: "3d2a5442-9c65-4b28-9c30-cc3d1a1b2a22", content: lines(beta) },
+      { cwd: "/repo/sdist-gamma", id: "3d2a5442-9c65-4b28-9c30-cc3d1a1b3a33", content: lines(gamma) }
+    ])
+  };
+}
+
 type Fixtures = { scenario: MockScenario };
 
 export const test = base.extend<Fixtures>({

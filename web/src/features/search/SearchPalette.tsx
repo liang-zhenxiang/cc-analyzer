@@ -1,8 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { snippetOf, sharedSearchIndex, type SearchHit } from "./searchIndex";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { snippetOf, sharedSearchIndex, type SearchFilter, type SearchHit } from "./searchIndex";
 import type { SearchSource } from "./searchSources";
 import { useSearchIndex } from "./useSearchIndex";
 import { formatProjectPath, formatRelativeTime } from "../../lib/format";
+import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
+import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
+import {
+  formatSpanLabel,
+  projectDisplayNames,
+  SearchDistribution,
+  type DistributionMode,
+  type DistributionSpan
+} from "./SearchDistribution";
 import {
   addSavedSearch,
   loadSavedSearches,
@@ -35,6 +44,18 @@ const SOURCE_ORDER: readonly SearchSource[] = [
   "file-path",
   "error"
 ];
+
+/** 时间档位。`all` 是默认档：不改变「⌘K 能搜到一切」的既有承诺。 */
+type RangeKey = "7" | "30" | "90" | "all";
+
+const RANGE_LABELS: Record<RangeKey, string> = {
+  "7": "近 7 天",
+  "30": "近 30 天",
+  "90": "近 90 天",
+  all: "全部时间"
+};
+
+type StatusState = "idle" | "indexing" | "hits" | "zero" | "filtered-zero";
 
 /**
  * 输入糖：查询串开头的前缀等价于点选对应 chip（只清到这一类），前缀本身不参与
@@ -69,6 +90,11 @@ const STATUS_IDLE = "搜索会话消息、工具输出与文件路径（⌘K 关
 const chipClass = (selected: boolean) =>
   selected ? `${styles.chip} ${styles.chipActive}` : styles.chip;
 
+/** 不依赖 ICU 的字典序——项目下拉的顺序在任何平台都一致。 */
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * ⌘K palette: full-text search across every project, grouped 项目 → 会话.
  * The reveal contract is the whole point — CCHV's most-complained defect was
@@ -92,16 +118,31 @@ export function SearchPalette({
   const [saveError, setSaveError] = useState<string | null>(null);
   // 默认五个来源全选：⌘K 立刻能搜到一切的既有承诺不变。
   const [sources, setSources] = useState<ReadonlySet<SearchSource>>(() => new Set(SOURCE_ORDER));
+  // 时间：默认全部时间；`baseRange` 记住「点柱收窄前」的固定档，取消时回去。
+  const [range, setRange] = useState<RangeKey>("all");
+  const [baseRange, setBaseRange] = useState<RangeKey>("all");
+  const [span, setSpan] = useState<DistributionSpan | null>(null);
+  // 项目：默认全部项目（null）。
+  const [project, setProject] = useState<string | null>(null);
+  const [mode, setMode] = useState<DistributionMode>("day");
+  // 「近 N 天」的锚点是本地今天零点；打开时取一次，扫描只在它变化时重跑。
+  const [today, setToday] = useState(() => dayStartOf(Date.now()));
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const { indexed, total, entries } = useSearchIndex();
+  const { indexed, total: sessionTotal, entries } = useSearchIndex();
 
   useEffect(() => {
     if (open) {
       setQuery("");
       // 过滤器不记忆：关闭再打开重置为全部选中，「为什么这次搜不到」比省一次点击贵。
       setSources(new Set(SOURCE_ORDER));
+      setRange("all");
+      setBaseRange("all");
+      setSpan(null);
+      setProject(null);
+      setMode("day");
+      setToday(dayStartOf(Date.now()));
       setActiveIndex(0);
       setSaved(loadSavedSearches(window.localStorage));
       setSaving(false);
@@ -112,10 +153,38 @@ export function SearchPalette({
     }
   }, [open]);
 
-  const filter = useMemo(() => ({ sources }), [sources]);
+  /** 固定档 / 自定义区间的半开边界；`全部时间` 不带上下界。 */
+  const rangeBounds = useMemo(() => {
+    if (span !== null) return { sinceMs: span.startMs, untilMs: span.endMs };
+    if (range === "all") return {};
+    const days = Number(range);
+    return {
+      sinceMs: addLocalDays(today, -(days - 1)),
+      untilMs: addLocalDays(today, 1)
+    };
+  }, [span, range, today]);
+
+  const filter: SearchFilter = useMemo(
+    () => ({
+      sources,
+      ...rangeBounds,
+      ...(project !== null ? { projectLabels: new Set([project]) } : {})
+    }),
+    [sources, rangeBounds, project]
+  );
+
+  // 结果与分布来自同一个索引与同一个 filter；`indexed/entries` 进依赖让渐进
+  // 索引的增长也触发重算，否则分布带会停在半份索引上。
   const groups = useMemo(
     () => (open ? sharedSearchIndex.search(query, undefined, filter) : []),
-    [open, query, filter]
+    [open, query, filter, indexed, entries]
+  );
+  const distribution = useMemo(
+    () =>
+      open
+        ? sharedSearchIndex.distribution(query, filter)
+        : { total: 0, byDay: [], byProject: [] },
+    [open, query, filter, indexed, entries]
   );
   const flat: FlatItem[] = useMemo(
     () =>
@@ -126,6 +195,38 @@ export function SearchPalette({
       ),
     [groups]
   );
+
+  /**
+   * 项目下拉的选项：索引里出现过的全部项目（含零命中），加上当前选中项；
+   * 计数口径是「当前查询 + 来源 + 时间，但不含项目筛选」——否则选中一个项目
+   * 后其它项目全变 0，下拉就失去了切换能力。
+   */
+  const projectOptions = useMemo(() => {
+    const labels = new Set<string>(sharedSearchIndex.projectLabels());
+    if (project !== null) labels.add(project);
+    const counts = new Map<string, number>();
+    if (query.trim() !== "") {
+      const counted =
+        project === null
+          ? distribution
+          : sharedSearchIndex.distribution(query, { sources, ...rangeBounds });
+      for (const entry of counted.byProject) counts.set(entry.projectLabel, entry.count);
+    }
+    const names = projectDisplayNames([...labels]);
+    return [...labels]
+      .map((label) => ({
+        label,
+        name: names.get(label) ?? formatProjectPath(label),
+        count: counts.get(label) ?? 0
+      }))
+      .sort(
+        (a, b) =>
+          b.count - a.count ||
+          compareText(a.name, b.name) ||
+          compareText(a.label, b.label)
+      );
+    // indexed/entries 让渐进索引补齐后选项跟着长。
+  }, [query, sources, rangeBounds, project, distribution, indexed, entries]);
 
   useEffect(() => {
     setActiveIndex((current) => Math.min(current, Math.max(0, flat.length - 1)));
@@ -160,15 +261,118 @@ export function SearchPalette({
     setActiveIndex(0);
   };
 
+  const changeTime = (value: string) => {
+    // span 是 radio：点它不会取消。取消走「再点选中的柱」或任一固定档。
+    if (value === "span") return;
+    setSpan(null);
+    setRange(value as RangeKey);
+    setActiveIndex(0);
+  };
+
+  const pickDay = (next: DistributionSpan) => {
+    const sameSpan =
+      span !== null && span.startMs === next.startMs && span.endMs === next.endMs;
+    if (sameSpan) {
+      setSpan(null);
+      setRange(baseRange);
+    } else {
+      if (span === null) setBaseRange(range);
+      setSpan(next);
+    }
+    setActiveIndex(0);
+  };
+
+  const pickProject = (label: string | null) => {
+    setProject(label);
+    setActiveIndex(0);
+  };
+
+  const clearFilters = () => {
+    setSources(new Set(SOURCE_ORDER));
+    setRange("all");
+    setBaseRange("all");
+    setSpan(null);
+    setProject(null);
+    setActiveIndex(0);
+    // 按钮随即消失；显式把焦点送回输入框（WKWebView 不显式聚焦会掉到 body）。
+    inputRef.current?.focus();
+  };
+
   const entryCount = entries.toLocaleString("en-US");
-  const status =
-    query.trim() === ""
-      ? STATUS_IDLE
-      : flat.length === 0
-        ? indexed < total
-          ? `索引构建中 ${indexed} / ${total} 会话 · 已索引 ${entryCount} 条 · 稍后再试或先用已索引部分`
-          : `没有匹配的记录 · 已索引 ${entryCount} 条`
-        : `${flat.length} 条命中 · 已索引 ${entryCount} 条`;
+  const hitTotal = distribution.total;
+  const hasQuery = query.trim() !== "";
+  const filtersActive = !allSelected || range !== "all" || span !== null || project !== null;
+
+  let statusState: StatusState;
+  let statusText: string;
+  let statusNode: ReactNode;
+  if (!hasQuery) {
+    statusState = "idle";
+    statusText = STATUS_IDLE;
+    statusNode = STATUS_IDLE;
+  } else if (hitTotal > 0) {
+    statusState = "hits";
+    statusText = `${hitTotal} 条命中${hitTotal > 50 ? "（显示前 50 条）" : ""} · 已索引 ${entryCount} 条`;
+    statusNode = (
+      <>
+        <span className={styles.statusNumber}>{hitTotal}</span> 条命中
+        {hitTotal > 50 ? (
+          <>（显示前 <span className={styles.statusNumber}>50</span> 条）</>
+        ) : null}{" "}
+        · 已索引 <span className={styles.statusNumber}>{entryCount}</span> 条
+      </>
+    );
+  } else if (indexed < sessionTotal) {
+    statusState = "indexing";
+    statusText = `索引构建中 ${indexed} / ${sessionTotal} 会话 · 已索引 ${entryCount} 条 · 稍后再试或先用已索引部分`;
+    statusNode = (
+      <>
+        索引构建中 <span className={styles.statusNumber}>{indexed}</span> /{" "}
+        <span className={styles.statusNumber}>{sessionTotal}</span> 会话 · 已索引{" "}
+        <span className={styles.statusNumber}>{entryCount}</span> 条 · 稍后再试或先用已索引部分
+      </>
+    );
+  } else if (filtersActive) {
+    statusState = "filtered-zero";
+    statusText = "当前筛选下没有命中";
+    statusNode = statusText;
+  } else {
+    statusState = "zero";
+    statusText = `没有匹配的记录 · 已索引 ${entryCount} 条`;
+    statusNode = (
+      <>
+        没有匹配的记录 · 已索引 <span className={styles.statusNumber}>{entryCount}</span> 条
+      </>
+    );
+  }
+
+  const showBand = hasQuery && hitTotal > 0;
+  const timeValue = span !== null ? "span" : range;
+  const spanText = span !== null ? formatSpanLabel(span) : "";
+  const timeItems: SegmentedItem<string>[] = [
+    { value: "7", label: RANGE_LABELS["7"] },
+    { value: "30", label: RANGE_LABELS["30"] },
+    { value: "90", label: RANGE_LABELS["90"] }
+  ];
+  // 自定义区间插在「全部时间」之前；它是 radio，再点不会取消。
+  if (span !== null) {
+    timeItems.push({
+      value: "span",
+      label: (
+        <>
+          <span className={styles.srOnly}>当前自定义区间：</span>
+          {spanText}
+        </>
+      ),
+      title: `当前只看 ${spanText}（基于${RANGE_LABELS[baseRange]}）；再点选中的柱或选其他时间档取消。`
+    });
+  }
+  timeItems.push({ value: "all", label: RANGE_LABELS.all });
+  const selectedProjectName =
+    project === null
+      ? "全部项目"
+      : projectOptions.find((option) => option.label === project)?.name ??
+        formatProjectPath(project);
 
   let itemIndex = -1;
 
@@ -187,6 +391,8 @@ export function SearchPalette({
         // 焦点在 chip（或结果行）上时 Enter 由原生 button 的 click 负责：
         // 浮层再跳一次就会变成「想切档，结果跳去了另一条会话」。
         if (event.target instanceof HTMLButtonElement) return;
+        // 原生 select 的 ↑/↓ 必须留给它自己，否则下拉打不开。
+        if (event.target instanceof Element && event.target.closest("select") !== null) return;
         if (event.key === "ArrowDown") {
           event.preventDefault();
           setActiveIndex((current) => Math.min(current + 1, flat.length - 1));
@@ -323,9 +529,94 @@ export function SearchPalette({
             </button>
           ))}
         </div>
-        <p className={styles.status} role="status" data-probe="search-status">
-          {status}
-        </p>
+        {/* 范围行：时间（单选分段） + 项目（原生 select）。两者是交集。 */}
+        <div className={styles.rangeRow}>
+          <div className={styles.timeGroup} data-probe="search-time">
+            <SegmentedControl
+              items={timeItems}
+              value={timeValue}
+              onChange={changeTime}
+              ariaLabel="时间范围"
+              role="radiogroup"
+            />
+          </div>
+          <div
+            className={project !== null ? `${styles.projectWrap} ${styles.projectWrapActive}` : styles.projectWrap}
+          >
+            <select
+              className={
+                project !== null
+                  ? `${styles.projectSelect} ${styles.projectActive}`
+                  : styles.projectSelect
+              }
+              aria-label="按项目过滤搜索结果"
+              data-probe="search-project"
+              data-project={project ?? "all"}
+              title={selectedProjectName}
+              value={project ?? ""}
+              onChange={(event) => {
+                const value = event.target.value;
+                setProject(value === "" ? null : value);
+                setActiveIndex(0);
+              }}
+            >
+              <option value="">全部项目</option>
+              {projectOptions.map((option) => (
+                <option key={option.label} value={option.label}>
+                  {option.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {/* 状态行高度固定 33，不随口径控件出现/消失而塌——否则结果区会跳。 */}
+        <div className={styles.statusRow}>
+          <p
+            className={styles.status}
+            role="status"
+            data-probe="search-status"
+            data-state={statusState}
+            title={statusText}
+          >
+            {statusNode}
+          </p>
+          {statusState === "filtered-zero" ? (
+            <button
+              type="button"
+              className={styles.clearFilters}
+              data-probe="search-clear-filters"
+              onClick={clearFilters}
+            >
+              清除筛选
+            </button>
+          ) : null}
+          {showBand ? (
+            <div className={styles.modeGroup} data-probe="search-dist-mode">
+              <SegmentedControl
+                items={[
+                  { value: "day", label: "按天" },
+                  { value: "project", label: "按项目" }
+                ]}
+                value={mode}
+                onChange={(value) => setMode(value as DistributionMode)}
+                ariaLabel="分布口径"
+                role="radiogroup"
+              />
+            </div>
+          ) : null}
+        </div>
+        {showBand ? (
+          <SearchDistribution
+            mode={mode}
+            total={hitTotal}
+            byDay={distribution.byDay}
+            byProject={distribution.byProject}
+            span={span}
+            project={project}
+            onPickDay={pickDay}
+            onPickProject={pickProject}
+          />
+        ) : null}
         {query === "" && saved.length > 0 ? (
           <div className={styles.saved} data-probe="saved-searches">
             {saved.map((item) => (
@@ -355,7 +646,7 @@ export function SearchPalette({
             ))}
           </div>
         ) : null}
-        <div className={styles.results} ref={listRef}>
+        <div className={styles.results} ref={listRef} data-probe="search-results">
           {groups.map((group) => (
             <div key={group.projectLabel} className={styles.group}>
               {/* 搜索索引里没有 cwd，分组标题走 formatProjectPath 的降级档：

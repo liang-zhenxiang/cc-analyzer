@@ -202,7 +202,8 @@ test.describe("全局搜索 · 来源过滤（#147）", () => {
     // 「全部」是快捷开关，不是第六个来源：点一次清空。
     await chip(page, "all").click();
     await expect(chip(page, "all")).toHaveAttribute("aria-pressed", "false");
-    await expect(statusLine(page)).toContainText("没有匹配的记录", { timeout: 15_000 });
+    // 来源不是五档全选 = 筛选非默认：这是「筛选后零命中」，并给出行内清除入口。
+    await expect(statusLine(page)).toContainText("当前筛选下没有命中", { timeout: 15_000 });
     await expect(resultRows(page)).toHaveCount(0);
 
     await chip(page, "file-path").click();
