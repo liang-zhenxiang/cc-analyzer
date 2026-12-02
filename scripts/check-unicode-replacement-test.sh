@@ -2,8 +2,8 @@
 #
 # check-unicode-replacement-test.sh —— check-unicode-replacement.sh 的自测
 #
-# 这里在临时 Git 仓库里构造文本、工作区未暂存修改和二进制夹具。坏字符由
-# python3 在运行时生成，避免自测脚本自身被 U+FFFD 门禁命中。
+# 这里在临时 Git 仓库里构造文本、工作区未暂存修改、未跟踪文件、被忽略文件和
+# 二进制夹具。坏字符由 python3 在运行时生成，避免自测脚本自身被 U+FFFD 门禁命中。
 
 set -euo pipefail
 
@@ -64,7 +64,7 @@ run_check() {
 }
 
 expect_pass() {
-  local root="$1" label="$2" needle="${3:-}"
+  local root="$1" label="$2" needle="${3:-}" forbidden="${4:-}"
   run_check "$root"
   if [[ "$status" -ne 0 ]]; then
     bad "${label}：本应通过，实得 exit ${status}"
@@ -78,6 +78,11 @@ expect_pass() {
   fi
   if [[ -n "$needle" && "$output" != *"$needle"* ]]; then
     bad "${label}：输出未包含「${needle}」"
+    printf '%s\n' "$output" >&2
+    return
+  fi
+  if [[ -n "$forbidden" && "$output" == *"$forbidden"* ]]; then
+    bad "${label}：输出不应包含「${forbidden}」"
     printf '%s\n' "$output" >&2
     return
   fi
@@ -129,7 +134,7 @@ mkdir -p "${clean_repo}/空 目录"
 printf '中文路径与空格\n' >"${clean_repo}/空 目录/文件.txt"
 commit_all "$clean_repo"
 expect_pass "$clean_repo" "干净文本、Markdown、min.js、无扩展名与含空格路径通过" \
-  "扫描 5 个已跟踪文本文件"
+  "扫描 5 个文本文件（已跟踪 + 未跟踪）"
 
 # b. 已跟踪文本注入 U+FFFD 后失败，且输出带文件与行号。
 tracked_repo="${WORK_DIR}/tracked"
@@ -191,7 +196,28 @@ printf '嵌套目录未跟踪文本\n' >"${parent_repo}/nested/untracked.txt"
 expect_error "${parent_repo}/nested" "嵌套目录不假绿" 2 \
   "不是 Git 工作树根目录"
 
-# h. 缺少 git 时必须明确返回 2，不能抛出 Python traceback。
+# h. 新写但尚未 git add 的文件也必须被扫描——提交前正是编码损坏最容易出现的时机。
+untracked_repo="${WORK_DIR}/untracked"
+new_repo "$untracked_repo"
+printf '第一行\n第二行\n' >"${untracked_repo}/tracked.txt"
+commit_all "$untracked_repo"
+printf '第一行\n第二行含%s\n' "$REPLACEMENT" >"${untracked_repo}/untracked-bad.txt"
+if [[ -n "$(git -C "$untracked_repo" ls-files -- untracked-bad.txt)" ]]; then
+  bad "未跟踪用例无效：夹具已经被跟踪"
+else
+  expect_hit "$untracked_repo" "未跟踪文本命中" "untracked-bad.txt:2: 1 处 U+FFFD"
+fi
+
+# i. 被 .gitignore 排除的临时文件不进入扫描范围（--exclude-standard 生效）。
+ignored_repo="${WORK_DIR}/ignored"
+new_repo "$ignored_repo"
+printf '*.tmp\n' >"${ignored_repo}/.gitignore"
+printf '草稿含 %s\n' "$REPLACEMENT" >"${ignored_repo}/draft.tmp"
+commit_all "$ignored_repo"
+expect_pass "$ignored_repo" ".gitignore 排除的临时文件不扫描" \
+  "扫描 1 个文本文件" "draft.tmp"
+
+# j. 缺少 git 时必须明确返回 2，不能抛出 Python traceback。
 tool_dir="${WORK_DIR}/tools"
 mkdir -p "$tool_dir"
 ln -s "$(command -v bash)" "${tool_dir}/bash"

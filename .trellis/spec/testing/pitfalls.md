@@ -401,3 +401,31 @@ include: ["src/**/*.test.{ts,tsx}", "e2e/**/*.test.{ts,tsx}"]
   `npx playwright test --list` 看一眼清单里有没有不该出现的文件，再跑全量。
 - 判据组合：本地单文件绿 + CI/全量 52 秒内挂 + 报错是 `reading 'config'` 这类
   与代码无关的加载期异常 → 先查后缀撞车，别去读被测代码。
+
+---
+
+## 17. 否定式断言可以永远为真——补一条正例才发现它什么都没检验
+
+**现象**（2026-12-03，PR #416）：`branchAttribution.test.ts` 用
+`expect(hasLoneSurrogate(label)).toBe(false)` 保护「截断分支名时不切开代理对」。
+它一直是绿的，但**把 `hasLoneSurrogate` 改成恒返回 `false`，这条断言照样绿**——
+它只证明了「结果里没有」，从没证明检测函数真的能检出。
+
+**修法**：在同一用例里先造一份**必然坏**的输入，断言检测器对它报 `true`，
+再断言真实结果：
+
+```ts
+const naiveTail = `${prefix}…${name.slice(-18)}`;  // 天真截断会切开代理对
+expect(hasLoneSurrogate(naiveTail)).toBe(true);    // 证明这条断言不是永真
+expect(hasLoneSurrogate(label)).toBe(false);       // 被测实现
+```
+
+**防复发**：
+
+- 看到 `toBe(false)` / `not.toThrow()` / `toEqual([])` 这类**否定式断言**，先问
+  一句：「把被测函数改坏（恒返回 false / 空数组 / 什么都不做），这条测试还绿
+  吗？」还绿就说明它没测到东西。
+- 计数类断言同理：先用一份已知数量的夹具证明计数函数会给出非零值，再断言真实
+  结果。否则「扫了 0 个文件也算通过」这类空转会在全绿里躺很久。
+- 这类测试**本地和 CI 都是绿的**，改坏实现也不会有人发现——只有写测试时那一问
+  能抓住它，没有自动化门禁能替你发现。

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
-# check-unicode-replacement.sh —— 已跟踪文本文件不得含 U+FFFD
+# check-unicode-replacement.sh —— 文本文件不得含 U+FFFD
 #
-# 文件集来自 git ls-files，内容读工作区而不是 index/blob：编辑到一半、尚未
-# 暂存的坏字符也必须被发现。图片等明显二进制按扩展名跳过，其余文件再用 NUL
-# 字节探测兜底。
+# 文件集来自 git ls-files：已跟踪文件 + 未跟踪但未被 .gitignore 排除的文件。
+# 未跟踪那部分很关键——刚写的新文件在提交前还不属于已跟踪集合，而那正是编码
+# 损坏最容易出现的时机（PR #416 就是这样只在 CI 才发现）。内容读工作区而不是
+# index/blob：编辑到一半、尚未暂存的坏字符也必须被发现。图片等明显二进制按
+# 扩展名跳过，其余文件再用 NUL 字节探测兜底。
 
 set -euo pipefail
 
@@ -87,20 +89,36 @@ if prefix.stdout.strip():
     )
     raise SystemExit(2)
 
-try:
-    listed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-except OSError as exc:
-    print(f"错误：无法执行 git（{exc}），不能确定已跟踪文件。", file=sys.stderr)
-    raise SystemExit(2)
-if listed.returncode != 0:
-    sys.stderr.buffer.write(listed.stderr)
-    print("错误：git ls-files 失败，无法确定已跟踪文件。", file=sys.stderr)
-    raise SystemExit(2)
+def list_files(*args):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "ls-files", *args, "-z"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"错误：无法执行 git（{exc}），不能确定已跟踪文件。", file=sys.stderr)
+        raise SystemExit(2)
+    if result.returncode != 0:
+        sys.stderr.buffer.write(result.stderr)
+        print("错误：git ls-files 失败，无法确定已跟踪文件。", file=sys.stderr)
+        raise SystemExit(2)
+    return result.stdout
+
+
+# 已跟踪文件 + 未跟踪且未被 .gitignore 排除的文件。后者尊重忽略规则，
+# 不会把 node_modules/、target/、dist-* 和本地草稿拉进扫描范围。
+tracked = list_files()
+untracked = list_files("--others", "--exclude-standard")
+
+seen = set()
+names = []
+for raw_name in tracked.split(b"\0") + untracked.split(b"\0"):
+    if not raw_name or raw_name in seen:
+        continue
+    seen.add(raw_name)
+    names.append(raw_name)
 
 replacement = b"\xef\xbf\xbd"
 binary_extensions = {
@@ -174,7 +192,7 @@ missing_skipped = 0
 special_skipped = 0
 read_errors = []
 
-for raw_name in listed.stdout.split(b"\0"):
+for raw_name in names:
     if not raw_name:
         continue
     name = os.fsdecode(raw_name)
@@ -228,13 +246,13 @@ skipped = (
 )
 if hit_count:
     print(
-        f"扫描 {scanned_files} 个已跟踪文本文件："
+        f"扫描 {scanned_files} 个文本文件（已跟踪 + 未跟踪）："
         f"{hit_files} 个文件 / {hit_count} 处 U+FFFD{skipped}"
     )
     raise SystemExit(1)
 
 print(
-    f"扫描 {scanned_files} 个已跟踪文本文件："
+    f"扫描 {scanned_files} 个文本文件（已跟踪 + 未跟踪）："
     f"0 个文件 / 0 处 U+FFFD{skipped}"
 )
 PY
