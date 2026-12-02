@@ -11,11 +11,15 @@ A desktop application for reviewing AI coding session activity — turn your
 Claude Code session logs into timelines, duration trees, and structured
 analysis reports. Built with Tauri 2 and a React web UI.
 
-Claude subscription plans meter usage in rolling five-hour windows, so the
-numbers people check all day are always the same three: when the current
-window closes, how much of it is left, and — at the rate you are burning
-through it — when you will hit the limit. The usage overview answers all
-three from your own logs, with no account and no network call.
+Claude subscription plans meter usage in two layers — Pro and Max in rolling
+five-hour windows plus a weekly one; Ultra has no five-hour limit, so the
+weekly window is its main constraint. What people check all day therefore
+depends on the plan: for Pro and Max it is when the current window closes, how
+much of it is left, and — at the rate you are burning through it — when you
+will hit the limit; for Ultra it is how much the week has used and what share
+of it is Fable (a share plus the official 50%-of-weekly-limit fact, never a
+completion percentage). The usage overview answers these from your own logs,
+with no account and no network call.
 
 ![CC Analyzer's session analyzer: grouped session list on the left, filters and log table in the middle, analysis report panel below](docs/screenshots/analyzer-log-light.png)
 
@@ -148,7 +152,10 @@ Every screen, in both light and dark themes, is archived in
   button), with the keyboard behaviour restored by hand and locked down in
   unit tests.
 - **Two-tier usage limits** — Claude subscriptions meter usage in two layers;
-  the app reads both. The **5-hour billing window**: the current consumption
+  the app reads both. Pro and Max are five-hour + weekly; Ultra has no
+  five-hour limit (official, for verified accounts), so the weekly window is
+  its main constraint and the card states that fact instead of drawing a dial.
+  The **5-hour billing window**: the current consumption
   dial, when the window opened, a countdown to when it closes, and a projection
   of when you will reach the limit at the current burn rate (clustering matches
   ccusage's `blocks`: five hours from the first activity). The **rolling 7-day
@@ -157,7 +164,10 @@ Every screen, in both light and dark themes, is archived in
   comparison. The weekly budget is an optional number you set yourself — no
   reliable community estimate exists, so plan presets ship without one — and
   the interface says outright that a rolling 7 days is not the official reset
-  window. Plan limits are community estimates and are labelled as such; with no
+  window. On Max and Ultra the weekly layer also reports Fable's share of the
+  week's tokens as text only — the official 50% figure is a fraction of the
+  *weekly limit*, not of consumption, so it is never drawn as a progress bar.
+  Plan limits are community estimates and are labelled as such; with no
   plan or budget selected the app shows consumption only, never a percentage it
   cannot stand behind — and a window younger than 30 minutes says "not enough
   data" instead of extrapolating. Derived entirely from the local log.

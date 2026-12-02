@@ -98,6 +98,24 @@ describe("buildTrayReadout", () => {
     expect(readout.hasEstimate).toBe(true);
   });
 
+  it("Ultra：没有 5 小时百分比；周档只随自设周预算变化", () => {
+    const ultra = { id: "ultra" as const, limitTokens: null, weeklyLimitTokens: null };
+    const noBudget = buildTrayReadout([input([rec(NOW - HOUR, 5_000)])], ultra, NOW);
+    expect(noBudget.block?.percent).toBeNull();
+    expect(noBudget.weekly.percent).toBeNull();
+    // 没有分母参与 → 读数全部读自日志，不算估算。
+    expect(noBudget.hasEstimate).toBe(false);
+
+    const withWeekly = buildTrayReadout(
+      [input([rec(NOW - HOUR, 2_500)])],
+      { ...ultra, weeklyLimitTokens: 10_000 },
+      NOW
+    );
+    expect(withWeekly.block?.percent).toBeNull();
+    expect(withWeekly.weekly.percent).toBe(25);
+    expect(withWeekly.hasEstimate).toBe(true);
+  });
+
   it("与用量页同一口径：交错排序后走同一批纯函数", () => {
     // 两个会话的 records 刻意交错：窗口是按时间排序后的全局流，不是逐会话的。
     const first = input([rec(NOW - 6 * HOUR, 1_000), rec(NOW - 2 * HOUR, 2_000)]);

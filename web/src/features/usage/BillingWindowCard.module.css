@@ -469,3 +469,123 @@
 .attributionBarEmpty {
   width: 0;
 }
+
+/* ── Ultra 事实档（Issue #413）───────────────────────────────────────────
+   Ultra 没有 5 小时分母：不画表盘、不给百分比，只留三条日志事实。 */
+
+.ultraBlock {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 360px;
+  align-content: start;
+  gap: var(--sp-2);
+}
+
+.ultraHead {
+  display: grid;
+  gap: var(--sp-05);
+}
+
+/* 事实句：只陈述事实，不用语义色（不是警告、不是错误、不是成功）。 */
+.ultraFact {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+}
+
+/* 三条读数各占一行（设计规格 §1.2 的版式图示），且做成两列：标签列宽由
+   最宽标签决定，三个数值的左边缘因此对齐——横排会让长数字与标签在 1440 宽
+   下被大间距拉开，标签与数值的对应关系反而变弱。 */
+.ultraReadings {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: var(--sp-4);
+  row-gap: var(--sp-1);
+}
+
+/* 每条读数不自己成框：标签与值组都交给父网格排布，列宽才能跨行共享。 */
+.ultraReading {
+  display: contents;
+}
+
+/* 值组是第二列里的一个整体：130% 下只在列内折行，不会跨列。 */
+.ultraValueGroup {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+}
+
+.ultraUnit {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 周层在 Ultra 下升权：周窗口才是主约束。只改 flex 与字号，结构不动。 */
+.weeklyUltra {
+  flex: 1 1 340px;
+}
+
+.weeklyValueUltra {
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+}
+
+/* Fable 占周用量：两行纯文字，没有条、没有颜色、没有阈值判断。 */
+.fableRow {
+  display: grid;
+  gap: var(--sp-05);
+  margin-top: var(--sp-1);
+  padding-top: var(--sp-1);
+  border-top: 1px solid var(--border);
+}
+
+.fableReading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.fableName {
+  font-weight: 600;
+}
+
+.fableCapLabel {
+  color: var(--text-tertiary);
+}
+
+.fableValue {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fableCap {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 只给屏幕阅读器的完整算式（与 ProjectFlowPanel 同一写法）。 */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

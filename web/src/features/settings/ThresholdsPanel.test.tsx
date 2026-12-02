@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -563,6 +563,76 @@ describe("计费窗口 section · 周预算", () => {
   afterEach(() => {
     setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
     localStorage.clear();
+  });
+});
+
+describe("计费窗口 section · 计划档案 2026-11", () => {
+  afterEach(() => {
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+    localStorage.clear();
+  });
+
+  test("计划选择器恰好 6 项，顺序与文案固定（Ultra 不带任何数字）", () => {
+    renderPanel(createBridges().bridges);
+
+    const options = within(screen.getByLabelText("订阅计划")).getAllByRole("option");
+    expect(options.map((option) => option.getAttribute("value"))).toEqual([
+      "none",
+      "pro",
+      "max5",
+      "ultra",
+      "team",
+      "custom"
+    ]);
+    expect(options.map((option) => option.textContent)).toEqual([
+      "不选（只看消耗）",
+      "Pro（约 1.9 万 / 5 小时窗口）",
+      "Max 5×（约 8.8 万 / 5 小时窗口）",
+      "Ultra（无 5 小时限制）",
+      "Team（自定上限）",
+      "自定义"
+    ]);
+    // 已移除的旧档位不留在界面里。
+    expect(screen.queryByRole("option", { name: /20×|20x|max20/i })).toBeNull();
+  });
+
+  test("选择 Ultra：没有 5 小时上限字段，周预算原样保留", async () => {
+    const user = userEvent.setup();
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: 300_000 });
+    renderPanel(createBridges().bridges);
+
+    await user.selectOptions(screen.getByLabelText("订阅计划"), "ultra");
+
+    expect(getPlan()).toEqual({ id: "ultra", limitTokens: null, weeklyLimitTokens: 300_000 });
+    // Ultra 下没有「填一个 5 小时上限」的入口——这是刻意的，不是漏了。
+    expect(screen.queryByLabelText("5 小时窗口上限（tokens）")).toBeNull();
+    // 周预算常驻、可填、可清空。
+    expect(screen.getByLabelText("周预算（可选）")).toHaveValue(300_000);
+    await user.clear(screen.getByLabelText("周预算（可选）"));
+    expect(getPlan().weeklyLimitTokens).toBeNull();
+  });
+
+  test("Team / 自定义才出现 5 小时上限字段，标签与 aria-label 同步", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await user.selectOptions(screen.getByLabelText("订阅计划"), "team");
+    const field = screen.getByLabelText("5 小时窗口上限（tokens）");
+    expect(field).toBeInTheDocument();
+    expect(screen.queryByLabelText("每窗口上限（tokens）")).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText("订阅计划"), "ultra");
+    expect(screen.queryByLabelText("5 小时窗口上限（tokens）")).toBeNull();
+  });
+
+  test("说明段把社区估算、官方说明与自设数字分开写", () => {
+    const { container } = renderPanel(createBridges().bridges);
+    const text = container.textContent ?? "";
+
+    expect(text).toContain("Ultra 没有 5 小时限制");
+    expect(text).toMatch(/官方说明限定已验证\s*账户/);
+    expect(text).toContain("非官方");
+    expect(text).toMatch(/周预算与\s*计划无关/);
   });
 });
 

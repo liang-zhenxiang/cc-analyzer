@@ -891,7 +891,9 @@ export function UsageOverviewPage({
         billing: {
           block: readouts.active,
           weekly: readouts.week,
-          planLimitTokens: readouts.plan.limitTokens
+          planLimitTokens: readouts.plan.limitTokens,
+          planId: readouts.plan.id,
+          fable: readouts.fable
         },
         attribution: readouts.attribution
       });

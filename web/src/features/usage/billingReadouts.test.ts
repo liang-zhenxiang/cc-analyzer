@@ -7,17 +7,19 @@ import { BILLING_WINDOW_MS } from "./billingWindow";
 import { CLOCK_TICK_MS, billingReadoutsOf, useBillingReadouts } from "./billingReadouts";
 import { setPlan } from "./planLimits";
 import { totalsSum, type UsageSessionInput } from "./usageAggregations";
+import { weeklyWindow } from "./weeklyWindow";
 
 const T0 = new Date(2026, 9, 2, 9, 0, 0).getTime();
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 const USAGE_DIR = resolve(process.cwd(), "src/features/usage");
 
-function record(at: number, input = 10_000): SessionRecord {
+function record(at: number, input = 10_000, model?: string): SessionRecord {
   return {
     id: `r-${at}`,
     kind: "assistant",
     timestamp: at,
+    model,
     usage: { inputTokens: input, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 }
   } as unknown as SessionRecord;
 }
@@ -79,6 +81,27 @@ describe("billingReadoutsOf", () => {
     const before = billingReadoutsOf(inputs, T0 - HOUR, null);
     expect(before.active).toBeNull();
     expect(before.attribution).toBeNull();
+  });
+
+  it("Fable 比例与周层同源：同一个 now、同一条记录流、同一个窗口边界", () => {
+    const inputs = inputsOf([
+      record(T0 - 2 * DAY, 1_200_000, "claude-fable-5-1"),
+      record(T0 - DAY, 2_000_000, "claude-opus-4-1"),
+      // 窗外的那条：两条口径都不能收。
+      record(T0 - 8 * DAY, 5_000_000, "claude-fable-5-1")
+    ]);
+    const readouts = billingReadoutsOf(inputs, T0 + HOUR, null);
+
+    expect(readouts.fable.windowTokens).toBe(totalsSum(readouts.week.consumed));
+    expect(readouts.fable.windowTokens).toBe(
+      totalsSum(weeklyWindow(readouts.records, null, T0 + HOUR).consumed)
+    );
+    expect(readouts.fable).toEqual({
+      kind: "share",
+      fableTokens: 1_200_000,
+      windowTokens: 3_200_000,
+      share: 1_200_000 / 3_200_000
+    });
   });
 });
 

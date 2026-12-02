@@ -127,6 +127,121 @@ export function recentActivityScenario(overrides: Partial<MockScenario> = {}): M
   return { ...base, files };
 }
 
+/**
+ * Issue #413 的 Fable 场景：一个会话、两条 assistant 记录，周窗内 token 总量
+ * 可精确控制。时间戳按「两天前」生成——固定日期在几周后就会滑出 7 天窗。
+ * 只保留这份会话：默认夹具的日期会让周用量不可预测，比例也就无法逐字断言。
+ */
+function fableFiles(fableTokens: number, otherTokens: number): Record<string, string> {
+  const at = Date.now() - 2 * 86_400_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const sessionId = "fable-0001";
+  const assistant = (suffix: string, model: string, tokens: number) =>
+    JSON.stringify({
+      type: "assistant",
+      sessionId,
+      cwd: "/repo/fable",
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at + (suffix === "a1" ? 5_000 : 10_000)),
+      uuid: `fable-${suffix}`,
+      parentUuid: suffix === "a1" ? "fable-u1" : "fable-a1",
+      isSidechain: false,
+      message: {
+        id: `fable-msg-${suffix}`,
+        role: "assistant",
+        model,
+        content: [{ type: "text", text: "一轮调用。" }],
+        usage: {
+          input_tokens: tokens,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0
+        }
+      }
+    });
+  const content = [
+    JSON.stringify({
+      type: "user",
+      sessionId,
+      cwd: "/repo/fable",
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at),
+      uuid: "fable-u1",
+      parentUuid: null,
+      isSidechain: false,
+      message: { role: "user", content: "本周 Fable 占多少？" }
+    }),
+    assistant("a1", "claude-fable-5-1", fableTokens),
+    assistant("a2", "claude-opus-4-1", otherTokens)
+  ].join("\n");
+
+  return { [`${HOME}/.claude/projects/-repo-fable/${sessionId}.jsonl`]: content };
+}
+
+/** 周用量 1,000,000 token、Fable 占 75%：比例读数逐字可断言。 */
+export function fablePlanScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  return { ...defaultScenario(overrides), files: fableFiles(750_000, 250_000) };
+}
+
+/** 周用量 999,999 token：低于 100 万样本门槛，写「占比样本不足」。 */
+export function fableLowSampleScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  return { ...defaultScenario(overrides), files: fableFiles(400_000, 599_999) };
+}
+
+/**
+ * 一个仍在进行中的 5 小时窗口（首条记录在一小时前）：用于断言开窗态下
+ * 「距关闭 2 小时 58 分 · 18:41」这种组合值在版式里的处理（Issue #413）。
+ */
+export function activeWindowScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const at = Date.now() - 3_600_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const sessionId = "active-0001";
+  const content = [
+    JSON.stringify({
+      type: "user",
+      sessionId,
+      cwd: "/repo/active",
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at),
+      uuid: "active-u1",
+      parentUuid: null,
+      isSidechain: false,
+      message: { role: "user", content: "窗口还开着" }
+    }),
+    JSON.stringify({
+      type: "assistant",
+      sessionId,
+      cwd: "/repo/active",
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at + 5_000),
+      uuid: "active-a1",
+      parentUuid: "active-u1",
+      isSidechain: false,
+      message: {
+        id: "active-msg-a1",
+        role: "assistant",
+        model: "claude-sonnet-4-5-20250929",
+        content: [{ type: "text", text: "还在烧。" }],
+        usage: {
+          input_tokens: 40_000,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0
+        }
+      }
+    })
+  ].join("\n");
+
+  return {
+    ...defaultScenario(overrides),
+    files: { [`${HOME}/.claude/projects/-repo-active/${sessionId}.jsonl`]: content }
+  };
+}
+
 /** 错误夹具里最新的活动日（error-session 的 2026-10-03）——错误场景的平移锚点 */
 const ERROR_FIXTURE_NEWEST_DAY = Date.UTC(2026, 9, 3);
 
