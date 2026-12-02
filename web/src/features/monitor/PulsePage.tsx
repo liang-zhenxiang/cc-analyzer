@@ -7,7 +7,7 @@ import { Skeleton, SkeletonBar } from "../../components/Skeleton";
 import { formatClock, formatDurationCompact, formatProjectPath, formatRate, formatRelativeTime, formatTokenCount } from "../../lib/format";
 import { billingReadoutsOf, type BillingWindowReadouts } from "../usage/billingReadouts";
 import { burnRateOf, isWindowClosed, predictLimitReach } from "../usage/billingWindow";
-import { usePlan } from "../usage/planLimits";
+import { usePlan, noFiveHourLimitOf } from "../usage/planLimits";
 import { totalsSum } from "../usage/usageAggregations";
 import { ContextCurve, RateCurve } from "./pulseCharts";
 import {
@@ -181,6 +181,7 @@ function PulseFeedView({
             snapshot={snapshot}
             readouts={readouts}
             limitTokens={plan.limitTokens}
+            noFiveHourLimit={noFiveHourLimitOf(plan.id)}
             compact={compact}
             visible={visible}
             onOpenSession={onOpenSession}
@@ -211,6 +212,7 @@ function PulsePanels({
   snapshot,
   readouts,
   limitTokens,
+  noFiveHourLimit,
   compact,
   visible,
   onOpenSession
@@ -218,6 +220,8 @@ function PulsePanels({
   snapshot: PulseSnapshot;
   readouts: BillingWindowReadouts;
   limitTokens: number | null;
+  /** Ultra 没有 5 小时分母：预测格改说「无 5 小时限制」，不能建议去填预算。 */
+  noFiveHourLimit: boolean;
   compact: boolean;
   visible: boolean;
   onOpenSession?: (path: string) => void;
@@ -247,6 +251,7 @@ function PulsePanels({
                 block={readouts.active}
                 recentPerHour={recent}
                 limitTokens={limitTokens}
+                noFiveHourLimit={noFiveHourLimit}
                 now={now}
               />
               <p className={styles.panelFootnote}>
@@ -323,11 +328,13 @@ function WindowReadouts({
   block,
   recentPerHour,
   limitTokens,
+  noFiveHourLimit,
   now
 }: {
   block: NonNullable<BillingWindowReadouts["active"]>;
   recentPerHour: number;
   limitTokens: number | null;
+  noFiveHourLimit: boolean;
   now: number;
 }) {
   const consumed = totalsSum(block.totals);
@@ -384,6 +391,7 @@ function WindowReadouts({
         now={now}
         closed={closed}
         atCap={atCap}
+        noFiveHourLimit={noFiveHourLimit}
       />
     </div>
   );
@@ -394,7 +402,8 @@ function PredictionReadout({
   over,
   now,
   closed,
-  atCap
+  atCap,
+  noFiveHourLimit
 }: {
   prediction: ReturnType<typeof predictLimitReach>;
   over: boolean;
@@ -403,13 +412,19 @@ function PredictionReadout({
   closed: boolean;
   /** 已用 ≥ 限额——窗口关闭后仍然成立的事实。 */
   atCap: boolean;
+  /** Ultra 没有 5 小时分母：这一格只说计划事实，不引导去填预算。 */
+  noFiveHourLimit: boolean;
 }) {
   // 两个退化（没有分母 / 样本不够）共用同一套 muted 版式，只有文案不同——
   // 用户要做的下一步不同（去设置 vs 等 30 分钟）。窗口关闭后同样只报事实：
-  // 不挂未来的触顶时刻，也不写「距现在」。
+  // 不挂未来的触顶时刻，也不写「距现在」。Ultra 是第三种：计划本身没有
+  // 5 小时分母，让用户去填一个不存在的预算只会把人引到错误的地方。
   let value: ReactNode;
   let sub: string;
-  if ("noLimit" in prediction) {
+  if (noFiveHourLimit) {
+    value = <b className={styles.readoutValueMuted}>无 5 小时限制</b>;
+    sub = "周窗口才是约束";
+  } else if ("noLimit" in prediction) {
     value = <b className={styles.readoutValueMuted}>未设预算</b>;
     sub = "在「设置 → 阈值设置」填入 5 小时预算后可预测";
   } else if (closed) {

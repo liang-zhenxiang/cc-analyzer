@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { PLAN_PRESETS, parsePlanSelection, setPlan } from "./planLimits";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  PLAN_LIMITS_AS_OF,
+  PLAN_PRESETS,
+  noFiveHourLimitOf,
+  parsePlanSelection,
+  setPlan
+} from "./planLimits";
 
 describe("parsePlanSelection（持久化 JSON 不可信）", () => {
   it("合法预设 id → 对应限额", () => {
@@ -42,7 +48,13 @@ describe("parsePlanSelection（持久化 JSON 不可信）", () => {
   });
 
   it("未知 id / 非对象 / 空输入 → 回退 none", () => {
+    // `ultra` 已是合法档位（Issue #413）：它有 id、没有 5 小时分母，但不是 none。
     expect(parsePlanSelection({ id: "ultra" })).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: null
+    });
+    expect(parsePlanSelection({ id: "mystery" })).toEqual({
       id: "none",
       limitTokens: null,
       weeklyLimitTokens: null
@@ -109,6 +121,96 @@ describe("parsePlanSelection（持久化 JSON 不可信）", () => {
     for (const preset of PLAN_PRESETS) {
       expect(preset.weeklyLimitTokens).toBeNull();
     }
+  });
+});
+
+describe("计划档案 2026-11（Issue #413）：Ultra 没有 5 小时限制", () => {
+  it("预设清单是 none / pro / max5 / ultra / team / custom，max20 已移除", () => {
+    expect(PLAN_PRESETS.map((preset) => preset.id)).toEqual([
+      "none",
+      "pro",
+      "max5",
+      "ultra",
+      "team",
+      "custom"
+    ]);
+    expect(PLAN_PRESETS.some((preset) => (preset.id as string) === "max20")).toBe(false);
+    // 修订日期取定价页核对日，不是迭代名。
+    expect(PLAN_LIMITS_AS_OF).toBe("2026-12");
+  });
+
+  it("Ultra 没有 5 小时分母，也没有周数字；其余档位 noFiveHourLimit 均为 false", () => {
+    const ultra = PLAN_PRESETS.find((preset) => preset.id === "ultra")!;
+    expect(ultra.limitTokens).toBeNull();
+    expect(ultra.weeklyLimitTokens).toBeNull();
+    expect(ultra.noFiveHourLimit).toBe(true);
+
+    for (const id of ["none", "pro", "max5", "team", "custom"] as const) {
+      const preset = PLAN_PRESETS.find((item) => item.id === id)!;
+      expect(preset.noFiveHourLimit).toBe(false);
+    }
+    expect(noFiveHourLimitOf("ultra")).toBe(true);
+    for (const id of ["none", "pro", "max5", "team", "custom"]) {
+      expect(noFiveHourLimitOf(id)).toBe(false);
+    }
+    // 防御性：未知 id 不抛错，也不冒充 Ultra。
+    expect(noFiveHourLimitOf("max20")).toBe(false);
+    expect(noFiveHourLimitOf("mystery")).toBe(false);
+  });
+
+  it("max20 静默迁移为 ultra：保留周预算，丢弃旧的 5 小时值", () => {
+    expect(parsePlanSelection({ id: "max20" })).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: null
+    });
+    expect(parsePlanSelection({ id: "max20", customWeeklyLimitTokens: 600_000 })).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: 600_000
+    });
+    // max20 是预设档，customLimitTokens 本就不参与解析；迁移后更不能把它
+    // 搬成 Ultra 的 5 小时分母（Ultra 没有这个上限）。
+    expect(parsePlanSelection({ id: "max20", customLimitTokens: 220_000 })).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: null
+    });
+  });
+
+  it("setPlan 此后只写 ultra：持久化 JSON 与往返读回都是新 id", () => {
+    setPlan({ id: "ultra", limitTokens: null, weeklyLimitTokens: 600_000 });
+    const persisted = JSON.parse(localStorage.getItem("cca-billing-plan") ?? "{}");
+    expect(persisted).toEqual({
+      id: "ultra",
+      customLimitTokens: null,
+      customWeeklyLimitTokens: 600_000
+    });
+    expect(parsePlanSelection(persisted)).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: 600_000
+    });
+  });
+
+  it("loadPlan 读到旧持久化的 max20 时回写一次规范化 JSON", async () => {
+    // 模块单例缓存了计划；回写发生在 load 路径上，必须换一份新模块实例。
+    vi.resetModules();
+    localStorage.setItem(
+      "cca-billing-plan",
+      JSON.stringify({ id: "max20", customWeeklyLimitTokens: 600_000 })
+    );
+    const fresh = await import("./planLimits");
+    expect(fresh.getPlan()).toEqual({
+      id: "ultra",
+      limitTokens: null,
+      weeklyLimitTokens: 600_000
+    });
+    expect(JSON.parse(localStorage.getItem("cca-billing-plan") ?? "{}")).toEqual({
+      id: "ultra",
+      customLimitTokens: null,
+      customWeeklyLimitTokens: 600_000
+    });
   });
 });
 

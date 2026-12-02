@@ -92,7 +92,10 @@ test("⌘K 唤起命令面板，Esc 关闭；顶栏按钮仍可直接打开全�
   expect(screen.getByRole("dialog", { name: "全局搜索" })).toBeInTheDocument();
 });
 
-test("命令面板过滤后用 Enter 执行：直接切到用量总览", async () => {
+// 与上一条同类：整页挂载 + 路由级懒加载 chunk 首次到位，默认 5s 不够。
+test(
+  "命令面板过滤后用 Enter 执行：直接切到用量总览",
+  async () => {
   const user = userEvent.setup();
   render(<AppShell bridges={bridges} />);
 
@@ -113,7 +116,9 @@ test("命令面板过滤后用 Enter 执行：直接切到用量总览", async (
   expect(
     await screen.findByRole("region", { name: "用量总览" }, { timeout: 5000 })
   ).toBeInTheDocument();
-});
+  },
+  15_000
+);
 
 test("设置里开大屏模式：根容器带上 data-kiosk，Esc 退出", async () => {
   const user = userEvent.setup();
@@ -374,7 +379,12 @@ test("opens and closes the threshold settings panel", async () => {
  * 错误事件行的握手（N1）：用量总览 → 错误档 → 点一条主链事件 → 切回会话
  * 分析、打开该会话并定位记录（详情面板出现）——「只能看不能跳」在这里红。
  */
-test("错误档事件行跳回会话分析并定位记录", async () => {
+// 渲染整个 AppShell + 跨「用量 / 错误 / 会话分析」三个视图的异步握手：
+// 单跑 1–2s，全量并行（276 个文件、jsdom 建立 276 次）时 5s 默认超时不够。
+// 显式放宽只作用于本用例，不动全局。
+test(
+  "错误档事件行跳回会话分析并定位记录",
+  async () => {
   const user = userEvent.setup();
 
   // 夹具整体平移到「最新事件在 2 小时前」：窗口相对 Date.now()，不平移会掉出窗外。
@@ -439,7 +449,9 @@ test("错误档事件行跳回会话分析并定位记录", async () => {
   await waitFor(() =>
     expect(screen.getByRole("complementary", { name: "记录详情" })).toBeInTheDocument()
   );
-});
+  },
+  15_000
+);
 
 test("? 唤起键盘速查卡，Esc 关闭，且不抢输入框里的问号", async () => {
   const user = userEvent.setup();

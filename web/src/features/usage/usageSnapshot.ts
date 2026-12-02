@@ -16,7 +16,8 @@ import {
   WEEKDAY_LABELS,
   WEEKDAY_ROW_TO_DAY
 } from "./charts/chartPrimitives";
-import { PLAN_LIMITS_AS_OF } from "./planLimits";
+import { PLAN_LIMITS_AS_OF, type PlanId } from "./planLimits";
+import type { FableShare } from "./fableShare";
 import { estimateCost, PRICING_AS_OF } from "./pricingSnapshot";
 import { formatDayLabel, totalsSum } from "./usageAggregations";
 import type { RangeAggregate, UsageSlice } from "./usageAggregations";
@@ -64,6 +65,14 @@ export type UsageSnapshotInput = {
     weekly: WeeklyWindow;
     /** 用户自设的 5 小时窗口限额；`null` / 缺省都表示没设置。 */
     planLimitTokens?: number | null;
+    /**
+     * 当前计划档位（Issue #413）。缺省时退回旧的「有无 planLimitTokens」二分；
+     * Ultra 必须显式传进来：它同样没有 5 小时分母，但结论是「这个计划没有
+     * 5 小时限制」，不是「未选择订阅计划」。
+     */
+    planId?: PlanId;
+    /** 与卡片同源的 Fable 占周用量读数；拿不到就不在快照里另算一遍。 */
+    fable?: FableShare;
   };
   /** `attributeQuota(...)` 的结果；没有窗口或没有记录时是 `null`。 */
   attribution: QuotaAttribution | null;
@@ -100,10 +109,14 @@ export const SNAPSHOT_TREND_CAPTION =
 
 /** 归因表的分母句与两层限额的必带句（设计规格 §5.3、§5.4），逐字。 */
 export const SNAPSHOT_ATTRIBUTION_DENOMINATOR =
-  "占比分母 = 本窗口总消耗（与表盘中心同一个数）。";
+  "占比分母 = 本窗口总消耗（与「本窗口消耗」读数同一个数）。";
 export const SNAPSHOT_WEEKLY_NOTE = "滚动 7 天累计，不是官方重置窗口，两者不逐分钟吻合";
 export const SNAPSHOT_NO_PLAN_NOTE =
   "未选择订阅计划：只显示消耗，不显示百分比——没有分母就没有比率。";
+/** Ultra 没有 5 小时分母，但这不是「未选计划」（Issue #413）。 */
+export const SNAPSHOT_ULTRA_FACT = "当前计划（Ultra）没有 5 小时限制。周窗口才是约束。";
+export const SNAPSHOT_ULTRA_NOTE =
+  "Ultra 的「无 5 小时限制」为官方说明，限定已验证账户；周预算为自设数字，不是官方周限额。";
 export const SNAPSHOT_NO_WINDOW_NOTE = "当前没有进行中的 5 小时计费窗口。";
 export const SNAPSHOT_ATTRIBUTION_EMPTY = "本窗口没有可归因的会话消耗。";
 
@@ -247,6 +260,12 @@ h3:first-of-type { margin-top: 0; }
 .budget-fill { display: block; height: 100%; background: var(--chart-1); }
 .budget-text { margin: 4px 0 0; color: var(--text-secondary); font-size: 11px; line-height: 16px; }
 .plan-note { margin: 8px 0 0; color: var(--text-tertiary); font-size: 11px; line-height: 16px; }
+.ultra-fact { margin: 8px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 20px; }
+.fable { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.fable-reading { margin: 0; color: var(--text-secondary); font-size: 11px; line-height: 16px; }
+.fable-reading strong { font-weight: 600; }
+.fable-reading .fable-value { color: var(--text); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.fable-cap { margin: 2px 0 0; color: var(--text-tertiary); font-size: 11px; line-height: 16px; }
 .denominator { margin: 0 0 8px; color: var(--text-tertiary); font-size: 11px; line-height: 16px; }
 `;
 
@@ -613,10 +632,18 @@ function gaugeSvg(consumed: number, limitTokens: number): string {
 function billingSection(
   block: BillingBlock | null,
   weekly: WeeklyWindow,
-  planLimitTokens: number | null
+  planLimitTokens: number | null,
+  planId: PlanId | undefined,
+  fable: FableShare | undefined
 ): string {
+  // Ultra 的 `limitTokens` 也是 null，但语义不同：不是「没选计划」，而是
+  // 「这个计划没有 5 小时分母」。不能和 `SNAPSHOT_NO_PLAN_NOTE` 共用一句。
+  const isUltra = planId === "ultra";
   const hasPlanLimit =
-    planLimitTokens !== null && planLimitTokens !== undefined && planLimitTokens > 0;
+    !isUltra &&
+    planLimitTokens !== null &&
+    planLimitTokens !== undefined &&
+    planLimitTokens > 0;
   const consumed = block ? totalsSum(block.totals) : 0;
 
   // 5 小时层：没有进行中的窗口时不整块消失，换一句实话（设计规格 §5.5）。
@@ -630,19 +657,27 @@ function billingSection(
       windowFact("消息数", block.messages.toLocaleString("en-US")) +
       windowFact(
         "限额",
-        hasPlanLimit ? `${formatTokenCount(planLimitTokens)} token` : "未设置"
+        isUltra
+          ? "无 5 小时限制"
+          : hasPlanLimit
+            ? `${formatTokenCount(planLimitTokens)} token`
+            : "未设置"
       ) +
       windowFact("已用", hasPlanLimit ? shareText(consumed, planLimitTokens) : "—") +
       `</dl></div>` +
-      (hasPlanLimit
-        ? `<p class="caption">当前窗口已用 ${escapeHtml(shareText(consumed, planLimitTokens))}（估算限额）</p>`
-        : "") +
+      (isUltra
+        ? `<p class="ultra-fact">${escapeHtml(SNAPSHOT_ULTRA_FACT)}</p>`
+        : hasPlanLimit
+          ? `<p class="caption">当前窗口已用 ${escapeHtml(shareText(consumed, planLimitTokens))}（估算限额）</p>`
+          : "") +
       `<p class="plan-note">${
-        hasPlanLimit
-          ? escapeHtml(
-              `限额为社区整理的估算值（整理于 ${PLAN_LIMITS_AS_OF}，非官方数字），仅供参照，不是账单。`
-            )
-          : escapeHtml(SNAPSHOT_NO_PLAN_NOTE)
+        isUltra
+          ? escapeHtml(SNAPSHOT_ULTRA_NOTE)
+          : hasPlanLimit
+            ? escapeHtml(
+                `5 小时限额为社区整理的估算值（整理于 ${PLAN_LIMITS_AS_OF}，非官方数字），仅供参照，不是账单。`
+              )
+            : escapeHtml(SNAPSHOT_NO_PLAN_NOTE)
       }</p>`
     : `<p class="muted">${escapeHtml(SNAPSHOT_NO_WINDOW_NOTE)}</p>`;
 
@@ -654,6 +689,21 @@ function billingSection(
     weekPrevious > 0
       ? `${weekConsumed >= weekPrevious ? "+" : "-"}${(Math.abs(weekConsumed - weekPrevious) / weekPrevious * 100).toFixed(1)}%`
       : "";
+
+  // Fable 只住在周层：分母是周用量，与 5 小时层无关。快照只排版调用方
+  // 已经算好的 `fable`，不在这里重算比例（Issue #413 / #174 同一条纪律）。
+  const showFable = fable !== undefined && (planId === "max5" || planId === "ultra");
+  const fableBody = !showFable
+    ? ""
+    : fable.kind === "share"
+      ? `<div class="fable">` +
+        `<p class="fable-reading"><strong>Fable</strong> 占周用量 <span class="fable-value">${escapeHtml(shareText(fable.fableTokens, fable.windowTokens))}</span></p>` +
+        `<p class="fable-cap">官方上限为周限额的 50%</p>` +
+        `</div>`
+      : `<div class="fable">` +
+        `<p class="fable-reading"><strong>Fable</strong> 占比样本不足</p>` +
+        `<p class="fable-cap">官方上限为周限额的 50%</p>` +
+        `</div>`;
 
   const weekBody =
     `<div class="week">` +
@@ -669,6 +719,7 @@ function billingSection(
         `<p class="budget-text">周预算已用 ${escapeHtml(shareText(weekConsumed, weekLimit))}（预算为自设数字）</p>` +
         `</div>`
       : `<p class="budget-text">未设周预算——只显示消耗</p>`) +
+    fableBody +
     `<p class="week-note">${escapeHtml(SNAPSHOT_WEEKLY_NOTE)}</p>` +
     `</div>`;
 
@@ -782,7 +833,13 @@ export function usageSnapshotHtml(input: UsageSnapshotInput): string {
       block("projects", "按项目分布", projectSvg(range.topProjects, input.projectPaths)) +
       block("models", "按模型分布", modelChart(range.topModels)) +
       heatmap("活跃时段（周 × 小时）", range.hourly) +
-      billingSection(input.billing.block, input.billing.weekly, input.billing.planLimitTokens ?? null) +
+      billingSection(
+        input.billing.block,
+        input.billing.weekly,
+        input.billing.planLimitTokens ?? null,
+        input.billing.planId,
+        input.billing.fable
+      ) +
       attributionBlock(input.attribution);
 
   return `<!doctype html>

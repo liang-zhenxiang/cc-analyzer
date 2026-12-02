@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { formatTokenCount } from "../../lib/format";
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { SessionRecord } from "../sessions/types";
 import { BillingWindowCard } from "./BillingWindowCard";
@@ -15,11 +16,12 @@ const MINUTE = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
-function record(at: number, input = 10_000): SessionRecord {
+function record(at: number, input = 10_000, model?: string): SessionRecord {
   return {
     id: `r-${at}`,
     kind: "assistant",
     timestamp: at,
+    model,
     usage: { inputTokens: input, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 }
   } as unknown as SessionRecord;
 }
@@ -326,7 +328,7 @@ describe("BillingWindowCard · 本窗口消耗 Top 会话", () => {
     // 信息没丢：列表容器同时带 title（悬停可读）与 aria-label（读屏可读）。
     const list = attributionList();
     expect(list.getAttribute("title")).toBe(
-      "占比分母 = 本窗口总消耗（与表盘中心同一个数）。精确占比之和恒为 100%；行内按 0.1% 四舍五入显示，合计可能与 100% 相差 0.1 到 0.3 个百分点。"
+      "占比分母 = 本窗口总消耗（与「本窗口消耗」读数同一个数）。精确占比之和恒为 100%；行内按 0.1% 四舍五入显示，合计可能与 100% 相差 0.1 到 0.3 个百分点。"
     );
     expect(list.getAttribute("aria-label")).toContain("本窗口消耗最多的会话");
     expect(list.getAttribute("aria-label")).toContain("占比分母 = 本窗口总消耗");
@@ -789,5 +791,233 @@ describe("BillingWindowCard · 已关闭窗口不再预测", () => {
     // 72px 高、上下留白 8/22 → 42px 绘图区。--fs-xs 在 130% 下是 14.3px
     // （tokens.css），两刻度间距必须大于它；21px 是 3 刻度的实测行距。
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(18);
+  });
+});
+
+/**
+ * Issue #413：Ultra 没有 5 小时限制。它是**第三个分支**，不是紧凑档——两者
+ * 的 `limitTokens` 都是 null，但「没选计划」与「这个计划没有分母」是两件事。
+ */
+describe("BillingWindowCard · Ultra 事实档", () => {
+  const HOUR_MS = 3_600_000;
+
+  afterEach(() => {
+    cleanup();
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+  });
+
+  function renderUltra(records: SessionRecord[], now: number, weeklyLimitTokens: number | null = null) {
+    setPlan({ id: "ultra", limitTokens: null, weeklyLimitTokens });
+    const view = render(cardAt(inputsOf(records), now));
+    return { ...view, card: screen.getByLabelText("计费窗口") };
+  }
+
+  it("不渲染表盘与百分比，渲染 Ultra 事实块与三条日志事实", () => {
+    const { card } = renderUltra([record(T0)], T0 + HOUR_MS);
+    const ultra = card.querySelector<HTMLElement>('[data-probe="billing-ultra"]')!;
+
+    expect(card.querySelector('[data-probe="gauge"]')).toBeNull();
+    expect(screen.queryByRole("img", { name: /已用 \d+%/ })).toBeNull();
+    expect(card.querySelector('[data-probe="billing-compact"]')).toBeNull();
+    expect(ultra).not.toBeNull();
+
+    // 事实句是 <p>，只出现一次（不是 <b>：真机探针把 <b> 当限额读数）。
+    const fact = screen.getByText("这个计划没有 5 小时限制。周窗口才是约束。");
+    expect(fact.tagName).toBe("P");
+    expect(screen.getAllByText("这个计划没有 5 小时限制。周窗口才是约束。")).toHaveLength(1);
+
+    // 原表盘中心的那个数必须恰好有替代落点。
+    expect(within(card).getAllByText("本窗口消耗")).toHaveLength(1);
+    expect(within(ultra).getByText(formatTokenCount(10_000))).toBeInTheDocument();
+    expect(within(card).getByText("窗口开启")).toBeInTheDocument();
+    expect(within(card).getByText("距关闭")).toBeInTheDocument();
+    expect(within(card).getByText("4 小时")).toBeInTheDocument();
+    // 倒计时与结束时刻之间有明确分隔（「· 」），不是一个粘连的数。
+    expect(within(ultra).getByText("· 14:00")).toBeInTheDocument();
+  });
+
+  it("去掉速度、预计触顶、预报行与「未选计划 / 去设置计划」", () => {
+    const { card } = renderUltra([record(T0)], T0 + HOUR_MS);
+
+    expect(within(card).queryByText("消耗速度")).toBeNull();
+    expect(within(card).queryByText("预计到达限额")).toBeNull();
+    expect(card.querySelector('[data-probe="forecast-row"]')).toBeNull();
+    expect(within(card).queryByText("未选计划")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "去设置计划" })).toBeNull();
+    // 脚注解释的是计划事实，不是「未选择订阅计划」。
+    expect(within(card).getByText(/官方说明，限定已验证账户/)).toBeInTheDocument();
+    expect(within(card).queryByText(/未选择订阅计划/)).toBeNull();
+  });
+
+  it("关闭态照常渲染：窗口状态 / 已关闭 / 关闭事实句，且没有未来时刻", () => {
+    const afterClose = T0 + 6 * HOUR_MS;
+    const { card } = renderUltra([record(T0)], afterClose);
+    const ultra = card.querySelector<HTMLElement>('[data-probe="billing-ultra"]')!;
+
+    expect(within(card).getByText("窗口状态")).toBeInTheDocument();
+    expect(within(ultra).getByText("已关闭")).toBeInTheDocument();
+    expect(within(card).queryByText("距关闭")).toBeNull();
+    expect(card.querySelector('[data-probe="forecast-row"]')).toBeNull();
+    expect(document.querySelector('[data-probe="closed-window-note"]')?.textContent).toBe(
+      "本窗口已关闭"
+    );
+    expect(card.textContent).not.toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/);
+  });
+
+  it("周层升为主读数：数值用 weeklyValueUltra，面板用 weeklyUltra", () => {
+    renderUltra([record(T0)], T0 + HOUR_MS);
+    const weekly = weeklySection();
+
+    expect(weekly.className).toContain("weeklyUltra");
+    const value = within(weekly).getByText(formatTokenCount(10_000));
+    expect(value.className).toContain("weeklyValueUltra");
+    expect(within(weekly).getByText("滚动 7 天", { exact: true })).toBeInTheDocument();
+  });
+
+  it("周预算与归因照常：两层分母互不借用", () => {
+    const { card } = renderUltra(
+      [record(T0 - 3 * DAY, 20_000), record(T0, 30_000)],
+      T0 + HOUR_MS,
+      100_000
+    );
+
+    expect(within(weeklySection()).getByText(/周预算已用 50%/)).toBeInTheDocument();
+    expect(card.querySelector('[data-probe="attribution-panel"]')).not.toBeNull();
+    // 5 小时层没有借用周预算的百分比。
+    expect(card.querySelector('[data-probe="billing-ultra"]')?.textContent).not.toContain("%");
+  });
+});
+
+/**
+ * Issue #413：Fable 占周用量。两行纯文字，比例是「构成」不是「完成度」；
+ * 只在 max5 / ultra 出现。样本门槛 100 万 token。
+ */
+describe("BillingWindowCard · Fable 占周用量", () => {
+  const HOUR_MS = 3_600_000;
+
+  afterEach(() => {
+    cleanup();
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+  });
+
+  function weeklyFable(): HTMLElement | null {
+    return weeklySection().querySelector('[data-probe="fable-share"]');
+  }
+
+  /** 读数行由多个 span 拼成，按整行文本断言（空白归一）。 */
+  function fableReadingText(): string {
+    return weeklyFable()!.querySelector("span")!.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  }
+
+  it("max5 与 ultra 下出现在周层内部；pro / none / team / custom 下不存在", () => {
+    const records = [
+      record(T0 - 2 * DAY, 750_000, "claude-fable-5-1"),
+      record(T0 - DAY, 250_000, "claude-opus-4-1")
+    ];
+    for (const plan of [
+      { id: "max5" as const, limitTokens: 88_000 },
+      { id: "ultra" as const, limitTokens: null }
+    ]) {
+      setPlan({ ...plan, weeklyLimitTokens: null });
+      const view = render(cardAt(inputsOf(records), T0 + HOUR_MS));
+      expect(weeklyFable()).not.toBeNull();
+      expect(fableReadingText()).toBe("Fable 占周用量 75.0%");
+      view.unmount();
+    }
+
+    for (const plan of [
+      { id: "pro" as const, limitTokens: 19_000 },
+      { id: "none" as const, limitTokens: null },
+      { id: "team" as const, limitTokens: 19_000 },
+      { id: "custom" as const, limitTokens: 19_000 }
+    ]) {
+      setPlan({ ...plan, weeklyLimitTokens: null });
+      const view = render(cardAt(inputsOf(records), T0 + HOUR_MS));
+      expect(weeklyFable()).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("样本不足：写「Fable 占比样本不足」，行内没有任何百分比", () => {
+    setPlan({ id: "max5", limitTokens: 88_000, weeklyLimitTokens: null });
+    render(cardAt(inputsOf([record(T0 - DAY, 999_999, "claude-fable-5-1")]), T0 + HOUR_MS));
+
+    const row = weeklyFable()!;
+    expect(fableReadingText()).toBe("Fable 占比样本不足");
+    // 读数行没有任何百分比；事实行的「50%」是官方事实，不是这份比例。
+    const reading = Array.from(row.querySelectorAll("span")).find((node) =>
+      node.textContent?.includes("占比样本不足")
+    )!;
+    expect(reading.textContent).not.toMatch(/\d+(\.\d+)?%/);
+    // 官方事实不随样本消失。
+    expect(row.textContent).toContain("官方上限为周限额的 50%");
+  });
+
+  it("Fable = 0 且样本足够写 0.0%；非零但极小写 <0.1%", () => {
+    setPlan({ id: "max5", limitTokens: 88_000, weeklyLimitTokens: null });
+    const zeroView = render(
+      cardAt(inputsOf([record(T0 - DAY, 2_000_000, "claude-opus-4-1")]), T0 + HOUR_MS)
+    );
+    expect(fableReadingText()).toBe("Fable 占周用量 0.0%");
+    zeroView.unmount();
+    const tinyView = render(
+      cardAt(
+        inputsOf([
+          record(T0 - DAY, 1, "claude-fable-5-1"),
+          record(T0 - DAY + 1, 1_999_999, "claude-opus-4-1")
+        ]),
+        T0 + HOUR_MS
+      )
+    );
+    expect(fableReadingText()).toBe("Fable 占周用量 <0.1%");
+    tinyView.unmount();
+  });
+
+  it("没有条、没有语义色：行内没有进度条或宽度样式", () => {
+    setPlan({ id: "max5", limitTokens: 88_000, weeklyLimitTokens: null });
+    render(
+      cardAt(
+        inputsOf([
+          record(T0 - 2 * DAY, 750_000, "claude-fable-5-1"),
+          record(T0 - DAY, 250_000, "claude-opus-4-1")
+        ]),
+        T0 + HOUR_MS
+      )
+    );
+    const row = weeklyFable()!;
+    expect(row.querySelector('[data-probe*="bar"]')).toBeNull();
+    expect(row.innerHTML).not.toContain("style=");
+  });
+});
+
+describe("BillingWindowCard · Ultra / Fable 样式纪律", () => {
+  it("事实句不设固定高度、不裁剪；读数行允许换行", () => {
+    for (const selector of [".ultraFact", ".fableReading"]) {
+      expect(cssBodyOf(selector)).not.toMatch(/line-clamp/);
+      expect(cssBodyOf(selector)).not.toMatch(/height:\s*\d/);
+    }
+    // 三条读数各占一行、两列对齐：标签列 max-content，数值列共享左边缘。
+    expect(cssBodyOf(".ultraReadings")).toContain("display: grid");
+    expect(cssBodyOf(".ultraReadings")).toContain(
+      "grid-template-columns: max-content minmax(0, 1fr)"
+    );
+    expect(cssBodyOf(".ultraReadings")).toContain("row-gap: var(--sp-1)");
+    // 每条读数把标签 / 值组交给父网格，列宽才能跨行共享。
+    expect(cssBodyOf(".ultraReading")).toContain("display: contents");
+    // 值组是第二列的整体，130% 下只在本列内折行。
+    expect(cssBodyOf(".ultraValueGroup")).toContain("flex-wrap: wrap");
+    expect(cssBodyOf(".weeklyUltra")).toContain("flex: 1 1 340px");
+    expect(cssBodyOf(".weeklyValueUltra")).toContain("font-size: var(--fs-lg)");
+  });
+
+  it("新的 Ultra / Fable 样式不含字面量颜色，也不借语义色或图表色", () => {
+    const start = attributionCss.indexOf(".ultraBlock {");
+    expect(start).toBeGreaterThan(0);
+    const ultraCss = attributionCss.slice(start);
+    expect(ultraCss).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(ultraCss).not.toMatch(/\brgba?\(/);
+    for (const forbidden of ["--danger", "--warning", "--success", "--chart-", "--cat-"]) {
+      expect(ultraCss).not.toContain(forbidden);
+    }
   });
 });

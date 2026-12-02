@@ -12,12 +12,13 @@ import { totalsSum, type UsageSessionInput } from "./usageAggregations";
 import { burnRateOf, isWindowClosed, predictLimitReach } from "./billingWindow";
 import { buildLimitForecast, isHotBurn } from "./limitForecast";
 import { predictWeeklyLimitReach } from "./weeklyWindow";
-import { PLAN_LIMITS_AS_OF } from "./planLimits";
+import { noFiveHourLimitOf, PLAN_LIMITS_AS_OF } from "./planLimits";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import { Gauge } from "./charts/Gauge";
 import { BarChart } from "./charts/BarChart";
 import type { QuotaAttribution, QuotaAttributionRow } from "./quotaAttribution";
 import type { BillingReadouts } from "./billingReadouts";
+import type { FableShare } from "./fableShare";
 import styles from "./BillingWindowCard.module.css";
 import { BurnGaugeDial, GAUGE_BAND_LABEL } from "./BurnGaugeDial";
 import { gaugeBand } from "./burnGauge";
@@ -53,9 +54,13 @@ function openSettingsDrawer(): void {
  * 分母口径：Issue #354 起不再单独占一行屏幕文字——它解释的是「怎么读」而不是
  * 「数是多少」，首屏只留会改变数值理解的句子。完整口径挂到归因列表容器的
  * `title` / `aria-label` 上，鼠标悬停与屏幕阅读器都仍拿得到。
+ *
+ * Issue #413：Ultra 下没有表盘，旧句「与表盘中心同一个数」会指向一个不存在的
+ * 对象——参照点改成「本窗口消耗」读数，三种形态（完整档 / 紧凑档 / Ultra）
+ * 都成立。
  */
 const ATTRIBUTION_FOOTNOTE_DETAIL =
-  "占比分母 = 本窗口总消耗（与表盘中心同一个数）。精确占比之和恒为 100%；行内按 0.1% 四舍五入显示，合计可能与 100% 相差 0.1 到 0.3 个百分点。";
+  "占比分母 = 本窗口总消耗（与「本窗口消耗」读数同一个数）。精确占比之和恒为 100%；行内按 0.1% 四舍五入显示，合计可能与 100% 相差 0.1 到 0.3 个百分点。";
 
 /**
  * 一个真实会话行：整行是按钮，四件套为「标题 / 消耗 / 占比条 / 占比」。
@@ -204,6 +209,44 @@ function QuotaAttributionPanel({
 }
 
 /**
+ * Fable 占周用量的两行纯文字（Issue #413）：比例 + 官方事实。
+ *
+ * 它不是第二个完成度：50% 是「官方周限额的 50%」，不是「周用量的 50%」。
+ * 我们不知道周限额的绝对值，所以不画条、不按比例变色、不拿自设周预算换算。
+ * 完整算式进 `title` 与视觉隐藏片段，可见文本只留会改变理解的部分。
+ */
+function FableShareRow({ fable }: { fable: FableShare }) {
+  const shareLabel =
+    fable.kind === "share"
+      ? formatShareText({ tokens: fable.fableTokens, share: fable.share })
+      : null;
+  const detail =
+    fable.kind === "share"
+      ? `Fable 系列模型 ${fable.fableTokens.toLocaleString("en-US")} token ÷ 本滚动 7 天全部 ${fable.windowTokens.toLocaleString("en-US")} token = ${shareLabel}。官方上限为周限额的 50%；这里的「周限额」指官方周限额，不是你在设置里填的自设周预算。周限额的绝对值没有公开数字，因此不换算成完成度。`
+      : "本滚动 7 天总消耗低于 100 万 token，比例会被少数几次调用左右，暂不给出占比。官方上限为周限额的 50%。";
+
+  return (
+    <div className={styles.fableRow} data-probe="fable-share" title={detail}>
+      {shareLabel === null ? (
+        <span className={styles.fableReading}>
+          <span className={styles.fableName}>Fable</span>{" "}
+          <span className={styles.fableCapLabel}>占比样本不足</span>
+        </span>
+      ) : (
+        <span className={styles.fableReading}>
+          <span className={styles.fableName}>Fable</span>{" "}
+          <span className={styles.fableCapLabel}>占周用量</span>{" "}
+          <span className={styles.fableValue}>{shareLabel}</span>
+        </span>
+      )}
+      <span className={styles.fableCap}>官方上限为周限额的 50%</span>
+      {/* 视觉隐藏片段：让读屏与鼠标悬停拿到同样的口径。 */}
+      <span className={styles.srOnly}>{detail}</span>
+    </div>
+  );
+}
+
+/**
  * The billing-window instrument at the top of the usage page: what the current
  * 5h window consumed, how long until it closes, and — only when a plan limit
  * exists — when that limit will be reached at the current burn rate. Numbers
@@ -230,7 +273,7 @@ export function BillingWindowCard({
   /** 归因行点击 → 打开会话分析并落到该会话（与压缩统计 top3 同一条握手）。 */
   onOpenSession?: (session: SessionMeta) => void;
 }) {
-  const { now, plan, blocks, active, week, attribution } = readouts;
+  const { now, plan, blocks, active, week, fable, attribution } = readouts;
 
   const history = blocks.slice(-8, -1).map((block) => ({
     label: formatClock(block.start),
@@ -290,24 +333,95 @@ export function BillingWindowCard({
           : { text: "样本不足，不外推", extrapolated: false };
   const shareText =
     progress !== null ? `当前窗口已用 ${(progress * 100).toFixed(0)}%（估算限额）` : "当前窗口消耗";
-  // 未选计划时没有分母：表盘只剩空环、四格读数里三格是「未选计划 / 未设预算」的
-  // 重复占位。紧凑档把这半张卡压成一行读数 + 设置入口，把首屏让给 KPI 与趋势
-  // （P2-1）；有计划的完整布局逐字不动。
-  const compact = plan.limitTokens === null;
+  // 三种形态，不是两种：Ultra 的 `limitTokens` 也是 `null`，但它不是「没选
+  // 计划」——那是「这个计划没有 5 小时分母」。若沿用 `compact = limitTokens
+  // === null`，Ultra 会吃到紧凑档：空环还在、读数写「未选计划」、入口写
+  // 「去设置计划」，三处全错。先把 Ultra 摘出来，再判断紧凑档。
+  const noFiveHourLimit = noFiveHourLimitOf(plan.id);
+  // 未选计划 / team·custom 未填上限时没有分母：表盘只剩空环、四格读数里三格
+  // 是「未选计划 / 未设预算」的重复占位。紧凑档把这半张卡压成一行读数 + 设置
+  // 入口，把首屏让给 KPI 与趋势（P2-1）；有计划的完整布局逐字不动。
+  const compact = !noFiveHourLimit && plan.limitTokens === null;
+  // Fable 比例只出现在 Max 5× 与 Ultra：Pro 没有公开的 Fable 上限，
+  // Team / Custom / None 无法确定——整行不渲染（不是显示 0）。
+  const showFableShare = plan.id === "max5" || plan.id === "ultra";
+  // 脚注按 plan.id 分支：`limitTokens === null` 有三种含义（没选计划 /
+  // Ultra 没有 5 小时分母 / team·custom 没填上限），不能共用一句「未选计划」。
+  let planNote: string;
+  if (noFiveHourLimit) {
+    planNote =
+      "Ultra 的「无 5 小时限制」为官方说明，限定已验证账户；周预算为自设数字，不是官方周限额。";
+  } else if (plan.id === "none") {
+    planNote = "未选择订阅计划：只显示消耗，不显示百分比。去「设置 → 计费窗口」选择。";
+  } else if (plan.id === "team" || plan.id === "custom") {
+    planNote =
+      plan.limitTokens !== null && plan.limitTokens > 0
+        ? "5 小时上限为你自己填写的数字，不是官方限额；估算与预测都不是账单。"
+        : "已选 Team / 自定义，但未填 5 小时上限：只显示消耗，不显示百分比。去「设置 → 计费窗口」填写。";
+  } else {
+    planNote = `5 小时限额为社区整理的估算值（整理于 ${PLAN_LIMITS_AS_OF}，非官方数字），仅供参照；估算与预测都不是账单。`;
+  }
 
   return (
     <section className={styles.card} aria-label="计费窗口">
       <div className={styles.gaugeArea}>
-        {/* 表盘不能整个拿掉：façade 真机门禁按这张 img 断言尺寸与「当前窗口」
-            可访问名。紧凑档把它缩成辅助尺寸——没有刻度仍是这个窗口的读数。 */}
-        <div className={compact ? styles.gaugeCompact : styles.gaugeBox}>
-          <Gauge
-            progress={progress}
-            centerValue={formatTokenCount(consumed)}
-            centerLabel="本窗口消耗"
-            ariaLabel={shareText}
-          />
-        </div>
+        {noFiveHourLimit ? (
+          /* Ultra 事实档：没有 5 小时分母，就没有表盘、百分比、速度与触顶
+             时刻。保留三条日志事实——本窗口消耗（原表盘中心那个数）、窗口
+             开启、距关闭/窗口状态。层名与事实句用一句常驻说明替代仪表。 */
+          <div className={styles.ultraBlock} data-probe="billing-ultra">
+            <div className={styles.ultraHead}>
+              <span className={styles.layerTitle}>5 小时窗口</span>
+              {/* 事实句是 <p> 不是 <b>：真机探针把卡内所有 <b> 当限额读数检查。 */}
+              <p className={styles.ultraFact}>这个计划没有 5 小时限制。周窗口才是约束。</p>
+            </div>
+            <div className={styles.ultraReadings}>
+              <span className={styles.ultraReading}>
+                <span className={styles.label}>本窗口消耗</span>
+                <span className={styles.ultraValueGroup}>
+                  <b className={styles.value}>{formatTokenCount(consumed)}</b>
+                  <span className={styles.ultraUnit}>token</span>
+                </span>
+              </span>
+              <span className={styles.ultraReading}>
+                <span className={styles.label}>窗口开启</span>
+                <span className={styles.ultraValueGroup}>
+                  <b className={styles.value}>{formatClock(active.start)}</b>
+                  <ProvenanceBadge provenance="logged" />
+                </span>
+              </span>
+              <span className={styles.ultraReading}>
+                <span className={styles.label}>{closed ? "窗口状态" : "距关闭"}</span>
+                {/* 值组整体落在第二列：倒计时、「·」分隔与结束时刻不会被拆到
+                    两列里。关闭后这格不再是倒计时，而是状态事实（Issue #348）。 */}
+                <span className={styles.ultraValueGroup}>
+                  <b className={styles.value}>
+                    {closed ? "已关闭" : formatCountdown(closesIn)}
+                  </b>
+                  {closed ? null : (
+                    <span className={styles.sub}>{`· ${formatClock(active.end)}`}</span>
+                  )}
+                </span>
+              </span>
+            </div>
+            {closed ? (
+              <p className={styles.closedNote} data-probe="closed-window-note">
+                本窗口已关闭
+              </p>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            {/* 表盘不能整个拿掉：façade 真机门禁按这张 img 断言尺寸与「当前窗口」
+                可访问名。紧凑档把它缩成辅助尺寸——没有刻度仍是这个窗口的读数。 */}
+            <div className={compact ? styles.gaugeCompact : styles.gaugeBox}>
+              <Gauge
+                progress={progress}
+                centerValue={formatTokenCount(consumed)}
+                centerLabel="本窗口消耗"
+                ariaLabel={shareText}
+              />
+            </div>
         {compact ? (
           <div className={styles.compactSummary} data-probe="billing-compact">
             {/* 紧凑档也保留层名：下面还有「滚动 7 天」一层，读数不能靠位置
@@ -424,7 +538,12 @@ export function BillingWindowCard({
           )}
           </div>
         )}
-        <section className={styles.weekly} aria-label="周用量（滚动 7 天）">
+          </>
+        )}
+        <section
+          className={`${styles.weekly} ${noFiveHourLimit ? styles.weeklyUltra : ""}`}
+          aria-label="周用量（滚动 7 天）"
+        >
           <span className={styles.labelRow}>
             <span className={styles.label}>滚动 7 天</span>
             {/* 日均读数是按消耗速度外推的（Issue #367）：圆点住在层标题行末尾，
@@ -432,7 +551,11 @@ export function BillingWindowCard({
                 它修饰的是日均读数，悬停与读屏都能读到。 */}
             <ProvenanceBadge provenance="inferred" detail="日均读数" />
           </span>
-          <b className={styles.value}>{formatTokenCount(weeklyConsumed)}</b>
+          {/* Ultra 下周窗口才是主约束：这个数是卡里唯一的大数字，接住表盘
+              让出的视觉重量（只是字号与行高升权，不改结构）。 */}
+          <b className={`${styles.value} ${noFiveHourLimit ? styles.weeklyValueUltra : ""}`}>
+            {formatTokenCount(weeklyConsumed)}
+          </b>
           <div className={styles.weeklyMeta}>
             <span className={styles.weeklyStat}>
               日均 {formatTokenCount(Math.round(weeklyConsumed / 7))}/日
@@ -465,6 +588,9 @@ export function BillingWindowCard({
               </span>
             </div>
           )}
+          {/* Fable 只住在周层里：它是「周窗口的构成」，不是第三个限额层；
+              放在预算对照之后、口径脚注之前（读数 → 对照 → 构成 → 口径）。 */}
+          {showFableShare ? <FableShareRow fable={fable} /> : null}
           {/* 必须随行的一句话：本机日志推不出官方周重置时刻，这个层给的是
               滚动值，不能让用户把它当成官方窗口读数。 */}
           <span className={styles.weeklyNote}>滚动 7 天累计，不是官方重置窗口，两者不逐分钟吻合</span>
@@ -504,11 +630,7 @@ export function BillingWindowCard({
           ) : null}
         </div>
       </div>
-      <p className={styles.planNote}>
-        {plan.limitTokens === null
-          ? "未选择订阅计划：只显示消耗，不显示百分比。去「设置 → 计费窗口」选择。"
-          : `限额为社区整理的估算值（整理于 ${PLAN_LIMITS_AS_OF}，非官方数字），仅供参照；估算与预测都不是账单。`}
-      </p>
+      <p className={styles.planNote}>{planNote}</p>
     </section>
   );
 }

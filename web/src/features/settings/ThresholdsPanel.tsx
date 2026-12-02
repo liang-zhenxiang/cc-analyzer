@@ -825,9 +825,10 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           放在阈值之后，先口径、后换算，和用量页的阅读顺序一致。 */}
       <h3 className={styles.groupTitle}>计费窗口</h3>
       <p className={styles.note}>
-        订阅计划决定「用量总览」里 5 小时窗口的限额刻度。限额是社区整理的
-        估算值（非官方），选「不选」则只看消耗、不显示百分比。周预算与计划
-        无关，需要对照再填。
+        订阅计划决定「用量总览」里 5 小时窗口的限额刻度。Pro / Max 的数字是
+        社区整理的估算值（非官方）；Ultra 没有 5 小时限制（官方说明限定已验证
+        账户），周窗口是主约束；选「不选」则只看消耗、不显示百分比。周预算与
+        计划无关，需要对照再填。
       </p>
       <div className={styles.grid}>
         <label className={styles.field}>
@@ -851,15 +852,15 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
               ))}
             </select>
           </span>
-          <span className={styles.hint}>Team 与自定义在下一栏填每窗口上限。</span>
+          <span className={styles.hint}>Team 与自定义在下一栏填 5 小时窗口上限。</span>
         </label>
         {(plan.id === "team" || plan.id === "custom") ? (
           <label className={styles.field}>
-            <span className={styles.label}>每窗口上限（tokens）</span>
+            <span className={styles.label}>5 小时窗口上限（tokens）</span>
             <span className={styles.control}>
               <TextInput
                 type="number"
-                aria-label="每窗口上限（tokens）"
+                aria-label="5 小时窗口上限（tokens）"
                 min={1000}
                 step={1000}
                 value={customDraft}

@@ -417,6 +417,95 @@ test("没有设置限额就不印百分比，也不会把 0 当分母", () => {
   expect(limits.querySelector(".gauge")).toBeNull();
 });
 
+test("Ultra 快照：不画表盘，写「无 5 小时限制」而不是「未选择订阅计划」", () => {
+  const document = parse(
+    usageSnapshotHtml(
+      base({
+        billing: {
+          block: baseBlock(),
+          weekly: baseWeekly({ limitTokens: null }),
+          planLimitTokens: null,
+          planId: "ultra"
+        }
+      })
+    )
+  );
+  const limits = section(document, "limits");
+
+  // Ultra 没有 5 小时分母，但这不是「没选计划」。
+  expect(limits.querySelector(".gauge")).toBeNull();
+  expect(limits.textContent).toContain("无 5 小时限制");
+  expect(limits.textContent).toContain("当前计划（Ultra）没有 5 小时限制。周窗口才是约束。");
+  expect(limits.textContent).toContain("官方说明，限定已验证账户");
+  expect(limits.textContent).not.toContain("未选择订阅计划");
+  // 5 小时层仍然只报读数，不给任何百分比。
+  expect(limits.querySelector(".window")?.textContent).not.toContain("%");
+});
+
+test("Fable 占周用量在快照里只排版已算好的读数，并按计划档位显隐", () => {
+  const fable = {
+    kind: "share" as const,
+    fableTokens: 750_000,
+    windowTokens: 1_000_000,
+    share: 0.75
+  };
+  const ultra = parse(
+    usageSnapshotHtml(
+      base({
+        billing: {
+          block: baseBlock(),
+          weekly: baseWeekly(),
+          planLimitTokens: null,
+          planId: "ultra",
+          fable
+        }
+      })
+    )
+  );
+  const week = section(ultra, "limits").querySelector(".week")!;
+  expect(week.textContent).toContain("Fable 占周用量 75.0%");
+  expect(week.textContent).toContain("官方上限为周限额的 50%");
+
+  // Pro 没有公开的 Fable 上限：整行不出现（不是显示 0）。
+  const pro = parse(
+    usageSnapshotHtml(
+      base({
+        billing: {
+          block: baseBlock(),
+          weekly: baseWeekly(),
+          planLimitTokens: 19_000,
+          planId: "pro",
+          fable
+        }
+      })
+    )
+  );
+  expect(section(pro, "limits").querySelector(".fable")).toBeNull();
+});
+
+test("Fable 样本不足：快照写「占比样本不足」，不给百分比", () => {
+  const document = parse(
+    usageSnapshotHtml(
+      base({
+        billing: {
+          block: baseBlock(),
+          weekly: baseWeekly(),
+          planLimitTokens: 88_000,
+          planId: "max5",
+          fable: { kind: "insufficient", windowTokens: 999_999 }
+        }
+      })
+    )
+  );
+  const fableNode = section(document, "limits").querySelector(".fable")!;
+  expect(fableNode.textContent).toContain("Fable 占比样本不足");
+  // 读数行没有百分比；事实行的「50%」是官方事实。
+  expect(fableNode.querySelector(".fable-reading")?.textContent).not.toMatch(
+    /\d+(\.\d+)?%/
+  );
+  expect(fableNode.textContent).toContain("官方上限为周限额的 50%");
+});
+
 test("没有进行中的计费窗口时如实说没有，不编一个空窗口", () => {
   const document = parse(
     usageSnapshotHtml(
@@ -452,7 +541,7 @@ test("本窗口消耗 Top 会话逐行列出，余项合并成一行", () => {
     expect(fill).not.toContain("width:0");
   }
   expect(attribution.querySelector(".denominator")?.textContent).toBe(
-    "占比分母 = 本窗口总消耗（与表盘中心同一个数）。"
+    "占比分母 = 本窗口总消耗（与「本窗口消耗」读数同一个数）。"
   );
 });
 
@@ -599,6 +688,7 @@ test("生成器只消费预算好的结果：聚合与窗口模块只能以类�
     "./usageAggregations": false,
     "./charts/chartPrimitives": false,
     "./billingWindow": true,
+    "./fableShare": true,
     "./weeklyWindow": true,
     "./quotaAttribution": true
   });

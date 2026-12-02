@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionRecord } from "../sessions/types";
 import { clusterBillingBlocks, currentBlock, type BillingBlock } from "./billingWindow";
+import { fableShareOfWeek, type FableShare } from "./fableShare";
 import { usePlan, type PlanSelection } from "./planLimits";
 import { attributeQuota, type QuotaAttribution } from "./quotaAttribution";
 import type { UsageSessionInput } from "./usageAggregations";
@@ -28,6 +29,11 @@ export type BillingWindowReadouts = {
   active: BillingBlock | null;
   /** `weeklyWindow(records, weeklyLimitTokens, now)` 的结果。 */
   week: WeeklyWindow;
+  /**
+   * Fable 占周用量的构成比例（Issue #413）：与 `week` 使用同一个 `now`、同一条
+   * 记录流、同一个窗口边界。卡只读这份结果，不在渲染里另算一遍。
+   */
+  fable: FableShare;
   /** `attributeQuota(inputs, active)` 的结果；没有窗口时是 `null`。 */
   attribution: QuotaAttribution | null;
 };
@@ -61,6 +67,9 @@ export function billingReadoutsOf(
     blocks,
     active,
     week: weeklyWindow(records, weeklyLimitTokens, now),
+    // 同一个 `now`、同一条记录流：Fable 比例与周层不可能各用一套窗口边界
+    // （测试用 `fable.windowTokens === totalsSum(week.consumed)` 交叉锁定）。
+    fable: fableShareOfWeek(records, now),
     // 归因也在这条序列里收口（Issue #174）：面板与快照导出吃同一份 `attribution`，
     // 同屏与文件里的 Top 会话不可能各算一遍。
     attribution: active ? attributeQuota(inputs, active) : null

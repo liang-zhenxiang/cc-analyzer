@@ -358,6 +358,20 @@ describe("PulsePage 5 小时读数", () => {
     expect(insufficientValue.className).toBe(noLimitValue.className);
   });
 
+  it("Ultra：预测格说「无 5 小时限制」，不把用户引去填一个不存在的预算", () => {
+    setPlan({ id: "ultra", limitTokens: null, weeklyLimitTokens: null });
+    mockFeed({ snapshot: oneSession([record(NOW - 10_000, usage(1_000))]) });
+    render(<PulsePage />);
+
+    const readout = predictionReadout();
+    expect(readout.querySelector("b")?.textContent).toBe("无 5 小时限制");
+    expect(readout.textContent).toContain("周窗口才是约束");
+    expect(readout.textContent).not.toContain("未设预算");
+    expect(readout.textContent).not.toContain("填入 5 小时预算");
+    // 其余四格（已用 / 关闭时刻 / 窗口平均 / 近 15 分钟）照常。
+    expect(probes("pulse-window-readout").length).toBe(5);
+  });
+
   it("预测触顶：早于窗口关闭用 --warning，晚于窗口关闭不用", () => {
     const records = [record(NOW - 3_600_000, usage(100_000))];
 

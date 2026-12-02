@@ -197,7 +197,11 @@ describe("UsageOverviewPage", () => {
     expect(cssRuleBody(".headerControls")).toContain("gap: var(--sp-3)");
   });
 
-  it("Issue #342：今天格读今天的会话/消息，后四格仍按所选范围", async () => {
+  // 渲染整页 + 渐进扫描的集成用例：单跑 1–2s，全量并行（276 个文件、jsdom
+  // 建立 276 次）时 5s 默认超时不够。显式放宽只作用于本用例，不动全局。
+  it(
+    "Issue #342：今天格读今天的会话/消息，后四格仍按所选范围",
+    async () => {
     const bridges = createUsageBridges({
       // 今天正午：永远落在本地今天（不依赖测试运行的时刻）。
       // 路径/会话 id 必须独一份：解析缓存以 path+size+mtime 为键，复用别的
@@ -231,7 +235,9 @@ describe("UsageOverviewPage", () => {
       expect(within(kpiTile("Tokens 总量")).getByText("88,400")).toBeInTheDocument()
     );
     expect(within(kpiTile("会话数")).getByText("2", { exact: true })).toBeInTheDocument();
-  });
+    },
+    15_000
+  );
 
   it("Issue #342：今天没有记录时第一格显示 0，而不是空白或隐藏", async () => {
     const bridges = createUsageBridges({
@@ -947,7 +953,12 @@ describe("UsageOverviewPage", () => {
     expect(capsule.textContent).toContain("100 天前");
   });
 
-  it("实验室档（Round II + #359 + #371 + #388）：十七张卡都在、区间控件保留、进度行写明 17 个视角", async () => {
+  // 渲染整页 + 切到实验室档（17 张卡）：单跑 1–2s，全量并行下默认 5s 不够。
+  // 实验室是路由级懒加载，`findByRole` 自身的 1s 等待也要放宽，否则 CPU 争用
+  // 时会报「找不到数据实验室」，而不是用例超时。
+  it(
+    "实验室档（Round II + #359 + #371 + #388）：十七张卡都在、区间控件保留、进度行写明 17 个视角",
+    async () => {
     const bridges = createUsageBridges({
       [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonl("a2", "claude-sonnet-4-5-20250929", 3_600_000)
     });
@@ -958,7 +969,9 @@ describe("UsageOverviewPage", () => {
     await userEvent.click(screen.getByRole("tab", { name: "实验室" }));
 
     // 第 5 档、排最后；实验室自己承担页头（h2 + 口径），十七张卡各带截图定位属性。
-    expect(await screen.findByRole("region", { name: "数据实验室" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "数据实验室" }, { timeout: 5_000 })
+    ).toBeInTheDocument();
     expect(document.querySelectorAll("[data-lab-card]")).toHaveLength(17);
     // Round II 的三张：多选对照、工作日对照、提问画像各占一行。
     for (const card of ["multi", "weekend", "profile"]) {
@@ -977,7 +990,9 @@ describe("UsageOverviewPage", () => {
     // 快照只描述「用量」那一档，实验室不导出。
     expect(screen.queryByRole("button", { name: /导出用量快照/ })).toBeNull();
     expect(localStorage.getItem("cca-usage-view")).toBe("lab");
-  });
+    },
+    15_000
+  );
 
   it("readStoredView 认得 lab：刷新后仍停在实验室档", async () => {
     window.localStorage.setItem("cca-usage-view", "lab");
@@ -987,7 +1002,9 @@ describe("UsageOverviewPage", () => {
 
     renderPage(bridges);
 
-    expect(await screen.findByRole("region", { name: "数据实验室" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "数据实验室" }, { timeout: 5_000 })
+    ).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "实验室" })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -1121,7 +1138,10 @@ describe("UsageOverviewPage", () => {
     expect(within(gantt).getByText("1 个会话")).toBeInTheDocument();
   });
 
-  it("Round DD：十块新内容都挂在用量档 / 里程碑档的正确位置上", async () => {
+  // 渲染整页 + 多档切换 + 扫描落定：单跑 1–2s，全量并行下默认 5s 不够。
+  it(
+    "Round DD：十块新内容都挂在用量档 / 里程碑档的正确位置上",
+    async () => {
     const bridges = createUsageBridges({
       [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonl("a2", "claude-sonnet-4-5-20250929", 6 * 3_600_000),
       [`${PROJECTS_ROOT}/-repo-beta/bbb.jsonl`]: sessionJsonl("b2", "claude-opus-4-1-20250805", 5 * 3_600_000)
@@ -1155,9 +1175,15 @@ describe("UsageOverviewPage", () => {
     await user.click(screen.getByRole("tab", { name: "里程碑" }));
     expect(await screen.findByRole("region", { name: "开发者海报" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导出 SVG" })).toBeEnabled();
-  });
+    },
+    15_000
+  );
 
-  it("Round EE：趋势叠层、异常角标、新鲜度、迁移 tab 与 KPI sparkline 都在位", async () => {
+  // 渲染整页 + 11 个会话的渐进扫描 + 多段 waitFor：单跑 1–2s，全量并行下
+  // 5s 默认超时不够。显式放宽只作用于本用例，不动全局。
+  it(
+    "Round EE：趋势叠层、异常角标、新鲜度、迁移 tab 与 KPI sparkline 都在位",
+    async () => {
     // 8 天各有一次会话，第 6 天再加三次 → 那一天是明确的突增（z 远大于 2）。
     // 两个模型交替出现，迁移图因此有两行。
     const DAY = 24 * 3_600_000;
@@ -1236,7 +1262,9 @@ describe("UsageOverviewPage", () => {
     ).toBeInTheDocument();
     expect(document.querySelectorAll('[data-probe="migration-bar"]')).toHaveLength(2);
     expect(document.querySelector('[data-probe="model-migration"]')).not.toBeNull();
-  });
+    },
+    15_000
+  );
 
   it("用量档渲染 story-log 容器（G1 挂载点：KPI 之后、周战报之前）", async () => {
     const bridges = createUsageBridges({
