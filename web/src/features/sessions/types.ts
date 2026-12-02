@@ -166,6 +166,22 @@ export type ParseJsonlOptions = {
   isSubagent?: boolean;
 };
 
+/**
+ * One `pr-link` event from a session log. Only the fields attribution needs
+ * are kept: the URL is deliberately **dropped at parse time** — it never
+ * reaches any UI model, export or DOM, so there is no leak path to close.
+ *
+ * `repository` exists only as part of the dedupe identity (two repositories
+ * can both have PR #397); `timestamp` is used for dedupe/sorting only, never
+ * for attribution — the session that owns the file is the attributed session.
+ */
+export type PrLink = {
+  /** Finite positive integer (`prNumber`); invalid links are not collected. */
+  number: number;
+  repository: string | null;
+  timestamp: number | null;
+};
+
 export type SessionRecord = {
   id: string;
   fullId: string;
@@ -209,6 +225,13 @@ export type SessionRecord = {
   apiError?: { kind: string | null; status: number | null };
   missingTimestamp?: boolean;
   stopReason?: string;
+  /**
+   * `gitBranch` carried by the event this record came from. Missing means
+   * missing — it is **not** backfilled from `ParsedSession.gitBranch` (the
+   * session's first branch) or from neighbouring records, because a session
+   * can switch branches and the old records must keep their own branch.
+   */
+  gitBranch?: string;
   childSession?: ParsedSession;
   childSessions?: ParsedSession[];
   workflowRun?: WorkflowRun;
@@ -241,6 +264,13 @@ export type ParsedSession = {
   compactEvents?: CompactEvent[];
   /** Line-level parse coverage; always present in parser output. */
   parseCoverage?: ParseCoverage;
+  /**
+   * `pr-link` events found in this file, deduped by `(repository, number)` and
+   * sorted by timestamp ascending (unknown timestamps last). Optional for
+   * backward compatibility with hand-built session literals in tests; the
+   * parser always sets it.
+   */
+  prLinks?: PrLink[];
   sidechainMessages: SessionRecord[];
 };
 

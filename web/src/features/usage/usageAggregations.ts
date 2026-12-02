@@ -1,4 +1,4 @@
-import type { SessionRecord, SessionUsage, CompactEvent } from "../sessions/types";
+import type { SessionRecord, SessionUsage, CompactEvent, PrLink } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { tokenTotalsOf } from "../sessions/tokenTotals";
 import type { ErrorSessionFacts } from "./errorStats";
@@ -87,6 +87,13 @@ export type UsageSessionInput = {
    * 文件」给出不同答案。
    */
   fileFacts?: readonly FileFact[];
+  /**
+   * `pr-link` events from this session's log (Issue #415). Same precedent as
+   * `compactEvents` / `errorExtract`: the existing aggregates ignore them; the
+   * branch-attribution model reads them separately so PR attribution never
+   * mixes into the cost calibre of the page KPI.
+   */
+  prLinks?: readonly PrLink[];
   /**
    * The scan's `SessionMeta` for this session, when the input came from a real
    * scan (hand-built fakes in tests omit it). The compaction panel's top-3 rows

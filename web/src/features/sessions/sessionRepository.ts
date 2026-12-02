@@ -20,10 +20,10 @@ import {
 } from "../onboarding/claudeRoot";
 
 /**
- * v2 → v3：条目新增 `facts`（G2 筛选事实）。文件名跟着版本走——旧文件留在
- * 磁盘上不会被读，回滚版本时也还能命中旧缓存。
+ * v3 → v4：解析层新增记录级 `gitBranch` 与 `pr-link` 消费（Issue #415）。
+ * 文件名跟着版本走——旧文件留在磁盘上不会被读，回滚版本时也还能命中旧缓存。
  */
-const CACHE_NAME = "meta-cache-v3.json";
+const CACHE_NAME = "meta-cache-v4.json";
 const METADATA_BATCH_SIZE = 16;
 
 export type MetadataScanProgress = {

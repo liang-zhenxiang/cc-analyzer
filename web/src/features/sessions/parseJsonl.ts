@@ -4,6 +4,7 @@ import type {
   ParseCoverage,
   ParsedSession,
   ParseJsonlOptions,
+  PrLink,
   SessionRecord,
   SessionUsage,
   SystemTurnDuration,
@@ -20,6 +21,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/** Deterministic UTF-16 code-unit ordering (no locale-dependent collation). */
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function timestamp(value: unknown): number | null {
@@ -206,6 +212,38 @@ function consumeCompactBoundary(state: ParserState, value: Record<string, unknow
 }
 
 /**
+ * Collects one `pr-link` event. The link is **consumed**, not skipped: it must
+ * not land in `skippedCounts` or `unknownTypeCounts` (the data-health screen
+ * used to report it as an unknown type). Same `(repository, number)` keeps the
+ * earliest timestamp; `pr-link.sessionId` never changes attribution — the file
+ * that contains it is the attributed session.
+ */
+function consumePrLink(
+  state: ParserState,
+  value: Record<string, unknown>,
+  eventTimestamp: number | null
+): void {
+  const number = value.prNumber;
+  if (typeof number !== "number" || !Number.isFinite(number) || !Number.isInteger(number) || number <= 0) {
+    return;
+  }
+  const repository = optionalString(value.prRepository) ?? null;
+  const key = `${repository ?? ""}\u0000${number}`;
+  const existing = state.prLinks.get(key);
+  if (existing) {
+    // Keep the earliest known timestamp; a null never beats a real reading.
+    const existingTs = existing.timestamp;
+    if (existingTs === null && eventTimestamp !== null) {
+      existing.timestamp = eventTimestamp;
+    } else if (existingTs !== null && eventTimestamp !== null && eventTimestamp < existingTs) {
+      existing.timestamp = eventTimestamp;
+    }
+    return;
+  }
+  state.prLinks.set(key, { number, repository, timestamp: eventTimestamp });
+}
+
+/**
  * Fills `summaryText`/`summaryUuid` on the compact event this message belongs
  * to. The summary message's `parentUuid` points at the boundary uuid; when
  * that link is missing, the most recent event still awaiting a summary takes
@@ -305,6 +343,11 @@ type ParserState = {
   systemTurnDurations: SystemTurnDuration[];
   skippedCounts: Record<string, number>;
   compactEvents: CompactEvent[];
+  /**
+   * Deduped `pr-link` events keyed by `repository\0number`. Kept in a Map so
+   * duplicate links (same PR reported more than once) collapse to one entry.
+   */
+  prLinks: Map<string, PrLink>;
   coverage: ParseCoverage;
   sidechainMessages: SessionRecord[];
   timestampedLines: Array<{
@@ -330,6 +373,7 @@ function createParserState(): ParserState {
     systemTurnDurations: [],
     skippedCounts: {},
     compactEvents: [],
+    prLinks: new Map(),
     coverage: { totalLines: 0, unparsableLines: 0, unknownTypeCounts: {} },
     sidechainMessages: [],
     timestampedLines: [],
@@ -384,6 +428,13 @@ function consumeLine(state: ParserState, line: string, index: number): void {
       // skipped type, but compact boundaries are session-level data now.
       if (value.type === "system" && value.subtype === "compact_boundary") {
         consumeCompactBoundary(state, value, eventTimestamp);
+        return;
+      }
+
+      // `pr-link` is consumed, not skipped: PR attribution needs it, and it
+      // must stay out of both `skippedCounts` and `unknownTypeCounts`.
+      if (value.type === "pr-link") {
+        consumePrLink(state, value, eventTimestamp);
         return;
       }
 
@@ -469,6 +520,7 @@ function finishParse(
     systemTurnDurations,
     skippedCounts,
     compactEvents,
+    prLinks,
     coverage,
     sidechainMessages,
     timestampedLines,
@@ -519,6 +571,7 @@ function finishParse(
           contentBlocks: blocks,
           isSidechain: value.isSidechain === true,
           isSynthetic: assistantMessage.model === "<synthetic>",
+          gitBranch: optionalString(value.gitBranch),
           stopReason: typeof assistantMessage.stop_reason === "string" ? assistantMessage.stop_reason : undefined
         };
         const aggregate: AssistantAggregate = {
@@ -540,6 +593,12 @@ function finishParse(
         existing.record.sourceLineNumbers = existing.lineNumbers;
         existing.record.timestamp = ts;
         existing.record.text = assistantText(existing.blocks);
+        // Several log lines can share one assistant message id; keep the first
+        // branch reading on this record rather than letting a later line win.
+        if (existing.record.gitBranch === undefined) {
+          const branch = optionalString(value.gitBranch);
+          if (branch !== undefined) existing.record.gitBranch = branch;
+        }
         if (!existing.record.stopReason && typeof assistantMessage.stop_reason === "string") {
           existing.record.stopReason = assistantMessage.stop_reason;
         }
@@ -575,6 +634,9 @@ function finishParse(
           toolName: block.name,
           toolCategory: toolCategory(block.name),
           toolInput: block.input,
+          // A tool record is synthesized from an assistant event; it inherits
+          // that event's branch, not the session's first branch.
+          gitBranch: optionalString(value.gitBranch),
           raw: value,
           lineNumber,
           assistantMessageId: aggregate?.record.assistantMessageId
@@ -615,6 +677,7 @@ function finishParse(
         commandName,
         isInterrupt,
         lineNumber,
+        gitBranch: optionalString(value.gitBranch),
         compactSummary: isCompactSummary || undefined,
         raw: value
       });
@@ -648,6 +711,14 @@ function finishParse(
 
   const sorted = [...records].sort(compareByTimestampAndSourceLine);
   const sortedSidechainMessages = [...sidechainMessages].sort(compareByTimestampAndSourceLine);
+  // Timestamp ascending; unknown timestamps go last. Tie-break on number and
+  // repository so two links written in the same millisecond stay deterministic.
+  const sortedPrLinks = [...prLinks.values()].sort(
+    (a, b) =>
+      (a.timestamp ?? Number.POSITIVE_INFINITY) - (b.timestamp ?? Number.POSITIVE_INFINITY) ||
+      a.number - b.number ||
+      compareCodeUnits(a.repository ?? "", b.repository ?? "")
+  );
   const finalStartedAt = Number.isFinite(startedAt) ? startedAt : 0;
   endedAt = sorted.reduce((latest, record) => Math.max(latest, recordEnd(record)), endedAt);
   const unmatchedToolUses = sorted.filter((record) => record.unmatched);
@@ -669,6 +740,7 @@ function finishParse(
     skippedCounts,
     compactEvents,
     parseCoverage: coverage,
+    prLinks: sortedPrLinks,
     sidechainMessages: sortedSidechainMessages
   };
 }
