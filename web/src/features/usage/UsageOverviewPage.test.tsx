@@ -760,7 +760,7 @@ describe("UsageOverviewPage", () => {
       "按年回看：逐月卡与全年排行",
       "十几种额外的读法：指纹、热力、流向、擂台…",
       "把窗口内的数字写成一篇可读的叙事",
-      "回到某个项目前该知道什么：命令、热文件、坑"
+      "回到某个项目前该知道什么：上次做到哪、钱花在哪个分支、命令与坑"
     ]);
     // 分档本身没动：仍是 8 个，名字就是可见标签。
     expect(tabs.map((tab) => tab.textContent)).toEqual([
@@ -928,7 +928,11 @@ describe("UsageOverviewPage", () => {
     const memory = await screen.findByRole("region", { name: "项目记忆" });
     expect(memory).toBeInTheDocument();
     expect(await screen.findByRole("region", { name: "项目接续" })).toBeInTheDocument();
-    // 两个项目 → 切换条有 2 个 chip；两张卡之上只有这一条选择器。
+    // 分支与 PR 卡在接续与记忆之间，同样吃切换条的 activeKey。
+    expect(
+      await screen.findByRole("region", { name: "分支与 PR" })
+    ).toBeInTheDocument();
+    // 两个项目 → 切换条有 2 个 chip；卡片之上只有这一条选择器。
     const toolbar = document.querySelector('[data-probe="handoff-toolbar"]');
     expect(toolbar?.querySelectorAll("[data-handoff-project]").length).toBe(2);
     expect(document.querySelectorAll("[data-handoff-project]").length).toBe(2);

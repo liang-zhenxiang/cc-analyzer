@@ -4633,6 +4633,369 @@ export function searchDistributionScenario(
   };
 }
 
+/* ---- 分支与 PR 成本归因（Issue #415） ---------------------------------- */
+
+const BRANCH_CWD = "/repo/branches";
+const BRANCH_PRICED_MODEL = "claude-sonnet-4-5-20250929";
+const BRANCH_UNPRICED_MODEL = "claude-unknown-model-9";
+
+/** 分支卡 e2e 的固定读数（真实夹具、真实排版，用例只对这里取 expected）。 */
+export const BRANCH_SCENARIO = {
+  projectKey: "-repo-branches",
+  projectName: "branches",
+  names: {
+    alpha: "feat/example-checkout",
+    beta: "feat/example-timeout",
+    long: "feat/example-internal-billing-migration",
+    delta: "fix/example-cache",
+    gamma: "chore/example-docs"
+  },
+  totalCostUsd: 27,
+  namedBranches: 5,
+  /** 含特殊行的成本，按表内顺序。 */
+  rowCosts: [9, 6, 3, 3, 0, 3, 3],
+  /** 每行的涉及会话数（不可跨行相加）。 */
+  rowSessions: [2, 2, 1, 1, 1, 1, 1],
+  prCoverage: "55%",
+  prNumbers: [397, 401, 402] as const,
+  /** PR URL 只存在于日志里，任何界面/导出物都不该出现。 */
+  prUrlMarker: "https://github.com/example/repo/pull/"
+} as const;
+
+let branchSeq = 0;
+
+function branchId(slug: string): string {
+  return `4a4df00d-4150-4000-8000-${slug.replace(/[^a-z0-9]/gi, "").padEnd(12, "0").slice(0, 12)}`;
+}
+
+function branchAssistantLine(
+  sessionId: string,
+  cwd: string,
+  timestamp: number,
+  options: { gitBranch?: string; model?: string } = {}
+): string {
+  branchSeq += 1;
+  const record: Record<string, unknown> = {
+    type: "assistant",
+    sessionId,
+    cwd,
+    version: "2.1.0",
+    timestamp: new Date(timestamp).toISOString(),
+    uuid: `branch-a-${branchSeq}`,
+    parentUuid: null,
+    isSidechain: false,
+    message: {
+      id: `msg-branch-${branchSeq}`,
+      role: "assistant",
+      model: options.model ?? BRANCH_PRICED_MODEL,
+      content: [{ type: "text", text: "ok" }],
+      usage: {
+        input_tokens: 1_000_000,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0
+      }
+    }
+  };
+  if (options.gitBranch !== undefined) record.gitBranch = options.gitBranch;
+  return JSON.stringify(record);
+}
+
+/** 没有 usage 的记录：用来触发「没有可计算成本」的空态。 */
+function branchUserLine(
+  sessionId: string,
+  cwd: string,
+  timestamp: number,
+  gitBranch: string | undefined,
+  text: string
+): string {
+  branchSeq += 1;
+  const record: Record<string, unknown> = {
+    type: "user",
+    sessionId,
+    cwd,
+    version: "2.1.0",
+    timestamp: new Date(timestamp).toISOString(),
+    uuid: `branch-u-${branchSeq}`,
+    parentUuid: null,
+    isSidechain: false,
+    message: { role: "user", content: text }
+  };
+  if (gitBranch !== undefined) record.gitBranch = gitBranch;
+  return JSON.stringify(record);
+}
+
+function branchPrLinkLine(
+  sessionId: string,
+  cwd: string,
+  timestamp: number,
+  number: number,
+  repository = "example/repo"
+): string {
+  branchSeq += 1;
+  return JSON.stringify({
+    type: "pr-link",
+    sessionId,
+    cwd,
+    version: "2.1.0",
+    timestamp: new Date(timestamp).toISOString(),
+    uuid: `branch-pr-${branchSeq}`,
+    prNumber: number,
+    prRepository: repository,
+    prUrl: `${BRANCH_SCENARIO.prUrlMarker}${number}`
+  });
+}
+
+type BranchSeed = { slug: string; cwd: string; at: number; lines: string[] };
+
+function branchScenarioFiles(seeds: BranchSeed[]): Record<string, string> {
+  return sessionsToFiles(
+    seeds.map((seed) => ({
+      cwd: seed.cwd,
+      id: branchId(seed.slug),
+      content: `${seed.lines.join("\n")}\n`
+    }))
+  );
+}
+
+/**
+ * 分支与 PR 场景：一个项目、5 个命名分支（一个 >32 字符的长名、一个无 PR、
+ * 一个 2 PR）+ detached HEAD + 未标分支。
+ *
+ * 会话与成本的对应（1M input on sonnet = $3.00）：
+ * - S1 跨 alpha / beta，带 PR 397；S4 在 alpha，带 PR 401 → PR 跨分支；
+ * - S3 在长名分支，带 PR 401 与 402 → 一个会话多个 PR，成本均分；
+ * - delta 没有 PR；gamma 只有一条未定价模型记录（成本 0、token 1M）；
+ * - HEAD 与没有 gitBranch 的记录各成一行。
+ *
+ * 合计 $27：alpha 9、beta 6、长名 3、delta 3、gamma 0、HEAD 3、未标 3；
+ * 有 PR 会话成本 15 → 表头 `PR 关联 55%`。
+ */
+function buildBranchScenario(): MockScenario {
+  const now = Date.now();
+  const at = (daysAgo: number, hour: number, minute = 0): number => {
+    const day = new Date(now);
+    day.setDate(day.getDate() - daysAgo);
+    day.setHours(hour, minute, 0, 0);
+    return day.getTime();
+  };
+  const { names } = BRANCH_SCENARIO;
+
+  const s1 = branchId("branch-s1");
+  const s2 = branchId("branch-s2");
+  const s3 = branchId("branch-s3");
+  const s4 = branchId("branch-s4");
+  const s5 = branchId("branch-s5");
+  const s7 = branchId("branch-head");
+  const s8 = branchId("branch-unlabeled");
+  const s9 = branchId("branch-gamma");
+
+  const seeds: BranchSeed[] = [
+    {
+      slug: "branch-s1",
+      cwd: BRANCH_CWD,
+      at: at(5, 10),
+      lines: [
+        // 一条记录带 refs/heads/ 前缀，验证显示层只剥前缀、不丢分支。
+        branchAssistantLine(s1, BRANCH_CWD, at(5, 10), {
+          gitBranch: `refs/heads/${names.alpha}`
+        }),
+        branchAssistantLine(s1, BRANCH_CWD, at(5, 10, 1), {
+          gitBranch: names.beta
+        }),
+        branchAssistantLine(s1, BRANCH_CWD, at(5, 10, 2), {
+          gitBranch: names.alpha
+        }),
+        branchPrLinkLine(s1, BRANCH_CWD, at(5, 10, 3), 397)
+      ]
+    },
+    {
+      slug: "branch-s4",
+      cwd: BRANCH_CWD,
+      at: at(4, 10),
+      lines: [
+        branchAssistantLine(s4, BRANCH_CWD, at(4, 10), {
+          gitBranch: names.alpha
+        }),
+        branchPrLinkLine(s4, BRANCH_CWD, at(4, 10, 1), 401)
+      ]
+    },
+    {
+      slug: "branch-s2",
+      cwd: BRANCH_CWD,
+      at: at(3, 9),
+      lines: [
+        branchAssistantLine(s2, BRANCH_CWD, at(3, 9), {
+          gitBranch: names.beta
+        })
+      ]
+    },
+    {
+      slug: "branch-s3",
+      cwd: BRANCH_CWD,
+      at: at(3, 11),
+      lines: [
+        branchAssistantLine(s3, BRANCH_CWD, at(3, 11), {
+          gitBranch: names.long
+        }),
+        branchPrLinkLine(s3, BRANCH_CWD, at(3, 11, 1), 401),
+        branchPrLinkLine(s3, BRANCH_CWD, at(3, 11, 2), 402)
+      ]
+    },
+    {
+      slug: "branch-s5",
+      cwd: BRANCH_CWD,
+      at: at(2, 10),
+      lines: [
+        branchAssistantLine(s5, BRANCH_CWD, at(2, 10), {
+          gitBranch: names.delta
+        })
+      ]
+    },
+    {
+      slug: "branch-head",
+      cwd: BRANCH_CWD,
+      at: at(2, 11),
+      lines: [
+        branchAssistantLine(s7, BRANCH_CWD, at(2, 11), { gitBranch: "HEAD" })
+      ]
+    },
+    {
+      slug: "branch-unlabeled",
+      cwd: BRANCH_CWD,
+      at: at(1, 10),
+      lines: [branchAssistantLine(s8, BRANCH_CWD, at(1, 10))]
+    },
+    {
+      slug: "branch-gamma",
+      cwd: BRANCH_CWD,
+      at: at(1, 11),
+      lines: [
+        branchAssistantLine(s9, BRANCH_CWD, at(1, 11), {
+          gitBranch: names.gamma,
+          model: BRANCH_UNPRICED_MODEL
+        })
+      ]
+    }
+  ];
+
+  return {
+    ...defaultScenario(),
+    files: branchScenarioFiles(seeds)
+  };
+}
+
+let branchCache: MockScenario | null = null;
+
+/** 主分支场景（只装本场景自己的文件，避免默认夹具把项目数带偏）。 */
+export function branchScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  if (branchCache === null) branchCache = buildBranchScenario();
+  return { ...branchCache, ...overrides };
+}
+
+/** 没有命名分支：HEAD 与未标分支各一行，带一个 PR（覆盖率不是 0）。 */
+export function branchNoBranchScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const now = Date.now();
+  const sessionId = branchId("branch-nobranch");
+  return {
+    ...defaultScenario(),
+    files: branchScenarioFiles([
+      {
+        slug: "branch-nobranch",
+        cwd: BRANCH_CWD,
+        at: now - 3_600_000,
+        lines: [
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 3_600_000, {
+            gitBranch: "HEAD"
+          }),
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 3_600_000 + 1_000),
+          branchPrLinkLine(sessionId, BRANCH_CWD, now - 3_600_000 + 2_000, 500)
+        ]
+      }
+    ]),
+    ...overrides
+  };
+}
+
+/** 有分支、没有任何 pr-link：每行写「无 PR」，表头 0%。 */
+export function branchNoPrScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const now = Date.now();
+  const sessionId = branchId("branch-nopr");
+  const { names } = BRANCH_SCENARIO;
+  return {
+    ...defaultScenario(),
+    files: branchScenarioFiles([
+      {
+        slug: "branch-nopr",
+        cwd: BRANCH_CWD,
+        at: now - 2 * 3_600_000,
+        lines: [
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 2 * 3_600_000, {
+            gitBranch: names.alpha
+          }),
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 2 * 3_600_000 + 1_000, {
+            gitBranch: names.beta
+          })
+        ]
+      }
+    ]),
+    ...overrides
+  };
+}
+
+/** 既无命名分支也无 PR。 */
+export function branchNeitherScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const now = Date.now();
+  const sessionId = branchId("branch-neither");
+  return {
+    ...defaultScenario(),
+    files: branchScenarioFiles([
+      {
+        slug: "branch-neither",
+        cwd: BRANCH_CWD,
+        at: now - 3_600_000,
+        lines: [
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 3_600_000, {
+            gitBranch: "HEAD"
+          }),
+          branchAssistantLine(sessionId, BRANCH_CWD, now - 3_600_000 + 1_000)
+        ]
+      }
+    ]),
+    ...overrides
+  };
+}
+
+/** 有记录、没有 usage：整卡走「成本不可计算」空态，不排 $0.00 的榜。 */
+export function branchNoCostScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const now = Date.now();
+  const sessionId = branchId("branch-nocost");
+  const { names } = BRANCH_SCENARIO;
+  return {
+    ...defaultScenario(),
+    files: branchScenarioFiles([
+      {
+        slug: "branch-nocost",
+        cwd: BRANCH_CWD,
+        at: now - 3_600_000,
+        lines: [
+          branchUserLine(sessionId, BRANCH_CWD, now - 3_600_000, names.alpha, "先看这个分支"),
+          branchUserLine(sessionId, BRANCH_CWD, now - 3_600_000 + 1_000, names.beta, "再看另一个")
+        ]
+      }
+    ]),
+    ...overrides
+  };
+}
+
 type Fixtures = { scenario: MockScenario };
 
 export const test = base.extend<Fixtures>({

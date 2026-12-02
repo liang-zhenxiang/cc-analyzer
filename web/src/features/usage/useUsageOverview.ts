@@ -185,6 +185,9 @@ export function useUsageOverview() {
                 // 文件足迹（F7）复用「改动文件」的提取口径，同样在扫描里做，
                 // 缓存命中的会话也照样携带。
                 fileFacts: extractFileFacts(parsed),
+                // 分支与 PR 成本归因（Issue #415）：pr-link 在解析层消费，
+                // 这里只把结果带进扫描输入；既有聚合不读它。
+                prLinks: parsed.prLinks ?? [],
                 session
               };
               collected.push(input);

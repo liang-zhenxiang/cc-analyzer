@@ -882,3 +882,147 @@ describe("skipped-type registration（N2 · F1）", () => {
     expect(write?.structuredResult).toMatchObject({ toolName: "Write", created: true });
   });
 });
+
+describe("Issue #415 · record-level gitBranch and pr-link", () => {
+  const ts = (minute: number) => `2026-01-02T03:04:${String(minute).padStart(2, "0")}.000Z`;
+
+  it("keeps the branch on each record instead of the session's first branch", () => {
+    const session = parseJsonlText(
+      [
+        JSON.stringify({
+          type: "user",
+          uuid: "u-1",
+          gitBranch: "feat/a",
+          timestamp: ts(1),
+          message: { content: "first" }
+        }),
+        JSON.stringify({
+          type: "user",
+          uuid: "u-2",
+          gitBranch: "feat/b",
+          timestamp: ts(2),
+          message: { content: "second" }
+        }),
+        JSON.stringify({
+          type: "user",
+          uuid: "u-3",
+          gitBranch: "HEAD",
+          timestamp: ts(3),
+          message: { content: "third" }
+        })
+      ].join("\n"),
+      "/tmp/branches.jsonl"
+    );
+
+    expect(session.records.map((record) => record.gitBranch)).toEqual([
+      "feat/a",
+      "feat/b",
+      "HEAD"
+    ]);
+    // 会话级字段仍是第一个分支（既有行为不变），但记录不使用它回填。
+    expect(session.gitBranch).toBe("feat/a");
+  });
+
+  it("does not backfill a record with no gitBranch from the session branch", () => {
+    const session = parseJsonlText(
+      [
+        JSON.stringify({
+          type: "progress",
+          gitBranch: "feat/first",
+          timestamp: ts(1)
+        }),
+        JSON.stringify({
+          type: "user",
+          uuid: "u-1",
+          timestamp: ts(2),
+          message: { content: "no branch here" }
+        })
+      ].join("\n"),
+      "/tmp/no-branch.jsonl"
+    );
+
+    expect(session.gitBranch).toBe("feat/first");
+    expect(session.records[0].gitBranch).toBeUndefined();
+  });
+
+  it("gives a synthesized tool record the branch of its assistant event", () => {
+    const session = parseJsonlText(
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a-1",
+        gitBranch: "refs/heads/feat/tool",
+        timestamp: ts(1),
+        message: {
+          id: "msg-1",
+          model: "claude-sonnet-4-5",
+          content: [{ type: "tool_use", id: "tool-1", name: "Read", input: { filePath: "/x" } }]
+        }
+      }),
+      "/tmp/tool-branch.jsonl"
+    );
+
+    const assistant = session.records.find((record) => record.kind === "assistant");
+    const tool = session.records.find((record) => record.kind === "tool");
+    // 解析层不剥 refs/heads/（那是显示层职责）。
+    expect(assistant?.gitBranch).toBe("refs/heads/feat/tool");
+    expect(tool?.gitBranch).toBe("refs/heads/feat/tool");
+  });
+
+  it("collects pr-link events, dedupes by (repository, number), and keeps them out of unknown types", () => {
+    const session = parseJsonlText(
+      [
+        JSON.stringify({ type: "user", uuid: "u-1", timestamp: ts(1), message: { content: "go" } }),
+        JSON.stringify({
+          type: "pr-link",
+          sessionId: "s-1",
+          prNumber: 397,
+          prUrl: "https://github.com/acme/secret/pull/397",
+          prRepository: "acme/secret",
+          timestamp: ts(5)
+        }),
+        // 同一 (repository, number) 的重复链接：只留时间最早的一条。
+        JSON.stringify({
+          type: "pr-link",
+          prNumber: 397,
+          prUrl: "https://github.com/acme/secret/pull/397",
+          prRepository: "acme/secret",
+          timestamp: ts(2)
+        }),
+        // 同号不同仓库：另一条 PR。
+        JSON.stringify({
+          type: "pr-link",
+          prNumber: 397,
+          prRepository: "other/fork",
+          timestamp: ts(4)
+        }),
+        // 缺仓库 / 缺时间戳：可收，字段记 null。
+        JSON.stringify({ type: "pr-link", prNumber: 12 }),
+        // 无效编号：丢弃。
+        JSON.stringify({ type: "pr-link", prNumber: "398" }),
+        JSON.stringify({ type: "pr-link", prNumber: 0 }),
+        JSON.stringify({ type: "pr-link", prNumber: 1.5 })
+      ].join("\n"),
+      "/tmp/pr-links.jsonl"
+    );
+
+    expect(session.prLinks).toEqual([
+      { number: 397, repository: "acme/secret", timestamp: Date.parse(ts(2)) },
+      { number: 397, repository: "other/fork", timestamp: Date.parse(ts(4)) },
+      { number: 12, repository: null, timestamp: null }
+    ]);
+    // 不再进 skippedCounts / unknownTypeCounts。
+    expect(session.skippedCounts).toEqual({});
+    expect(session.parseCoverage).toEqual({
+      totalLines: 8,
+      unparsableLines: 0,
+      unknownTypeCounts: {}
+    });
+    // URL 在解析层就被丢弃：模型里没有这个字段。
+    expect(session.prLinks?.every((link) => !("url" in link))).toBe(true);
+  });
+
+  it("returns an empty prLinks array when the session has no pr-link", () => {
+    const session = parseJsonlText(fixture, "/tmp/session.jsonl");
+    expect(session.prLinks).toEqual([]);
+  });
+});

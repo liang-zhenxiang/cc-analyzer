@@ -66,13 +66,13 @@ describe("installDemoBridges", () => {
 
   test("writeText 写进内存、读得回，并自动创建父目录", async () => {
     const { bridges } = await install();
-    const path = `${DEMO_HOME}/.cc-analyzer/meta-cache-v3.json`;
+    const path = `${DEMO_HOME}/.cc-analyzer/meta-cache-v4.json`;
 
     await bridges.fs.writeText(path, '{"entries":{}}');
     expect(await bridges.fs.readText(path)).toBe('{"entries":{}}');
 
     const appData = await bridges.fs.readDir(`${DEMO_HOME}/.cc-analyzer`);
-    expect(appData.map((entry) => entry.name)).toContain("meta-cache-v3.json");
+    expect(appData.map((entry) => entry.name)).toContain("meta-cache-v4.json");
   });
 
   test("不存在的路径按真实 fs 的错误语义报错", async () => {

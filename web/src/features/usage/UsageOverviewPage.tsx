@@ -39,6 +39,7 @@ import type { PosterPalette } from "./posterCanvas";
 import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
 import { buildProjectMemories } from "./projectMemory";
 import { ProjectHandoffPanel } from "./ProjectHandoffPanel";
+import { BranchAttributionCard } from "./BranchAttributionCard";
 import { ProjectSwitchStrip } from "./ProjectSwitchStrip";
 import { buildProjectHandoff } from "./projectHandoff";
 import { TimeCapsuleCard } from "./TimeCapsuleCard";
@@ -178,7 +179,11 @@ const VIEW_ITEMS: SegmentedItem<UsageView>[] = [
   { value: "chronicle", label: "故事", title: "把窗口内的数字写成一篇可读的叙事" },
   // 项目记忆（Project Memory）：按项目收口的可检索档案，是「回到某个项目
   // 前该知道什么」的入口，放在最后与故事相邻。
-  { value: "memory", label: "项目", title: "回到某个项目前该知道什么：命令、热文件、坑" }
+  {
+    value: "memory",
+    label: "项目",
+    title: "回到某个项目前该知道什么：上次做到哪、钱花在哪个分支、命令与坑"
+  }
 ];
 
 const RANGE_ITEMS: SegmentedItem<string>[] = RANGE_OPTIONS.map((option) => ({
@@ -1251,8 +1256,10 @@ export function UsageOverviewPage({
           exportingCard={exportingCard}
         />
       ) : view === "memory" ? (
-        /* 项目档（Issue #397）：切换条 → 接续（时间）→ 记忆（习惯）。
-           三块共用同一个 `activeKey`，谁也不自带第二个项目选择器。 */
+        /* 项目档（Issue #397 / #415）：切换条 → 接续（时间）→ 分支与 PR（钱）
+           → 记忆（习惯）。四块共用同一个 `activeKey`，谁也不自带第二个项目
+           选择器；顺序是「先找回上下文，再看这个窗口的钱落在哪，最后看长期
+           形状」。 */
         <>
           {handoff.projects.length > 0 ? (
             <ProjectSwitchStrip
@@ -1262,6 +1269,13 @@ export function UsageOverviewPage({
             />
           ) : null}
           <ProjectHandoffPanel handoff={handoff} onOpenSession={onOpenSession} />
+          <BranchAttributionCard
+            inputs={inputs}
+            days={days}
+            now={readouts.now}
+            activeKey={handoff.activeKey}
+            activeName={handoff.track?.project?.name ?? ""}
+          />
           <ProjectMemoryPanel
             memories={projectMemories}
             activeKey={handoff.activeKey}

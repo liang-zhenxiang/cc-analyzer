@@ -47,7 +47,7 @@ export type MetadataCacheEntry = {
 };
 
 export type MetadataCache = {
-  version: 3;
+  version: 4;
   generatedAt: number;
   entries: Record<string, MetadataCacheEntry>;
 };
@@ -110,15 +110,16 @@ function normalizeSessionMetadata(value: unknown, projectLabel: string): Session
 }
 
 /**
- * v2 → v3：v3 给每个条目加 `facts`（G2 的筛选事实）。
+ * v3 → v4：解析层新增记录级 `gitBranch` 与 `pr-link` 消费（Issue #415）。
  *
- * 版本不匹配时**清空并重建**，不是报错：缓存是可再生数据，旧版本条目的
- * `facts` 无法凭空补出来，保留它们只会让筛选长期少一半会话。重建的成本是
- * 一次全量扫描（用户已经在扫描流程里），换来的是「筛得出」而不是「筛不出」。
+ * 元数据缓存本身不存这两个字段，但索引与解析结果现在对同一个会话给出
+ * 不同的语义（旧索引的会话级首分支 vs 新的记录级分支）。按版本策略统一
+ * 清空重建：缓存是可再生数据，一次全量扫描换来「旧条目不会与新解析结果
+ * 混用」这一确定前提，比猜测旧条目是否仍然成立更安全。
  */
 export function normalizeMetadataCache(value: unknown, generatedAt = Date.now()): MetadataCache {
-  if (!isRecord(value) || value.version !== 3 || !isRecord(value.entries)) {
-    return { version: 3, generatedAt, entries: {} };
+  if (!isRecord(value) || value.version !== 4 || !isRecord(value.entries)) {
+    return { version: 4, generatedAt, entries: {} };
   }
 
   const entries: Record<string, MetadataCacheEntry> = {};
@@ -137,7 +138,7 @@ export function normalizeMetadataCache(value: unknown, generatedAt = Date.now())
     };
   }
 
-  return { version: 3, generatedAt, entries };
+  return { version: 4, generatedAt, entries };
 }
 
 export function toSessionMeta(path: string, entry: MetadataCacheEntry): SessionMeta {
