@@ -90,6 +90,26 @@ function totalOfRows(model: BranchAttribution): number {
   return [...model.branches, ...model.special].reduce((sum, row) => sum + row.costUsd, 0);
 }
 
+/**
+ * True when the string contains an unpaired UTF-16 surrogate — what a naive
+ * `slice(-18)` does to a branch name ending in astral characters. A lone
+ * surrogate is not the replacement character, so a character check alone
+ * cannot catch it.
+ */
+function hasLoneSurrogate(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 describe("normalizeGitBranch", () => {
   it("strips only the refs/heads/ prefix and keeps case", () => {
     expect(normalizeGitBranch("refs/heads/feat/x")).toMatchObject({
@@ -135,11 +155,18 @@ describe("formatBranchLabel", () => {
   });
 
   it("never splits surrogate pairs", () => {
-    const name = `${"😀".repeat(20)}feat/demo`;
+    // 40 个 emoji = 80 个 UTF-16 单元，超过 32 码位，截断必然发生。
+    const name = `${"😀".repeat(40)}feat/demo`;
     const label = formatBranchLabel(name);
-    expect(label).not.toContain("�");
-    // 结果里的每个 UTF-16 单元要么是完整代理对，要么是普通字符。
-    expect(Array.from(label).length).toBeLessThanOrEqual(31);
+
+    // 故意用天真的 `slice(-18)` 造一份反例：它会切开一个代理对，
+    // 证明下面的 hasLoneSurrogate 断言不是永真。
+    const naiveTail = `${Array.from(name).slice(0, 12).join("")}…${name.slice(-18)}`;
+    expect(hasLoneSurrogate(naiveTail)).toBe(true);
+    expect(hasLoneSurrogate(label)).toBe(false);
+    expect(label).not.toContain("\uFFFD");
+    // 12 前缀 + … + 18 后缀 = 31 个码位，末 18 个码位与原文一致。
+    expect(Array.from(label)).toHaveLength(31);
     expect(Array.from(label).slice(-18).join("")).toBe(Array.from(name).slice(-18).join(""));
   });
 });
