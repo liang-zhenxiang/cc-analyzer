@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
+import { addTokenRange, measureRequestShape } from "../src/features/sessions/requestShape";
 import { installTauriMock, type MockScenario } from "./tauri-mock";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -4994,6 +4995,258 @@ export function branchNoCostScenario(
     ]),
     ...overrides
   };
+}
+
+/* ===================== 请求固定开销（Issue #420） ===================== */
+
+const SETUP_TAX_CWD = "/repo/setup-tax";
+const SETUP_TAX_SHAPE_SENTINEL = "SETUP-TAX-SHAPE-TEXT-SENTINEL";
+const SETUP_TAX_HASHES = ["shape-major", "shape-minor", "shape-unused"] as const;
+
+const setupTaxTool = (
+  name: string,
+  description: string,
+  properties: Record<string, unknown> = {}
+) => ({
+  name,
+  description,
+  input_schema: { type: "object", properties, additionalProperties: false }
+});
+
+/** 短、无标题、无注入标记：分类为 `base`。 */
+const SETUP_TAX_SYSTEM_BASE =
+  "You are Claude Code, Anthropic's official CLI for Claude. Answer concisely.";
+
+/** 同时含 Markdown 标题与 `<system-reminder>`：分类为 `mixed`，不硬拆。 */
+const SETUP_TAX_SYSTEM_MIXED = [
+  "# CLAUDE.md",
+  "",
+  `Fixture-only project instructions. ${SETUP_TAX_SHAPE_SENTINEL}.`,
+  "",
+  "<system-reminder>",
+  "This reminder is part of the fixture and must never reach the DOM.",
+  "</system-reminder>",
+  "",
+  "Run the checks before opening a pull request."
+].join("\n");
+
+/**
+ * 主导形状的工具集：一台全零 MCP server（pencil）、一台部分在用的
+ * MCP server（context7）、以及若干个 0 调用的内置工具。
+ */
+const SETUP_TAX_TOOLS = [
+  setupTaxTool("Bash", "Runs a shell command in the project root.", {
+    command: { type: "string" }
+  }),
+  setupTaxTool("Read", "Reads a file from disk.", { path: { type: "string" } }),
+  setupTaxTool("Monitor", "Watches a long-running process and reports its output.", {
+    command: { type: "string" }
+  }),
+  setupTaxTool("WebFetch", "Fetches a URL and converts it to markdown.", {
+    url: { type: "string" }
+  }),
+  setupTaxTool("WebSearch", "Searches the web.", { query: { type: "string" } }),
+  setupTaxTool("ListMcpResourcesTool", "Lists resources exposed by MCP servers."),
+  setupTaxTool(
+    "mcp__pencil__get_editor_state",
+    "Returns the active editor, selection, and design schema. ".repeat(10),
+    { include_schema: { type: "boolean" } }
+  ),
+  setupTaxTool(
+    "mcp__pencil__batch_design",
+    "Applies a batch of design operations to the current document. ".repeat(10),
+    { input: { type: "string" } }
+  ),
+  setupTaxTool(
+    "mcp__context7__resolve-library-id",
+    "Resolves a package name to a Context7 library id. ".repeat(4),
+    { libraryName: { type: "string" } }
+  ),
+  setupTaxTool(
+    "mcp__context7__query-docs",
+    "Queries documentation for a resolved library id. ".repeat(4),
+    { libraryId: { type: "string" }, query: { type: "string" } }
+  )
+];
+
+const SETUP_TAX_MAJOR_SHAPE = {
+  system: [
+    { type: "text", text: SETUP_TAX_SYSTEM_BASE },
+    { type: "text", text: SETUP_TAX_SYSTEM_MIXED }
+  ],
+  tools: SETUP_TAX_TOOLS
+};
+
+const SETUP_TAX_MINOR_SHAPE = {
+  system: [{ type: "text", text: SETUP_TAX_SYSTEM_BASE }],
+  tools: SETUP_TAX_TOOLS.filter((tool) => ["Bash", "Read", "Monitor"].includes(tool.name))
+};
+
+const SETUP_TAX_UNUSED_SHAPE = {
+  system: [{ type: "text", text: SETUP_TAX_SYSTEM_BASE }],
+  tools: [setupTaxTool("Agent", "Launches a subagent.")]
+};
+
+const setupTaxMajorMeasure = measureRequestShape({
+  shapeHash: SETUP_TAX_HASHES[0],
+  shape: SETUP_TAX_MAJOR_SHAPE
+});
+if (!setupTaxMajorMeasure) {
+  throw new Error("请求固定开销夹具的主导形状不可读");
+}
+const setupTaxMajorTokens = [...setupTaxMajorMeasure.system, ...setupTaxMajorMeasure.tools].reduce(
+  (acc, item) => addTokenRange(acc, item.tokens),
+  { low: 0, mid: 0, high: 0 }
+);
+
+/**
+ * 端到端断言用的事实：由夹具里的同一份形状测量得出，不手抄数字。
+ * 请求数 27 = 20 条主导 + 5 条次要 + 1 条缺少记录 + 1 条旧日志无 hash。
+ */
+export const SETUP_TAX_EXPECT = {
+  totalRequests: 27,
+  matched: 25,
+  distinctShapes: 2,
+  shapeRecords: 3,
+  estimateLow: setupTaxMajorTokens.low,
+  estimateHigh: setupTaxMajorTokens.high,
+  measuredMedian: 12_500,
+  measuredSessions: 6,
+  toolCalls: 110,
+  systemBlocks: 2,
+  groups: ["system", "builtin", "mcp:pencil", "mcp:context7"],
+  unusedRows: 5,
+  // Read 也携带在形状里但 0 调用：6 个内置零调用 + 1 台全零 MCP server = 7 项，
+  // 前 5 项上表，其余 2 项只报数量。
+  hiddenUnused: 2,
+  sentinel: SETUP_TAX_SHAPE_SENTINEL,
+  hashes: SETUP_TAX_HASHES
+} as const;
+
+/**
+ * 请求固定开销的真实夹具：2 种被请求引用的形状（主导 / 次要）+ 1 种只有
+ * 记录、没有请求的形状；27 条 api-request（含 1 条 missing hash、1 条旧日志
+ * 无 hash）；6 个窗口内开始、带首个响应 usage 的会话；110 次工具调用用于
+ * 越过 100 次的零调用护栏（Bash 60 + context7 50）。
+ *
+ * 所有时间戳相对 `Date.now()` 生成（近 5 天内），7/30/90 三档都能读到。
+ */
+export function setupTaxScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const projectDirPath = `${HOME}/.claude/projects/-repo-setup-tax`;
+  const files: Record<string, string> = {};
+  const lines: string[] = [];
+
+  const common = { sessionId: "setup-tax-0001", cwd: SETUP_TAX_CWD, version: "2.1.0" };
+  const shapeLine = (hash: string, shape: object) =>
+    lines.push(
+      JSON.stringify({
+        type: "api-request-shape",
+        ...common,
+        timestamp: iso(now - 6 * 86_400_000),
+        shapeHash: hash,
+        shape
+      })
+    );
+  shapeLine(SETUP_TAX_HASHES[0], SETUP_TAX_MAJOR_SHAPE);
+  shapeLine(SETUP_TAX_HASHES[1], SETUP_TAX_MINOR_SHAPE);
+  shapeLine(SETUP_TAX_HASHES[2], SETUP_TAX_UNUSED_SHAPE);
+
+  let requestSeq = 0;
+  const requestLine = (shapeHash: string | null, at: number) => {
+    requestSeq += 1;
+    lines.push(
+      JSON.stringify({
+        type: "api-request",
+        ...common,
+        id: `setup-tax-req-${requestSeq}`,
+        timestamp: iso(at),
+        querySource: "user",
+        ...(shapeHash === null ? {} : { shapeHash }),
+        params: { model: "claude-sonnet-4-5-20250929" }
+      })
+    );
+  };
+  // 主导形状 20 条，跨近 5 天（6 小时间隔）；次要形状 5 条。
+  for (let index = 0; index < 20; index += 1) {
+    requestLine(SETUP_TAX_HASHES[0], now - index * 6 * 3_600_000);
+  }
+  for (let index = 0; index < 5; index += 1) {
+    requestLine(SETUP_TAX_HASHES[1], now - (index * 5 + 2) * 3_600_000);
+  }
+  // 有 shapeHash、没有对应记录；以及旧日志没有 shapeHash。
+  requestLine("shape-missing", now - 3 * 3_600_000);
+  requestLine(null, now - 4 * 3_600_000);
+
+  // 110 次工具调用：Bash 60 + context7 50（≥ 100 次零调用护栏）。
+  const content = Array.from({ length: SETUP_TAX_EXPECT.toolCalls }, (_, index) => ({
+    type: "tool_use",
+    id: `setup-tax-tool-${index}`,
+    name: index % 2 === 0 ? "Bash" : "mcp__context7__resolve-library-id",
+    input: index % 2 === 0 ? { command: "echo fixture" } : { libraryName: "react" }
+  }));
+  lines.push(
+    JSON.stringify({
+      type: "assistant",
+      ...common,
+      timestamp: iso(now - 30 * 60_000),
+      uuid: "setup-tax-tools",
+      parentUuid: null,
+      isSidechain: false,
+      message: {
+        id: "setup-tax-tools",
+        role: "assistant",
+        model: "claude-sonnet-4-5-20250929",
+        content
+      }
+    })
+  );
+  files[`${projectDirPath}/setup-tax-0001.jsonl`] = lines.join("\n");
+
+  // 6 个窗口内开始、首个响应带 usage 的会话：输入 10,000–15,000，中位 12,500。
+  for (let index = 0; index < SETUP_TAX_EXPECT.measuredSessions; index += 1) {
+    const sessionId = `setup-tax-session-${index}`;
+    const at = now - (index + 1) * 3_600_000;
+    const sessionLines = [
+      JSON.stringify({
+        type: "user",
+        sessionId,
+        cwd: SETUP_TAX_CWD,
+        version: "2.1.0",
+        timestamp: iso(at),
+        uuid: `${sessionId}-u`,
+        parentUuid: null,
+        isSidechain: false,
+        message: { role: "user", content: "这个请求的固定开销是多少？" }
+      }),
+      JSON.stringify({
+        type: "assistant",
+        sessionId,
+        cwd: SETUP_TAX_CWD,
+        version: "2.1.0",
+        timestamp: iso(at + 5_000),
+        uuid: `${sessionId}-a`,
+        parentUuid: `${sessionId}-u`,
+        isSidechain: false,
+        message: {
+          id: `msg-${sessionId}`,
+          role: "assistant",
+          model: "claude-sonnet-4-5-20250929",
+          content: [{ type: "text", text: "先看这张审计卡。" }],
+          usage: {
+            input_tokens: 10_000 + index * 1_000,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0
+          }
+        }
+      })
+    ];
+    files[`${projectDirPath}/${sessionId}.jsonl`] = sessionLines.join("\n");
+  }
+
+  return { ...defaultScenario(overrides), files };
 }
 
 type Fixtures = { scenario: MockScenario };

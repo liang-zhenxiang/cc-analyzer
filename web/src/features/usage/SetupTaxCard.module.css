@@ -1,0 +1,470 @@
+/* 请求固定开销（Issue #420，design docs/design/setup-tax.md）。
+   与 ToolCensusPanel 同一族行语言：表格行高 = calc(--lh-sm + 8px)，130% 字号
+   下随行盒长高；列宽按 130% 档量出后写死（它们不随 --font-scale 缩放）。
+   颜色全部取自令牌：估算只借 ProvenanceBadge 的 --warning 圆点，卡片本身
+   没有语义色；体量条是中性墨阶，不借 --chart-* / --cat-*。 */
+
+/* 表头右侧的覆盖率读数：数字 mono 600，量词 --fs-xs / tertiary。 */
+.coverage {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+
+.coverageCount {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.coverageText {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.coverageLine {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.coverageGap {
+  margin: var(--sp-05) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.dominantLine {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 并列读数：左估算 / 右实测，1.15fr : 1fr。两列之间是发丝线，不是两张卡。 */
+.readouts {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+  margin-top: var(--sp-3);
+}
+
+.readout {
+  min-width: 0;
+  padding-right: var(--sp-4);
+}
+
+.readoutRight {
+  padding-right: 0;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--border);
+}
+
+.readoutLabelRow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.readoutLabel {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 可见的「估算」二字：与琥珀圆点成对，构成三通道冗余的第一通道。 */
+.estimateWord {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+}
+
+/* 「实测」不挂圆点：来源靠这两个字与副行说出来。 */
+.measuredWord {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+}
+
+.valueRow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+  margin-top: var(--sp-05);
+  white-space: nowrap;
+}
+
+/* `约` 是估算的第二通道：sans、次要色，不跟数值抢。 */
+.approx {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.value {
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-md);
+  text-overflow: ellipsis;
+}
+
+.unit {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutSub {
+  margin: var(--sp-05) 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 样本不足：卡照渲染，右列只给一行事实，不印 0 token。 */
+.measuredInsufficient {
+  margin: var(--sp-1) 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+/* 并列口径契约：常显，不收起、不进 title。 */
+.parallelNote {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 两栏区：左来源构成 / 右零调用清单。 */
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+  margin-top: var(--sp-3);
+}
+
+.section {
+  min-width: 0;
+  padding-right: var(--sp-4);
+}
+
+.unusedColumn {
+  padding-right: 0;
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--border);
+}
+
+.sectionTitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+}
+
+.sectionSub {
+  margin: 0 0 var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: var(--lh-xs);
+}
+
+/* 表格：列宽按 130% 档量出（数字列不随字号缩放）。行高挂在 th/td 的
+   line-height 上，130% 下随 --lh-sm 长高，不写死 height。 */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: 0 0 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: calc(var(--lh-sm) + 8px);
+  vertical-align: middle;
+}
+
+.table thead th {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+}
+
+.table tbody th {
+  text-align: left;
+}
+
+.table thead th:first-child,
+.table tbody th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.numCol {
+  width: 72px;
+  text-align: right;
+}
+
+.tokenCol {
+  width: 150px;
+  text-align: right;
+}
+
+.barCol {
+  width: 40px;
+  text-align: right;
+}
+
+.unusedSizeCol {
+  width: 150px;
+  text-align: right;
+}
+
+.callCol {
+  width: 64px;
+  text-align: right;
+}
+
+.rowName {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.rowName > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.serverName {
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.toolName {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.tag {
+  flex: 0 0 auto;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.num,
+.token {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.num {
+  color: var(--text-secondary);
+}
+
+.token {
+  color: var(--text);
+}
+
+.barCell {
+  padding-left: var(--sp-2);
+}
+
+/* 体量条：4px 高的「形」，不随 --font-scale 缩放；填充是中性墨阶。 */
+.barTrack {
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.barFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-xs);
+  background: var(--text-secondary);
+}
+
+/* system 子行：缩进、更轻，标签的「推断」不染色。 */
+.blockRow > th,
+.blockRow > td {
+  padding-left: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: calc(var(--lh-xs) + 8px);
+}
+
+.blockRow > th:first-child {
+  padding-left: var(--sp-3);
+}
+
+.tableNote {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.emptyLine {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.hintLine {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.calls {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.callZero {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.callValue {
+  color: var(--text-secondary);
+}
+
+.callUnit {
+  margin-left: var(--sp-05);
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+
+/* 本卡唯一的可聚焦控件：文字按钮 + 下划线，没有背景块。 */
+.toggle {
+  margin-top: var(--sp-3);
+  padding: 0 0 var(--sp-05);
+  border: 0;
+  border-bottom: 1px solid var(--border-strong);
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+  cursor: pointer;
+}
+
+.toggle:hover {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+
+.toggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.footnotes {
+  margin-top: var(--sp-3);
+}
+
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.footnote + .footnote {
+  margin-top: var(--sp-1);
+}
+
+.srOnly {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* 960 是桌面最小宽度，两栏在这里塌成单列是常态，不是兜底。 */
+@media (max-width: 1080px) {
+  .readouts,
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .readout,
+  .section {
+    padding-right: 0;
+  }
+
+  .readoutRight,
+  .unusedColumn {
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding-top: var(--sp-3);
+  }
+}

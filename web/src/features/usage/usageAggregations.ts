@@ -1,4 +1,5 @@
 import type { SessionRecord, SessionUsage, CompactEvent, PrLink } from "../sessions/types";
+import type { SetupTaxSessionFacts } from "../sessions/requestShape";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { tokenTotalsOf } from "../sessions/tokenTotals";
 import type { ErrorSessionFacts } from "./errorStats";
@@ -94,6 +95,12 @@ export type UsageSessionInput = {
    * mixes into the cost calibre of the page KPI.
    */
   prLinks?: readonly PrLink[];
+  /**
+   * Request-shape facts (Issue #420) measured at parse time — same precedent
+   * as `toolCalls`: the existing aggregates ignore them; the windowed
+   * `buildSetupTax` reads them separately. Raw shape text is already gone.
+   */
+  setupTax?: SetupTaxSessionFacts;
   /**
    * The scan's `SessionMeta` for this session, when the input came from a real
    * scan (hand-built fakes in tests omit it). The compaction panel's top-3 rows

@@ -1,3 +1,5 @@
+import type { SetupTaxSessionFacts } from "./requestShape";
+
 /**
  * `"system"` never comes out of the parser: system lines are consumed into
  * `compactEvents` / `systemTurnDurations` at parse time. The kind exists for
@@ -271,6 +273,12 @@ export type ParsedSession = {
    * parser always sets it.
    */
   prLinks?: PrLink[];
+  /**
+   * `api-request` / `api-request-shape` 的测量结果（Issue #420）。形状原文
+   * 在解析层量完即丢，这里只有计数、分类、工具名与 hash。可选是为了兼容
+   * 测试里手造的会话字面量；解析器总是设置它。
+   */
+  setupTax?: SetupTaxSessionFacts;
   sidechainMessages: SessionRecord[];
 };
 

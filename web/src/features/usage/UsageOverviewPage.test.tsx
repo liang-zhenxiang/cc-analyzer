@@ -83,6 +83,57 @@ function sessionJsonl(assistantId: string, model: string, msAgo: number): string
   return sessionJsonlAt(assistantId, model, Date.now() - msAgo);
 }
 
+/**
+ * 一份带 `api-request` / `api-request-shape` 的会话：请求固定开销卡（#420）
+ * 只在能关联到形状时出现。原文只在这里生成，解析层量完即丢。
+ */
+function sessionJsonlWithSetupTax(assistantId: string, timestamp: number): string {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return (
+    [
+      JSON.stringify({
+        type: "api-request-shape",
+        sessionId: assistantId,
+        timestamp: iso(timestamp - 2_000),
+        shapeHash: "shape-ui-test",
+        shape: {
+          system: [{ type: "text", text: "You are Claude Code." }],
+          tools: [{ name: "Bash", description: "Runs a command.", input_schema: {} }]
+        }
+      }),
+      JSON.stringify({
+        type: "api-request",
+        sessionId: assistantId,
+        timestamp: iso(timestamp - 1_000),
+        shapeHash: "shape-ui-test"
+      }),
+      JSON.stringify({
+        type: "user",
+        timestamp: iso(timestamp),
+        uuid: `${assistantId}-u`,
+        message: { role: "user", content: "hi" }
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: iso(timestamp + 5_000),
+        uuid: `${assistantId}-a`,
+        message: {
+          id: `msg-${assistantId}`,
+          role: "assistant",
+          model: "claude-sonnet-4-5-20250929",
+          content: [{ type: "text", text: "ok" }],
+          usage: {
+            input_tokens: 1000,
+            output_tokens: 200,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0
+          }
+        }
+      })
+    ].join("\n") + "\n"
+  );
+}
+
 /** 本地某天的正午（daysAgo=0 即今天）：无论测试在几点跑，都不会跨自然日。 */
 function localNoon(daysAgo = 0): number {
   const date = new Date();
@@ -317,6 +368,38 @@ describe("UsageOverviewPage", () => {
     // 免责说明收在 KPI 卡底部的跨列脚注里，日期仍是看得见的正文。
     expect(within(dashboard).getByText(/定价快照（\d{4}-\d{2}-\d{2}）/)).toBeInTheDocument();
     expect(within(dashboard).getByText(/不是账单/)).toBeInTheDocument();
+  });
+
+  it("请求固定开销卡插在「工具与 Skill」之前，报告请求覆盖率", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-setup-tax/ui.jsonl`]: sessionJsonlWithSetupTax(
+        "setup-tax-ui",
+        Date.now() - 3_600_000
+      )
+    });
+
+    renderPage(bridges);
+    await screen.findByRole("region", { name: "用量总览" });
+
+    const card = await screen.findByRole(
+      "region",
+      { name: "请求固定开销" },
+      { timeout: 15_000 }
+    );
+    expect(document.querySelector('[data-probe="setup-tax"]')).not.toBeNull();
+    // 一条请求、一种形状 → 100% 关联。
+    expect(card.textContent).toContain("1 条请求 · 全部关联");
+    // 估算永远带「约」与区间写法；这里只有一种形状，low/high 由字符量决定。
+    expect(card.querySelector('[data-probe="setup-tax-estimate"]')!.getAttribute("aria-label")).toMatch(
+      /^约 [\d,]+ 到 [\d,]+ token，估算$/
+    );
+    // 实测样本只有 1 个会话：不并列。
+    expect(card.textContent).toContain("实测样本不足（1 个会话），不并列。");
+
+    const census = screen.getByRole("region", { name: "工具与 Skill" });
+    expect(
+      card.compareDocumentPosition(census) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
   });
 
   it("switches the trend between 30 and 7 days", async () => {

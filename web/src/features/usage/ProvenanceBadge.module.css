@@ -21,7 +21,8 @@
   background: var(--warning);
 }
 
-.inferred {
+.inferred,
+.textEstimated {
   background: var(--warning);
 }
 

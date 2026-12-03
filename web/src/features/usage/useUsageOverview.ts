@@ -188,6 +188,9 @@ export function useUsageOverview() {
                 // 分支与 PR 成本归因（Issue #415）：pr-link 在解析层消费，
                 // 这里只把结果带进扫描输入；既有聚合不读它。
                 prLinks: parsed.prLinks ?? [],
+                // 请求固定开销（Issue #420）：解析层已把形状原文量完丢弃，
+                // 这里只带走计数、分类、工具名与 hash。
+                setupTax: parsed.setupTax,
                 session
               };
               collected.push(input);
