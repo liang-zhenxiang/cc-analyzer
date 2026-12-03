@@ -137,6 +137,13 @@ CI 不跑打包，所以下面这些**只有发布时才会炸**。改完打包�
   全绿，CI 上 `set -e` 直接把脚本打死在夹具段。跨平台脚本里格式化「现在」直接
   `date -u +格式串`，不要做 epoch 往返；要日期算术用 python3 或 node（门禁里
   两者都已在用）。shellcheck 抓不到这类运行时差异
+- **U+FFFD 门禁曾经只扫已跟踪文件，新建文件在提交前必然是盲区**。PR #416 的
+  `branchAttribution.test.ts` 里写了字面 U+FFFD，本地 `./scripts/lint.sh` 全绿、
+  推上去 CI 才红：门禁用 `git ls-files` 取文件集，而新写的文件还没被跟踪——偏偏
+  那是编码损坏最容易出现的时机。**已修**：`check-unicode-replacement.sh` 现在
+  同时扫 `git ls-files --others --exclude-standard`（未跟踪但未被 `.gitignore`
+  排除的文件），保留忽略规则，不会把 `node_modules/`、`target/`、`dist-*` 拉进
+  扫描范围。新增「扫文件」类门禁时照此取文件集，不要只取已跟踪集合
 
 ## Project Structure & Module Organization
 
