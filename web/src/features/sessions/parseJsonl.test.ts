@@ -1026,3 +1026,161 @@ describe("Issue #415 · record-level gitBranch and pr-link", () => {
     expect(session.prLinks).toEqual([]);
   });
 });
+
+describe("request shape consumption (Issue #420)", () => {
+  const SENTINEL = "__SENTINEL_DO_NOT_KEEP__";
+
+  function shapeLine(patch: Record<string, unknown> = {}) {
+    return JSON.stringify({
+      type: "api-request-shape",
+      sessionId: "shape-session",
+      shapeHash: "hash-a",
+      timestamp: "2026-12-01T10:00:00.000Z",
+      version: "2.1.310",
+      shape: {
+        system: [{ type: "text", text: `${SENTINEL} system text` }],
+        tools: [
+          {
+            name: "Bash",
+            description: `${SENTINEL} tool description`,
+            input_schema: { type: "object", properties: { command: { const: SENTINEL } } }
+          }
+        ]
+      },
+      ...patch
+    });
+  }
+
+  it("consumes api-request-shape / api-request and never keeps the raw text", () => {
+    const session = parseJsonlText(
+      [
+        shapeLine(),
+        JSON.stringify({
+          type: "api-request",
+          sessionId: "shape-session",
+          timestamp: "2026-12-01T10:00:00.000Z",
+          shapeHash: "hash-a",
+          params: { model: "claude-sonnet-5-5", system: `${SENTINEL} params` },
+          requestDigest: `${SENTINEL} digest`
+        }),
+        JSON.stringify({
+          type: "api-request",
+          sessionId: "shape-session",
+          timestamp: "2026-12-01T10:01:00.000Z"
+        }),
+        JSON.stringify({
+          type: "user",
+          sessionId: "shape-session",
+          uuid: "user-1",
+          timestamp: "2026-12-01T10:02:00.000Z",
+          message: { role: "user", content: "hello" }
+        })
+      ].join("\n"),
+      "/tmp/request-shape.jsonl"
+    );
+
+    expect(session.setupTax?.shapes).toHaveLength(1);
+    const shape = session.setupTax!.shapes[0];
+    expect(shape.hash).toBe("hash-a");
+    expect(shape.timestamp).toBe(Date.parse("2026-12-01T10:00:00.000Z"));
+    expect(shape.system).toHaveLength(1);
+    expect(shape.system[0]).toMatchObject({ index: 1, kind: "base" });
+    expect(shape.tools.map((tool) => tool.name)).toEqual(["Bash"]);
+    expect(shape.tools[0].chars.ascii).toBeGreaterThan(0);
+
+    // 请求只留下时间与 hash；params / requestDigest 原文不保留。
+    expect(session.setupTax?.requests).toEqual([
+      { timestamp: Date.parse("2026-12-01T10:00:00.000Z"), shapeHash: "hash-a" },
+      { timestamp: Date.parse("2026-12-01T10:01:00.000Z"), shapeHash: null }
+    ]);
+
+    // 两类记录都不进 skippedCounts / unknownTypeCounts。
+    expect(session.skippedCounts).toEqual({});
+    expect(session.parseCoverage).toEqual({
+      totalLines: 4,
+      unparsableLines: 0,
+      unknownTypeCounts: {}
+    });
+
+    // 原文在解析结果里根本不存在——不仅是「没展示」。
+    expect(JSON.stringify(session.setupTax)).not.toContain(SENTINEL);
+    expect(JSON.stringify(session)).not.toContain(SENTINEL);
+  });
+
+  it("counts unreadable shape records and requests without a timestamp", () => {
+    const session = parseJsonlText(
+      [
+        // 缺 shapeHash。
+        shapeLine({ shapeHash: undefined }),
+        // shape 不是对象。
+        shapeLine({ shapeHash: "hash-b", shape: "not-an-object" }),
+        JSON.stringify({ type: "api-request", timestamp: "2026-12-01T10:00:00.000Z", shapeHash: "hash-a" }),
+        JSON.stringify({ type: "api-request", shapeHash: "hash-a" })
+      ].join("\n"),
+      "/tmp/request-shape-bad.jsonl"
+    );
+
+    expect(session.setupTax?.shapes).toHaveLength(0);
+    expect(session.setupTax?.unreadableShapes).toBe(2);
+    expect(session.setupTax?.requests).toHaveLength(1);
+    expect(session.setupTax?.unusableRequests).toBe(1);
+    expect(session.parseCoverage?.unknownTypeCounts).toEqual({});
+  });
+
+  it("counts duplicate tool names as conflicts without keeping both", () => {
+    const session = parseJsonlText(
+      shapeLine({
+        shapeHash: "hash-dup",
+        shape: {
+          system: [],
+          tools: [
+            { name: "Bash", description: "first" },
+            { name: "Bash", description: "second" }
+          ]
+        }
+      }),
+      "/tmp/request-shape-dup.jsonl"
+    );
+    expect(session.setupTax?.shapes[0].tools).toHaveLength(1);
+    expect(session.setupTax?.shapeConflicts).toBe(1);
+  });
+
+  it("firstResponse is the main-chain first assistant response with usage", () => {
+    const assistant = (uuid: string, timestamp: string, usage?: Record<string, number>) =>
+      JSON.stringify({
+        type: "assistant",
+        sessionId: "usage-session",
+        uuid,
+        timestamp,
+        message: {
+          id: uuid,
+          role: "assistant",
+          model: "claude-sonnet-5-5",
+          content: [{ type: "text", text: "hi" }],
+          ...(usage ? { usage } : {})
+        }
+      });
+
+    const text = [
+      assistant("a-1", "2026-12-01T10:00:00.000Z"),
+      assistant("a-2", "2026-12-01T10:01:00.000Z", {
+        input_tokens: 10,
+        cache_creation_input_tokens: 5,
+        cache_read_input_tokens: 2,
+        output_tokens: 99
+      }),
+      assistant("a-3", "2026-12-01T10:02:00.000Z", { input_tokens: 100 })
+    ].join("\n");
+
+    const session = parseJsonlText(text, "/tmp/first-response.jsonl");
+    expect(session.setupTax?.firstResponse).toEqual({
+      timestamp: Date.parse("2026-12-01T10:01:00.000Z"),
+      inputTokens: 17
+    });
+    expect(session.setupTax?.isSubagent).toBe(false);
+
+    const subagent = parseJsonlText(text, "/tmp/first-response-sub.jsonl", { isSubagent: true });
+    expect(subagent.setupTax?.firstResponse).toBeNull();
+    expect(subagent.setupTax?.isSubagent).toBe(true);
+  });
+});

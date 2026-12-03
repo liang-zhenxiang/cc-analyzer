@@ -12,6 +12,7 @@ import type {
   Turn
 } from "./types";
 import { extractStructuredToolResult } from "./structuredToolResult";
+import { measureRequestShape, type RequestFact, type ShapeMeasure } from "./requestShape";
 import { safeStringify } from "../../lib/json";
 import { getThresholds } from "../settings/thresholds";
 
@@ -244,6 +245,68 @@ function consumePrLink(
 }
 
 /**
+ * Collects one `api-request-shape` record. The shape is measured **right here
+ * and then discarded**: `system[].text`, tool `description` and `input_schema`
+ * never reach `ParserState`, so there is no leak path into any model, export
+ * or DOM. Only counts, block kinds, tool names and the hash survive.
+ */
+function consumeRequestShape(
+  state: ParserState,
+  value: Record<string, unknown>,
+  eventTimestamp: number | null
+): void {
+  const measure = measureRequestShape(value, eventTimestamp);
+  if (!measure) {
+    state.setupTaxUnreadableShapes += 1;
+    return;
+  }
+  state.setupTaxShapes.push(measure);
+  state.setupTaxConflicts += measure.conflicts;
+}
+
+/**
+ * Collects one `api-request` record. Only the timestamp and `shapeHash` are
+ * kept — `params` / `requestDigest` are never read, so request configuration
+ * cannot leak through this card either.
+ */
+function consumeRequest(
+  state: ParserState,
+  value: Record<string, unknown>,
+  eventTimestamp: number | null
+): void {
+  if (eventTimestamp === null) {
+    state.setupTaxUnusableRequests += 1;
+    return;
+  }
+  const hash = typeof value.shapeHash === "string" && value.shapeHash.length > 0
+    ? value.shapeHash
+    : null;
+  state.setupTaxRequests.push({ timestamp: eventTimestamp, shapeHash: hash });
+}
+
+/**
+ * Main-chain first assistant response that carries `usage`. Input side is
+ * input + cache creation + cache read (missing counters are zeros). Subagent
+ * files return null: the measured median only speaks for parent sessions.
+ */
+function firstUsageResponse(
+  records: SessionRecord[],
+  isSubagent: boolean
+): { timestamp: number; inputTokens: number } | null {
+  if (isSubagent) return null;
+  for (const record of records) {
+    if (record.kind !== "assistant" || record.usage === undefined) continue;
+    const usage = record.usage;
+    const inputTokens =
+      (usage.inputTokens ?? 0) +
+      (usage.cacheCreationTokens ?? 0) +
+      (usage.cacheReadTokens ?? 0);
+    return { timestamp: record.timestamp, inputTokens };
+  }
+  return null;
+}
+
+/**
  * Fills `summaryText`/`summaryUuid` on the compact event this message belongs
  * to. The summary message's `parentUuid` points at the boundary uuid; when
  * that link is missing, the most recent event still awaiting a summary takes
@@ -348,6 +411,12 @@ type ParserState = {
    * duplicate links (same PR reported more than once) collapse to one entry.
    */
   prLinks: Map<string, PrLink>;
+  /** Request-shape measurements (Issue #420); never the raw shape text. */
+  setupTaxShapes: ShapeMeasure[];
+  setupTaxRequests: RequestFact[];
+  setupTaxUnreadableShapes: number;
+  setupTaxUnusableRequests: number;
+  setupTaxConflicts: number;
   coverage: ParseCoverage;
   sidechainMessages: SessionRecord[];
   timestampedLines: Array<{
@@ -374,6 +443,11 @@ function createParserState(): ParserState {
     skippedCounts: {},
     compactEvents: [],
     prLinks: new Map(),
+    setupTaxShapes: [],
+    setupTaxRequests: [],
+    setupTaxUnreadableShapes: 0,
+    setupTaxUnusableRequests: 0,
+    setupTaxConflicts: 0,
     coverage: { totalLines: 0, unparsableLines: 0, unknownTypeCounts: {} },
     sidechainMessages: [],
     timestampedLines: [],
@@ -435,6 +509,20 @@ function consumeLine(state: ParserState, line: string, index: number): void {
       // must stay out of both `skippedCounts` and `unknownTypeCounts`.
       if (value.type === "pr-link") {
         consumePrLink(state, value, eventTimestamp);
+        return;
+      }
+
+      // `api-request` / `api-request-shape` are consumed, not skipped or
+      // unknown: the fixed-overhead audit (Issue #420) reads them. Both must
+      // run before the skipped-type filter below, which would otherwise put
+      // them in `unknownTypeCounts`. The shape is measured and discarded here.
+      if (value.type === "api-request-shape") {
+        consumeRequestShape(state, value, eventTimestamp);
+        return;
+      }
+
+      if (value.type === "api-request") {
+        consumeRequest(state, value, eventTimestamp);
         return;
       }
 
@@ -521,6 +609,11 @@ function finishParse(
     skippedCounts,
     compactEvents,
     prLinks,
+    setupTaxShapes,
+    setupTaxRequests,
+    setupTaxUnreadableShapes,
+    setupTaxUnusableRequests,
+    setupTaxConflicts,
     coverage,
     sidechainMessages,
     timestampedLines,
@@ -741,6 +834,15 @@ function finishParse(
     compactEvents,
     parseCoverage: coverage,
     prLinks: sortedPrLinks,
+    setupTax: {
+      shapes: setupTaxShapes,
+      requests: setupTaxRequests,
+      firstResponse: firstUsageResponse(sorted, options.isSubagent === true),
+      isSubagent: options.isSubagent === true,
+      unreadableShapes: setupTaxUnreadableShapes,
+      unusableRequests: setupTaxUnusableRequests,
+      shapeConflicts: setupTaxConflicts
+    },
     sidechainMessages: sortedSidechainMessages
   };
 }

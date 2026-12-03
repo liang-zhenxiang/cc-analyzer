@@ -60,6 +60,8 @@ import {
 import { previousRange, rangeLabel, type CompareRange } from "./compareRanges";
 import { toolCensus } from "./toolCensus";
 import { ToolCensusPanel } from "./ToolCensusPanel";
+import { SetupTaxCard } from "./SetupTaxCard";
+import { buildSetupTax } from "./setupTax";
 import { SessionShapePanel } from "./SessionShapePanel";
 import { UsageCalendarPanel } from "./UsageCalendarPanel";
 import {
@@ -465,7 +467,17 @@ export function UsageOverviewPage({
   // 错误聚合同位（design §8）：与压缩统计一样独立 memo，不进既有聚合桶。
   const errorStats = useMemo(() => mergeErrorStats(inputs, days), [inputs, days]);
   // 工具普查（N3）同位：窗口化口径与上两者一致，不进既有聚合桶。
-  const census = useMemo(() => toolCensus(inputs, days), [inputs, days]);
+  // `now` 显式传入（Issue #420）：请求固定开销卡要报「已关联 / 总请求」，
+  // 它与普查必须对「本窗口」用同一个凌晨边界，否则两处的覆盖率会差一天。
+  const census = useMemo(
+    () => toolCensus(inputs, days, readouts.now),
+    [inputs, days, readouts.now]
+  );
+  // 请求固定开销（Issue #420）：纯函数只吃窗口输入与同一份普查，不做 IO。
+  const setupTax = useMemo(
+    () => buildSetupTax(inputs, days, readouts.now, census),
+    [inputs, days, readouts.now, census]
+  );
   const toolFacts = useMemo(
     () => inputs.flatMap((input) => input.toolCalls ?? []),
     [inputs]
@@ -1602,6 +1614,16 @@ export function UsageOverviewPage({
             <div className={styles.halfPanel}>
               <SessionShapePanel inputs={shapeInputs} />
             </div>
+
+            {/* 请求固定开销（Issue #420）：紧贴「工具与 Skill」之前——读者从
+                「每次请求携带了多少」直接滑到「实际调用了多少」。扫描中整卡
+                不渲染（渐进扫描的半份数据会把「还没扫到」误判成 0 次调用），
+                也不要留下空的 .compactionRow（网格 gap 会多出 12px 空洞）。 */}
+            {!scanning && setupTax.status === "ok" ? (
+              <div className={styles.compactionRow}>
+                <SetupTaxCard tax={setupTax} />
+              </div>
+            ) : null}
 
             {/* 工具与 skill（N3）住活跃时段之后、压缩统计之前（design 裁决 10）：
                 「量级主体 → 配置清单 → 现场（会话）」是一条横向叙事，整行同

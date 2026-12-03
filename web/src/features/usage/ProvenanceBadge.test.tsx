@@ -29,6 +29,24 @@ describe("ProvenanceBadge", () => {
     expect(screen.getByTitle("数据来源：定价快照，快照日期 2026-10-01")).toBeInTheDocument();
   });
 
+  it("textEstimated 档说「按字符数估算」，不借定价快照的档位文案", () => {
+    // Issue #420：字符 → token 的估算与「按定价快照估算」是两种来源，
+    // 借档位会让 aria-label 说出错误的出处。
+    render(
+      <ProvenanceBadge
+        provenance="textEstimated"
+        detail="ASCII 3.5–4.5 · 非 ASCII 1–2 字符/token"
+      />
+    );
+
+    const badge = screen.getByTitle(
+      "数据来源：按字符数估算，ASCII 3.5–4.5 · 非 ASCII 1–2 字符/token"
+    );
+    expect(badge).toHaveTextContent("按字符数估算");
+    // 仍是同一枚琥珀点：这是语义扩展，不是新颜色。
+    expect(badge.className).toContain("textEstimated");
+  });
+
   it("非 logged 档仍把档位文字藏在可访问树里，可见部分只是一枚圆点", () => {
     const { container } = render(<ProvenanceBadge provenance="estimated" />);
 
