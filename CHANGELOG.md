@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **用量总览新增「导出会话数据（JSON / NDJSON）」**：把当前区间内的每个会话导成结构化记录，给脚本与数据流水线一个**有兼容承诺的稳定契约**——`JSON` 是一次性文档（`schema`、`version`、区间与会话数组），`NDJSON` 一行一个会话、便于 `jq` / `awk` 流式处理，两种格式的会话对象逐字段相同。会话对象固定为 11 个字段（会话 ID、项目目录名、首末时刻与时长、模型清单、四类 token、估算成本与定价快照日期、消息数、工具调用数）；`costUsd: null` 表示无法定价，**不是 0**。导出物不含消息原文、工具输出与文件绝对路径。字段表、`null` 语义与「`version` 只增不减、新增字段不升版本」的承诺写在 `docs/SESSION_EXPORT.md`（Issue #425）。
+
 ## [0.53.0] - 2026-12-04
 
 本轮主题：**来源**——不只是给出数字，还说清它是怎么来的。

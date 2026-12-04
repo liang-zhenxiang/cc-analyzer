@@ -1,0 +1,123 @@
+# 会话数据导出（JSON / NDJSON）
+
+给脚本用的**稳定契约**。用量总览页头部的「导出会话数据」把当前时间窗内的
+每个会话导成一条结构化记录，供 `jq`、`awk`、Python 或自己的数据流水线消费。
+
+- 不联网、不上传，文件只写到用户选定的位置。
+- 不含消息原文、工具输入输出、日志路径或任何文件绝对路径。
+- 不含任何可还原对话内容的东西。
+
+## 两种格式
+
+| 格式 | 形状 | 适合 |
+| --- | --- | --- |
+| **JSON** | 一个对象：`schema` / `version` / `generatedAt` / `range` / `sessions[]` | 一次读入整份数据；需要知道区间与版本 |
+| **NDJSON** | 一行一个会话对象，无表头、无元数据行 | `jq` / `awk` 流式处理；大窗口不必一次读进内存 |
+
+两种格式的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON 里 `sessions[N]`，
+逐字段一致。
+
+## JSON 顶层结构
+
+```json
+{
+  "schema": "cc-analyzer.sessions",
+  "version": 1,
+  "generatedAt": "2026-12-04T09:00:00.000Z",
+  "range": { "days": 30, "start": "2026-11-05", "end": "2026-12-04" },
+  "sessions": [ { } ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `schema` | string | 固定为 `cc-analyzer.sessions`。认不出这个值就不是本应用导出的会话数据 |
+| `version` | number | 格式版本，当前为 `1` |
+| `generatedAt` | string (ISO) | 导出时刻 |
+| `range.days` | number | 窗口长度（自然日） |
+| `range.start` / `range.end` | string (`YYYY-MM-DD`) | 窗口首末本地日历日，**含**首末两天 |
+| `sessions` | array | 会话对象数组，见下 |
+
+## 会话对象（v1 冻结）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessionId` | string | 会话 ID |
+| `project` | string | 项目目录名（basename，**不含绝对路径**） |
+| `startedAt` | string (ISO) | 窗口内首条记录的时刻 |
+| `endedAt` | string (ISO) | 窗口内末条记录的时刻 |
+| `durationMs` | number | null | 首末记录间隔；单记录会话量不出跨度为 `null` |
+| `models` | string[] | 窗口内出现过的模型，去重、按首次出现顺序 |
+| `tokens` | object | `{ input, output, cacheCreation, cacheRead }` 四类计数 |
+| `costUsd` | number | null | 按离线定价快照估算；`null` = 无法定价（**不是 0**） |
+| `pricingAsOf` | string | 定价快照日期（`YYYY-MM-DD`） |
+| `messages` | number | 用户 + 助手消息数（不含 compact summary） |
+| `toolCalls` | number | 工具调用总数（含内联 sidechain） |
+
+### 窗口口径
+
+- 窗口与页面「近 7 / 30 / 90 天」控件同口径：**本地自然日**，今天算作最后一天，
+  `start` 与 `end` 都包含在内。
+- 只有窗口内至少有一条记录的会话才会出现；一个会话的统计也**只计窗口内**的记录
+  （跨窗口的会话会在两侧各出现一次，各自只算自己那一段）。
+- 因此 `startedAt` / `endedAt` / `durationMs` 描述的是「这段窗口里的会话」，
+  不是整份日志的首末时刻。
+
+## `null` 语义
+
+`null` 表示**不知道**，不是数值上的零。两类字段各自说明：
+
+- `costUsd: null`：该会话里至少一个模型不在定价快照里，整会话成本无法定价。
+  读方**不得**把 `null` 当成 `0`——那会把「算不出来」伪装成「没花钱」。
+  完全没有 usage 记录的会话是 `costUsd: 0`，这与 `null` 是两件事。
+- `durationMs: null`：窗口内只有一条记录，量不出时间跨度。它也不是 `0`。
+
+## 兼容承诺
+
+1. **`version` 只增不减。** 当前是 `1`。
+2. **新增字段不升版本。** 读方应忽略不认识的字段；未来版本可能在会话对象或
+   顶层追加字段。
+3. **删除字段、重命名字段或改变字段语义才升版本。**
+4. **字段名一旦发布不再改。**
+5. **永远不把「无法定价」写成 `0`。** `costUsd: null` 与 `costUsd: 0` 是两件事。
+
+实现侧的守卫：`web/src/features/usage/sessionExport.ts` 的
+`SESSION_EXPORT_FIELDS_V1` 是字段顺序白名单；`sessionExport.test.ts` 逐键比对
+实际输出、并检查本文档覆盖了每个字段。加字段会同时触发这两处与文档检查——
+兼容承诺不可能被悄悄改掉。
+
+## 例子
+
+统计每个项目的成本：
+
+```bash
+# NDJSON：一行一个会话，直接流式聚合
+jq -s 'group_by(.project) | map({
+  project: .[0].project,
+  sessions: length,
+  costUsd: (map(.costUsd) | add)
+})' sessions.ndjson
+```
+
+注意 `costUsd` 可能是 `null`（无法定价）。上面的 `add` 会把 `null` 当 0；
+若要严格区分，先过滤：
+
+```bash
+jq -s '[.[] | select(.costUsd != null)] | group_by(.project)
+  | map({ project: .[0].project, costUsd: (map(.costUsd) | add) })' sessions.ndjson
+```
+
+按天统计 token：
+
+```bash
+jq -r '[.startedAt[0:10], .tokens.input, .tokens.output] | @tsv' sessions.ndjson
+```
+
+## 不包含什么
+
+- 消息原文、助手回复正文、thinking；
+- 工具输入 / 工具输出 / 报错正文；
+- 日志文件路径、项目绝对路径、用户名目录；
+- 任何能还原对话内容或本机目录结构的信息。
+
+项目字段只有目录名；`sessionId` 是会话标识，不是路径。
