@@ -816,7 +816,7 @@ describe("compact boundaries and parse coverage", () => {
 });
 
 describe("skipped-type registration（N2 · F1）", () => {
-  it("registers cost-state / ai-title / mode / atis-latch as known-skipped, out of the unknown bucket", () => {
+  it("consumes cost-state (last valid wins) and keeps ai-title / mode / atis-latch skipped", () => {
     const text = [
       '{"type":"cost-state","sessionId":"x","totalCostUSD":0.1}',
       '{"type":"cost-state","sessionId":"x","totalCostUSD":0.2}',
@@ -827,9 +827,17 @@ describe("skipped-type registration（N2 · F1）", () => {
     ].join("\n");
     const session = parseJsonlText(text, "/tmp/skipped.jsonl");
 
-    // 已登记的类型计数进 skippedCounts（按各自 type 分桶）……
+    // cost-state 已被消费：取文件顺序里最后一条有效快照，不求和。
+    expect(session.costState).toEqual({
+      totalCostUSD: 0.2,
+      timestamp: null,
+      startTime: null,
+      hasUnknownModelCost: false,
+      snapshots: 2,
+      unreadable: 0
+    });
+    // 其余已登记的类型仍计数进 skippedCounts（按各自 type 分桶）……
     expect(session.skippedCounts).toEqual({
-      "cost-state": 2,
       "ai-title": 1,
       mode: 1,
       "atis-latch": 1,
@@ -845,14 +853,22 @@ describe("skipped-type registration（N2 · F1）", () => {
     expect(session.warnings).toEqual([]);
   });
 
-  it("changed-files fixture: snapshot/delta/attachment/cost-state all land in skippedCounts", () => {
+  it("changed-files fixture: snapshot/delta/attachment are skipped, cost-state is consumed", () => {
     const session = parseJsonlText(changedFilesFixture, "/tmp/changed-files-session.jsonl");
 
     expect(session.skippedCounts).toEqual({
       "file-history-snapshot": 1,
       "file-history-delta": 1,
-      attachment: 1,
-      "cost-state": 1
+      attachment: 1
+    });
+    expect(session.costState).toEqual({
+      totalCostUSD: 0.0215,
+      // 记录自身写入的时刻（`timestamp` 字段），不是 `startTime`。
+      timestamp: Date.parse("2026-09-20T13:55:00.000Z"),
+      startTime: 1790793600000,
+      hasUnknownModelCost: false,
+      snapshots: 1,
+      unreadable: 0
     });
     // 夹具没有未识别行：覆盖率是干净的零（改动视图的数字才有唯一解释）。
     expect(session.parseCoverage).toEqual({
@@ -860,6 +876,44 @@ describe("skipped-type registration（N2 · F1）", () => {
       unparsableLines: 0,
       unknownTypeCounts: {}
     });
+  });
+
+  it("takes the last valid cost-state even when the last snapshot is unusable", () => {
+    const session = parseJsonlText(
+      [
+        '{"type":"cost-state","totalCostUSD":0.1,"startTime":1}',
+        '{"type":"cost-state","totalCostUSD":0.35,"startTime":2,"hasUnknownModelCost":true}',
+        '{"type":"cost-state","totalCostUSD":-1}'
+      ].join("\n"),
+      "/tmp/cost-state.jsonl"
+    );
+
+    // 最后一条不可用 → 退回更早的有效值，不是 0，也不是求和。
+    expect(session.costState).toEqual({
+      totalCostUSD: 0.35,
+      timestamp: null,
+      startTime: 2,
+      hasUnknownModelCost: true,
+      snapshots: 2,
+      unreadable: 1
+    });
+    expect(session.skippedCounts).toEqual({});
+    expect(session.parseCoverage?.unknownTypeCounts).toEqual({});
+  });
+
+  it("keeps the unreadable count even when no snapshot is valid", () => {
+    const session = parseJsonlText(
+      [
+        '{"type":"cost-state","totalCostUSD":"nope"}',
+        '{"type":"cost-state","totalCostUSD":null}'
+      ].join("\n"),
+      "/tmp/cost-state-bad.jsonl"
+    );
+
+    expect(session.costState).toBeUndefined();
+    expect(session.costStateUnreadable).toBe(2);
+    expect(session.skippedCounts).toEqual({});
+    expect(session.parseCoverage?.unknownTypeCounts).toEqual({});
   });
 
   it("changed-files fixture smoke: main records, sidechain messages, and no warnings", () => {

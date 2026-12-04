@@ -47,7 +47,7 @@ export type MetadataCacheEntry = {
 };
 
 export type MetadataCache = {
-  version: 5;
+  version: 6;
   generatedAt: number;
   entries: Record<string, MetadataCacheEntry>;
 };
@@ -110,17 +110,18 @@ function normalizeSessionMetadata(value: unknown, projectLabel: string): Session
 }
 
 /**
- * v4 → v5：解析层新增请求形状测量 `gitBranch` 与 `pr-link` 消费（Issue #415）。
+ * v5 → v6：解析层开始消费 `cost-state` 并产出会话级成本事实
+ * （Issue #422 成本口径分层）。
  *
- * 解析层现在消费 `api-request` / `api-request-shape` 并产出固定开销事实
- * （Issue #420）。虽然这些事实不写进元数据缓存，但旧缓存对应的扫描口径
- * 已经变了（两类记录不再进 unknownTypeCounts）。按版本策略统一清空重建：
- * 缓存是可再生数据，一次全量扫描换来「旧条目不会与新解析结果混用」这一
- * 确定前提，比猜测旧条目是否仍然成立更安全。
+ * 虽然成本事实不写进元数据缓存，但旧缓存对应的扫描口径已经变了
+ * （`cost-state` 不再进 `skippedCounts` / `unknownTypeCounts`，而它此前
+ * 在覆盖率里被记成「已知跳过」）。按版本策略统一清空重建：缓存是可再生
+ * 数据，一次全量扫描换来「旧条目不会与新解析结果混用」这一确定前提，
+ * 比猜测旧条目是否仍然成立更安全。
  */
 export function normalizeMetadataCache(value: unknown, generatedAt = Date.now()): MetadataCache {
-  if (!isRecord(value) || value.version !== 5 || !isRecord(value.entries)) {
-    return { version: 5, generatedAt, entries: {} };
+  if (!isRecord(value) || value.version !== 6 || !isRecord(value.entries)) {
+    return { version: 6, generatedAt, entries: {} };
   }
 
   const entries: Record<string, MetadataCacheEntry> = {};
@@ -139,7 +140,7 @@ export function normalizeMetadataCache(value: unknown, generatedAt = Date.now())
     };
   }
 
-  return { version: 5, generatedAt, entries };
+  return { version: 6, generatedAt, entries };
 }
 
 export function toSessionMeta(path: string, entry: MetadataCacheEntry): SessionMeta {

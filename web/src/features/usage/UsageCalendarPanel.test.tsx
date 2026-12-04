@@ -349,7 +349,9 @@ describe("UsageCalendarPanel", () => {
     expect(document.querySelector("[data-calendar-sessions]")).toBeNull();
   });
 
-  it("键盘映射：方向键按天 / 按周移动、边界不动、Home/End 行首尾、Enter 展开、Escape 收起", async () => {
+  it(
+    "键盘映射：方向键按天 / 按周移动、边界不动、Home/End 行首尾、Enter 展开、Escape 收起",
+    async () => {
     const user = userEvent.setup();
     render(<UsageCalendarPanel inputs={mixedInputs()} now={NOW} />);
 
@@ -403,7 +405,9 @@ describe("UsageCalendarPanel", () => {
     await user.keyboard("{Escape}");
     expect(yesterday).toHaveAttribute("aria-expanded", "false");
     expect(document.activeElement).toBe(yesterday);
-  });
+    },
+    15_000
+  );
 
   it("roving tabindex：整个网格恰一个 tabindex=0，初始落在今天", () => {
     render(<UsageCalendarPanel inputs={mixedInputs()} now={NOW} />);

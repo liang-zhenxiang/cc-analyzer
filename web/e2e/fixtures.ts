@@ -320,6 +320,195 @@ export function costScenario(overrides: Partial<MockScenario> = {}): MockScenari
   };
 }
 
+/* ---------- 成本口径分层（Issue #422）---------- */
+
+const COST_PROV_SONNET = "claude-sonnet-4-5-20250929";
+const COST_PROV_UNPRICED = "gpt-5";
+const COST_PROV_DAY = 24 * 3_600_000;
+
+/** 成本口径场景的账（e2e 期望值全部从这里与夹具现算，不读界面回填）。 */
+export const COST_PROVENANCE = {
+  recorded: { cwd: "/repo/cost-prov-recorded", id: "cp-recorded-0001", amount: "$0.84" },
+  calculated: { cwd: "/repo/cost-prov-calculated", id: "cp-calculated-0002", amount: "$6.00" },
+  unpriced: { cwd: "/repo/cost-prov-unpriced", id: "cp-unpriced-0003" },
+  /** 窗口内 token：记录 1.5M / 计算 2M / 无法定价 3M → 最大余数法 23 / 31 / 46。 */
+  tokens: { recorded: 1_500_000, calculated: 2_000_000, unpriced: 3_000_000 },
+  percents: { recorded: 23, calculated: 31, unpriced: 46 },
+  /** 记录会话里未定价那部分：1 次调用、50 万 token。 */
+  recordedUnpricedCalls: 1,
+  recordedUnpricedTokens: 500_000
+} as const;
+
+type CostProvSession = { cwd: string; id: string; at: number };
+
+function costProvSessionLines(seed: CostProvSession): string[] {
+  const base = { sessionId: seed.id, cwd: seed.cwd, gitBranch: "main", version: "2.1.0" };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return [
+    JSON.stringify({
+      ...base,
+      type: "user",
+      timestamp: iso(seed.at),
+      uuid: `${seed.id}-u`,
+      parentUuid: null,
+      isSidechain: false,
+      message: { role: "user", content: `成本口径夹具 ${seed.id}` }
+    }),
+    JSON.stringify({
+      ...base,
+      type: "assistant",
+      timestamp: iso(seed.at + 5_000),
+      uuid: `${seed.id}-a1`,
+      parentUuid: `${seed.id}-u`,
+      isSidechain: false,
+      message: {
+        id: `${seed.id}-msg-1`,
+        role: "assistant",
+        model: COST_PROV_SONNET,
+        content: [{ type: "text", text: "可定价的一次调用。" }],
+        usage: { input_tokens: 0, output_tokens: 0 }
+      }
+    })
+  ];
+}
+
+/**
+ * 成本口径场景（Issue #422）：三个会话、三种互斥口径。
+ *
+ * 1. 有 `cost-state`（文件里两条**累计快照**，后者 0.84 覆盖前者 0.50，且带
+ *    工具自己的 `hasUnknownModelCost`）——另含一次未定价模型调用；
+ * 2. 无 `cost-state`、模型可定价（Sonnet 2M input → $6.00）；
+ * 3. 无 `cost-state`、模型都在快照之外（gpt-5 3M input）。
+ *
+ * 窗口 token = 1.5M + 2M + 3M = 6.5M，最大余数法显示 23% / 31% / 46%。
+ * 时间相对 `Date.now()` 现算，7/30/90 三档都在窗内。
+ */
+export function costProvenanceScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const now = Date.now();
+  const recorded = costProvSessionLines({
+    cwd: COST_PROVENANCE.recorded.cwd,
+    id: COST_PROVENANCE.recorded.id,
+    at: now - COST_PROV_DAY
+  });
+  // 记录会话的两条 assistant：可定价 1M + 未定价 0.5M。
+  recorded[1] = JSON.stringify({
+    type: "assistant",
+    sessionId: COST_PROVENANCE.recorded.id,
+    cwd: COST_PROVENANCE.recorded.cwd,
+    gitBranch: "main",
+    version: "2.1.0",
+    timestamp: new Date(now - COST_PROV_DAY + 5_000).toISOString(),
+    uuid: `${COST_PROVENANCE.recorded.id}-a1`,
+    parentUuid: `${COST_PROVENANCE.recorded.id}-u`,
+    isSidechain: false,
+    message: {
+      id: `${COST_PROVENANCE.recorded.id}-msg-1`,
+      role: "assistant",
+      model: COST_PROV_SONNET,
+      content: [{ type: "text", text: "可定价的一次调用。" }],
+      usage: { input_tokens: 1_000_000, output_tokens: 0 }
+    }
+  });
+  recorded.push(
+    JSON.stringify({
+      type: "assistant",
+      sessionId: COST_PROVENANCE.recorded.id,
+      cwd: COST_PROVENANCE.recorded.cwd,
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: new Date(now - COST_PROV_DAY + 10_000).toISOString(),
+      uuid: `${COST_PROVENANCE.recorded.id}-a2`,
+      parentUuid: `${COST_PROVENANCE.recorded.id}-a1`,
+      isSidechain: false,
+      message: {
+        id: `${COST_PROVENANCE.recorded.id}-msg-2`,
+        role: "assistant",
+        model: COST_PROV_UNPRICED,
+        content: [{ type: "text", text: "未定价模型的一次调用。" }],
+        usage: { input_tokens: 500_000, output_tokens: 0 }
+      }
+    }),
+    JSON.stringify({
+      type: "cost-state",
+      sessionId: COST_PROVENANCE.recorded.id,
+      cwd: COST_PROVENANCE.recorded.cwd,
+      timestamp: new Date(now - COST_PROV_DAY + 15_000).toISOString(),
+      totalCostUSD: 0.5,
+      startTime: now - COST_PROV_DAY,
+      hasUnknownModelCost: false
+    }),
+    JSON.stringify({
+      type: "cost-state",
+      sessionId: COST_PROVENANCE.recorded.id,
+      cwd: COST_PROVENANCE.recorded.cwd,
+      timestamp: new Date(now - COST_PROV_DAY + 20_000).toISOString(),
+      totalCostUSD: 0.84,
+      startTime: now - COST_PROV_DAY,
+      hasUnknownModelCost: true,
+      // 合成哨兵：任何界面 / 导出都不该出现它。
+      modelUsage: { "cost-prov-sentinel-model": { inputTokens: 1 } }
+    })
+  );
+
+  const calculated = costProvSessionLines({
+    cwd: COST_PROVENANCE.calculated.cwd,
+    id: COST_PROVENANCE.calculated.id,
+    at: now - 2 * COST_PROV_DAY
+  });
+  calculated[1] = JSON.stringify({
+    type: "assistant",
+    sessionId: COST_PROVENANCE.calculated.id,
+    cwd: COST_PROVENANCE.calculated.cwd,
+    gitBranch: "main",
+    version: "2.1.0",
+    timestamp: new Date(now - 2 * COST_PROV_DAY + 5_000).toISOString(),
+    uuid: `${COST_PROVENANCE.calculated.id}-a1`,
+    parentUuid: `${COST_PROVENANCE.calculated.id}-u`,
+    isSidechain: false,
+    message: {
+      id: `${COST_PROVENANCE.calculated.id}-msg-1`,
+      role: "assistant",
+      model: COST_PROV_SONNET,
+      content: [{ type: "text", text: "没有成本记录、但可定价。" }],
+      usage: { input_tokens: 2_000_000, output_tokens: 0 }
+    }
+  });
+
+  const unpriced = costProvSessionLines({
+    cwd: COST_PROVENANCE.unpriced.cwd,
+    id: COST_PROVENANCE.unpriced.id,
+    at: now - 3 * COST_PROV_DAY
+  });
+  unpriced[1] = JSON.stringify({
+    type: "assistant",
+    sessionId: COST_PROVENANCE.unpriced.id,
+    cwd: COST_PROVENANCE.unpriced.cwd,
+    gitBranch: "main",
+    version: "2.1.0",
+    timestamp: new Date(now - 3 * COST_PROV_DAY + 5_000).toISOString(),
+    uuid: `${COST_PROVENANCE.unpriced.id}-a1`,
+    parentUuid: `${COST_PROVENANCE.unpriced.id}-u`,
+    isSidechain: false,
+    message: {
+      id: `${COST_PROVENANCE.unpriced.id}-msg-1`,
+      role: "assistant",
+      model: COST_PROV_UNPRICED,
+      content: [{ type: "text", text: "模型不在定价快照里。" }],
+      usage: { input_tokens: 3_000_000, output_tokens: 0 }
+    }
+  });
+
+  const files: Record<string, string> = {};
+  for (const lines of [recorded, calculated, unpriced]) {
+    const seed = lines[0] ? (JSON.parse(lines[0]) as { sessionId: string; cwd: string }) : null;
+    if (!seed) continue;
+    files[`${HOME}/.claude/projects/${projectDir(seed.cwd)}/${seed.sessionId}.jsonl`] =
+      `${lines.join("\n")}\n`;
+  }
+
+  return { ...defaultScenario(overrides), files };
+}
+
 /* ──────────────────────────────────────────────────────────────────────────
  * Round CC「用量页新面板」动态夹具
  *

@@ -95,6 +95,14 @@ import { FreshnessBadge } from "./FreshnessBadge";
 import { Sparkline } from "./Sparkline";
 import { FingerprintPanel } from "./FingerprintPanel";
 import { usePlan } from "./planLimits";
+import {
+  buildCostProvenance,
+  COST_BASIS_LABELS,
+  COST_BASIS_ORDER,
+  sharePercentLabel
+} from "./costProvenance";
+import { SubscriptionTag } from "./CostBasisTag";
+import { useSubscription } from "../settings/subscription";
 import { WorkHabitsPanel } from "./WorkHabitsPanel";
 import { SessionGanttPanel } from "./SessionGanttPanel";
 import { PosterPanel } from "./PosterPanel";
@@ -396,6 +404,9 @@ export function UsageOverviewPage({
   // 周预算取自设置里的自设数字（不自己解析 localStorage）；没有预算的跑道
   // 只画实际线与预测线，不给不存在的百分比。
   const plan = usePlan();
+  // 付费方式是用户在本机的声明（日志里没有），只影响「是否挂一枚订阅标签」，
+  // 不参与任何金额或占比计算。
+  const subscription = useSubscription();
 
   useEffect(() => {
     try {
@@ -565,6 +576,39 @@ export function UsageOverviewPage({
     }
     return { usd, hasUnknown, unknownTokens };
   }, [range]);
+
+  // 成本口径带（Issue #422）：与 KPI 的「估算成本」同一窗口、同一份 inputs。
+  // 基数是 token，不是美元——记录金额与折算金额测的是同一批 token，不能
+  // 相加或相除。订阅状态只是透传，不改变任何数值。
+  const costProvenance = useMemo(
+    () => buildCostProvenance(inputs, days, readouts.now, subscription),
+    [inputs, days, readouts.now, subscription]
+  );
+  const costBasisNote = useMemo(() => {
+    const base =
+      "百分比按 token 计算：每个 token 只归一个口径，三项合计 100%。记录金额与折算金额测的是同一批 token，不能相加；单个会话的记录金额见「会话账单」。";
+    const windowNote =
+      costProvenance.calculated.sessions === 0
+        ? " 本窗口的模型都不在定价快照里；没有可折算的金额。"
+        : costProvenance.recorded === null
+          ? " 本窗口没有任何会话带成本记录；下面是按定价快照折算的口径。"
+          : "";
+    const skipped =
+      costProvenance.caveats.unreadableCostStates > 0
+        ? ` 另有 ${costProvenance.caveats.unreadableCostStates} 条成本记录无法读取，已跳过。`
+        : "";
+    return `${base}${windowNote}${skipped}`;
+  }, [costProvenance]);
+  const costBasisAria = useMemo(() => {
+    const parts = COST_BASIS_ORDER.map((basis) => {
+      const percent = sharePercentLabel(
+        costProvenance.sharePercents[basis],
+        costProvenance.shares[basis]
+      );
+      return `${COST_BASIS_LABELS[basis]} ${percent}`;
+    });
+    return `成本口径：${parts.join("，")}；按 token 计算，三项合计 100%`;
+  }, [costProvenance]);
 
   const trendData = useMemo(
     () =>
@@ -1393,13 +1437,86 @@ export function UsageOverviewPage({
                 </span>
               </span>
             </div>
-            <div className={styles.kpi}>
+            <div className={styles.kpi} data-probe="kpi-cost">
               <span className={styles.kpiLabel}>估算成本</span>
-              <span className={styles.kpiValue}>{formatUsd(cost.usd)}</span>
+              <span className={styles.kpiValue}>
+                {formatUsd(cost.usd)}
+                {/* 订阅声明只加一枚文字标签，数字一个字都不改（Issue #422 §3）。 */}
+                <SubscriptionTag state={subscription} />
+              </span>
               <span className={styles.kpiSource}>
                 <ProvenanceBadge provenance="estimated" detail={`快照日期 ${PRICING_AS_OF}`} />
               </span>
             </div>
+            {/* 成本口径带（Issue #422 · §1.4）：KPI 主数字的注释，不是第二个读数。
+                基数是 token（四类之和），不是金额；只有整窗一个 token 都没有时
+                才整块不渲染。 */}
+            {costProvenance.status === "ok" ? (
+              <div
+                className={styles.costBasis}
+                role="group"
+                aria-label={costBasisAria}
+                data-probe="kpi-cost-basis"
+              >
+                <div className={styles.costBasisHead}>
+                  <span className={styles.costBasisTitle}>成本口径</span>
+                  <span className={styles.costBasisMeta}>按 token 占比 · 不是金额占比</span>
+                </div>
+                <div
+                  className={styles.costBasisBar}
+                  data-probe="kpi-cost-basis-bar"
+                  aria-hidden="true"
+                >
+                  {COST_BASIS_ORDER.map((basis) => (
+                    <span
+                      key={basis}
+                      className={styles.costBasisSegment}
+                      data-basis={basis}
+                      style={{ width: `${costProvenance.shares[basis] * 100}%` }}
+                    />
+                  ))}
+                </div>
+                <ul className={styles.costBasisLegend}>
+                  {COST_BASIS_ORDER.map((basis) => {
+                    const entry = costProvenance.basis[basis];
+                    const percent = sharePercentLabel(
+                      costProvenance.sharePercents[basis],
+                      costProvenance.shares[basis]
+                    );
+                    // 分隔符写进同一段文本，而不是靠 flex gap：gap 只产生视觉
+                    // 间距，复制 / 读屏得到的字符串会变成「23%· 1 个会话」。
+                    const clauses: string[] = [];
+                    if (entry.sessions > 0) clauses.push(`${entry.sessions} 个会话`);
+                    if (basis === "unpriced" && costProvenance.unpriced.tokens > 0) {
+                      clauses.push(`约 ${formatTokenCount(costProvenance.unpriced.tokens)} token`);
+                    }
+                    return (
+                      <li
+                        key={basis}
+                        data-probe="kpi-cost-basis-item"
+                        data-basis={basis}
+                        data-share={costProvenance.shares[basis]}
+                      >
+                        <span
+                          className={styles.costBasisSwatch}
+                          data-basis={basis}
+                          aria-hidden="true"
+                        />
+                        <span className={styles.costBasisLabel}>
+                          <span className={styles.costBasisName}>
+                            {`${COST_BASIS_LABELS[basis]} ${percent}`}
+                          </span>
+                          {clauses.length > 0 ? ` · ${clauses.join(" · ")}` : null}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className={styles.costBasisNote} data-probe="kpi-cost-basis-note">
+                  {costBasisNote}
+                </p>
+              </div>
+            ) : null}
             {/* 免责说明跨列收在卡片底部：它此前是成本那一列的第三层（列头「非账单」
             + chip「估算」+「快照日期」），把整张卡撑高、另外三列各留 60px 死白。 */}
             <p className={styles.kpiFootnote}>

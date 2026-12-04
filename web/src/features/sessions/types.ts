@@ -1,4 +1,5 @@
 import type { SetupTaxSessionFacts } from "./requestShape";
+import type { CostStateRecord } from "./costState";
 
 /**
  * `"system"` never comes out of the parser: system lines are consumed into
@@ -279,6 +280,17 @@ export type ParsedSession = {
    * 测试里手造的会话字面量；解析器总是设置它。
    */
   setupTax?: SetupTaxSessionFacts;
+  /**
+   * 文件顺序里**最后一条有效**的 `cost-state` 快照（Issue #422）。多条记录
+   * 是累计快照、不是增量——解析层只覆盖不求和；没有有效快照时为 undefined
+   * （不是 0）。可选是为了兼容测试里手造的会话字面量。
+   */
+  costState?: CostStateRecord;
+  /**
+   * 读到但不可用的 `cost-state` 条数（缺总额 / 非有限 / 负数）。即使一条
+   * 有效快照都没有也保留这个证据；汇总级 caveat 读它。
+   */
+  costStateUnreadable?: number;
   sidechainMessages: SessionRecord[];
 };
 

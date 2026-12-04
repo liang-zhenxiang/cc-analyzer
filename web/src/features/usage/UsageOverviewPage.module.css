@@ -174,6 +174,104 @@
   line-height: var(--lh-xs);
 }
 
+/* 成本口径带（Issue #422）：整行跨满 KPI 网格，在五个读数之后、脚注之前。
+   它是「估算成本」那个数的注释——不新增第二个读数，也不与任何图共享比例尺。 */
+.costBasis {
+  display: flex;
+  grid-column: 1 / -1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+.costBasisHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+.costBasisTitle {
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--lh-base);
+}
+.costBasisMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 条形只有 4px 高，且写死 px：图形是「形」不跟 --font-scale 缩放。
+   三段只用三级墨阶，不借 --chart-* / --cat-* / 语义色。 */
+.costBasisBar {
+  display: flex;
+  overflow: hidden;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+.costBasisSegment {
+  flex: 0 0 auto;
+  height: 4px;
+}
+.costBasisSegment[data-basis="recorded"],
+.costBasisSwatch[data-basis="recorded"] {
+  background: var(--text);
+}
+.costBasisSegment[data-basis="calculated"],
+.costBasisSwatch[data-basis="calculated"] {
+  background: var(--text-secondary);
+}
+.costBasisSegment[data-basis="unpriced"],
+.costBasisSwatch[data-basis="unpriced"] {
+  background: var(--text-tertiary);
+}
+
+/* 图例换行而不裁：960 + 130% 下三项会排成两行，文字仍完整。 */
+.costBasisLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-4);
+  margin: 0;
+  padding: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  list-style: none;
+}
+.costBasisLegend li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.costBasisName {
+  color: var(--text-secondary);
+}
+/* 名称与后续子句在同一个文本流里：分隔符的视觉间距与复制出来的字符串必须
+   一致（不靠 flex gap 造空格）。 */
+.costBasisLabel {
+  min-width: 0;
+}
+.costBasisSwatch {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  border-radius: var(--r-xs);
+}
+.costBasisNote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* 仪表盘下半区的两列网格。列宽决定图表的高度：SVG 是等比缩放的，
    一块卡片铺满 1428px 时同一张图会长高一倍——首屏因此容不下三块面板。 */
 .board {

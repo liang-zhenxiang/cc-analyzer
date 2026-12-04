@@ -86,6 +86,99 @@
   line-height: var(--lh-xs);
 }
 
+/* ---------------- 成本口径（Issue #422）---------------- */
+
+/* 位置：滚动区里、费用收据之前。上下各一条发丝线把「口径登记」与
+   「四类科目的收据」分开——两者回答不同问题，不该连成一张表。 */
+.provenance {
+  margin: 0 0 var(--sp-3);
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.provenanceHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+.provenanceHead h3 {
+  margin: 0;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--lh-base);
+}
+.provenanceSubtitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+}
+.provenanceList {
+  margin: 0;
+}
+
+/* 两行上下堆叠、共用标签列：132px 是固定 px，不随字号档缩放。列宽是
+   「形」不是「字」——130% 下让值列自己变宽，标签列不许被挤成两行。 */
+.provenanceRow {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  column-gap: var(--sp-3);
+  align-items: baseline;
+}
+/* 行之间只有一条横线，不画竖线：横线读成「同一本登记册的两条」，
+   竖线会把两行读成「左栏 vs 右栏」。 */
+.provenanceRow + .provenanceRow {
+  margin-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
+}
+.provenanceLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+}
+.provenanceValue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin: 0;
+}
+/* 金额是唯一的主读数：两行同字号、同字重、同金额格式。任何一行更粗更大，
+   另一行就会降级成脚注。 */
+.provenanceAmount {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-base);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: var(--lh-base);
+  white-space: nowrap;
+}
+.provenanceSub {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  overflow-wrap: anywhere;
+}
+/* 常显契约与订阅脚注：不是 title，也不是折叠内容——读者必须能直接看到。 */
+.provenanceNote {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* ---------------- 收据 ---------------- */
 
 .receipt {

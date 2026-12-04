@@ -6,7 +6,9 @@ import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { ParsedSession, SessionRecord, SessionUsage } from "./types";
+import type { CostStateRecord } from "./costState";
 import { CostLedgerView } from "./CostLedgerView";
+import { setSubscription } from "../settings/subscription";
 
 /** 固定墙钟：所有时刻断言都是可读的 10:42:0x，而不是「现在」。 */
 const T0 = new Date(2026, 0, 1, 10, 42, 0).getTime();
@@ -37,9 +39,13 @@ function recordOf(spec: {
   return record;
 }
 
-function parsedOf(records: SessionRecord[]): ParsedSession {
+function parsedOf(
+  records: SessionRecord[],
+  costState?: CostStateRecord,
+  costStateUnreadable?: number
+): ParsedSession {
   const timestamps = records.map((record) => record.timestamp);
-  return {
+  const parsed: ParsedSession = {
     sessionId: "session-cost",
     path: "/tmp/session-cost.jsonl",
     startedAt: timestamps.length > 0 ? Math.min(...timestamps) : 0,
@@ -53,6 +59,9 @@ function parsedOf(records: SessionRecord[]): ParsedSession {
     compactEvents: [],
     sidechainMessages: []
   };
+  if (costState !== undefined) parsed.costState = costState;
+  if (costStateUnreadable !== undefined) parsed.costStateUnreadable = costStateUnreadable;
+  return parsed;
 }
 
 /**
@@ -106,12 +115,25 @@ const wrapper = ({ children }: { children: ReactNode }) => (
   </NotificationProvider>
 );
 
-function renderView(records: SessionRecord[], onLocateInLog = vi.fn()) {
+function renderView(
+  records: SessionRecord[],
+  onLocateInLog = vi.fn(),
+  costState?: CostStateRecord,
+  costStateUnreadable?: number
+) {
   const utils = render(
-    <CostLedgerView parsed={parsedOf(records)} onLocateInLog={onLocateInLog} />,
+    <CostLedgerView
+      parsed={parsedOf(records, costState, costStateUnreadable)}
+      onLocateInLog={onLocateInLog}
+    />,
     { wrapper }
   );
   return { ...utils, onLocateInLog };
+}
+
+/** 口径行：按 `data-basis` 取，避免依赖 <dl> 的 DOM 顺序。 */
+function basisRow(basis: string): HTMLElement | null {
+  return document.querySelector(`[data-probe="cost-basis"][data-basis="${basis}"]`);
 }
 
 function receiptTable(): HTMLElement {
@@ -479,5 +501,143 @@ describe("CostLedgerView · 结构与无障碍", () => {
 
     const footnote = document.querySelector('[data-probe="cost-footnote"]');
     expect(footnote?.textContent).toBe("估算，不是账单 · 定价快照 2026-10-01");
+  });
+});
+
+describe("CostLedgerView · 成本口径（Issue #422）", () => {
+  const recorded: CostStateRecord = {
+    totalCostUSD: 0.84,
+    // 写入时刻刻意与 startTime（10:42）不同：界面必须用前者。
+    timestamp: T0 + 60_000,
+    startTime: T0,
+    hasUnknownModelCost: true,
+    snapshots: 2,
+    unreadable: 0
+  };
+
+  beforeEach(() => {
+    setSubscription(false);
+  });
+
+  afterEach(() => {
+    setSubscription(false);
+  });
+
+  it("记录与计算上下两行登记：同标签列、金额格式一致，并常显并列契约", () => {
+    renderView(mixedRecords(), vi.fn(), recorded);
+
+    const block = screen.getByRole("region", { name: "成本口径" });
+    expect(block).toHaveAttribute("data-probe", "cost-provenance");
+    expect(within(block).getByText("同一段会话的两种成本口径")).toBeInTheDocument();
+
+    const recordedRow = basisRow("recorded");
+    const calculatedRow = basisRow("calculated");
+    expect(recordedRow).not.toBeNull();
+    expect(calculatedRow).not.toBeNull();
+    expect(recordedRow!.textContent).toContain("Claude Code 记录");
+    expect(recordedRow!.textContent).toContain("记录");
+    expect(recordedRow!.querySelector("[data-basis-amount]")?.textContent).toBe("$0.84");
+    expect(calculatedRow!.textContent).toContain("按定价快照折算");
+    expect(calculatedRow!.textContent).toContain("计算");
+    expect(calculatedRow!.querySelector("[data-basis-amount]")?.textContent).toBe("$8.25");
+    expect(calculatedRow!.textContent).toContain("四类 token × 单价 · 定价快照 2026-10-01");
+
+    // 工具自己的未定价标记必须如实转述，而不是拿两个数的高低去推断。
+    expect(recordedRow!.textContent).toContain("工具标记了未定价模型");
+    // 「写入于」用记录自身的事件时刻（10:43），不是 startTime（10:42）。
+    expect(recordedRow!.textContent).toContain("写入于 10:43");
+    expect(recordedRow!.textContent).not.toContain("写入于 10:42");
+
+    const contract = document.querySelector('[data-probe="cost-provenance-contract"]');
+    expect(contract?.textContent).toContain("两个数字可以不同，这不是错误");
+    expect(contract?.textContent).toContain("不判断哪个更准");
+    expect(contract?.textContent).toContain("两个数字都不是账单");
+    expect(contract?.getAttribute("title")).toBeNull();
+
+    // 禁止误差 / 差值 / 主次：全文不出现这些表达（契约句本身就写明「不判断
+    // 哪个更准」——被禁的是「计算更准」这种断言，不是否定句）。
+    const text = block.textContent ?? "";
+    expect(text).not.toMatch(/误差|偏差|实际成本|真实成本|计算更准|记录更准/);
+    expect(text).not.toMatch(/以(记录|折算)为准|计算比记录|记录偏低|折算偏高/);
+  });
+
+  it("记录时间戳缺失时，「写入于」子句整个不渲染，也不写「写入于 —」", () => {
+    renderView(mixedRecords(), vi.fn(), { ...recorded, timestamp: null });
+
+    const text = basisRow("recorded")!.textContent ?? "";
+    expect(text).toContain("读自日志的 cost-state");
+    expect(text).not.toContain("写入于");
+  });
+
+  it("无法定价行只在有未计入调用时出现，并写明未计入上面的折算", () => {
+    renderView(mixedRecords(), vi.fn(), recorded);
+
+    const unpriced = basisRow("unpriced");
+    expect(unpriced).not.toBeNull();
+    expect(unpriced!.textContent).toContain("2 次调用");
+    expect(unpriced!.textContent).toContain("约 11,000 token");
+    expect(unpriced!.textContent).toContain("未计入上面的折算");
+    // 这一行没有金额，也不挂订阅标签——没有数字可标注。
+    expect(unpriced!.querySelector("[data-basis-amount]")).toBeNull();
+    expect(unpriced!.querySelector('[data-probe="cost-subscription-tag"]')).toBeNull();
+  });
+
+  it("无 cost-state：只有计算行与指定句子，不用 — 或 $0.00 冒充记录", () => {
+    renderView(mixedRecords());
+
+    expect(basisRow("recorded")).toBeNull();
+    expect(basisRow("calculated")).not.toBeNull();
+
+    const contract = document.querySelector('[data-probe="cost-provenance-contract"]');
+    expect(contract?.textContent).toBe(
+      "本会话日志没有成本记录（cost-state），因此只有「按定价快照折算」一种口径。"
+    );
+
+    const block = document.querySelector('[data-probe="cost-provenance"]') as HTMLElement;
+    expect(block.textContent).not.toContain("$0.00");
+    expect(block.textContent).not.toContain("—");
+  });
+
+  it("订阅已声明：两行各一枚标签，金额逐字不变；取消后标签消失", () => {
+    setSubscription(true);
+    const { unmount } = renderView(mixedRecords(), vi.fn(), recorded);
+
+    const amountBefore = basisRow("calculated")!.querySelector("[data-basis-amount]")!
+      .textContent;
+    const tags = document.querySelectorAll('[data-probe="cost-subscription-tag"]');
+    expect(tags).toHaveLength(2);
+    for (const tag of tags) {
+      expect(tag.textContent).toBe("订阅内 · 边际成本 $0");
+      expect(tag).toHaveAttribute("data-state", "subscribed");
+    }
+    // 数字本身一个字都不改：不是 $0.00，也没有第二个大数字。
+    expect(basisRow("recorded")!.querySelector("[data-basis-amount]")?.textContent).toBe(
+      "$0.84"
+    );
+    expect(basisRow("calculated")!.querySelector("[data-basis-amount]")?.textContent).toBe(
+      amountBefore
+    );
+    unmount();
+
+    setSubscription(false);
+    renderView(mixedRecords(), vi.fn(), recorded);
+    expect(document.querySelectorAll('[data-probe="cost-subscription-tag"]')).toHaveLength(0);
+  });
+
+  it("不把 modelUsage / startTime / 模型明细渲染进 DOM", () => {
+    renderView(mixedRecords(), vi.fn(), recorded);
+
+    const block = document.querySelector('[data-probe="cost-provenance"]') as HTMLElement;
+    expect(block.innerHTML).not.toContain("modelUsage");
+    expect(block.innerHTML).not.toContain("startTime");
+    expect(block.innerHTML).not.toContain(String(T0));
+    expect(block.innerHTML).not.toContain("demo-synthetic-model");
+  });
+
+  it("读不进来的成本记录在脚注里如实计数", () => {
+    renderView(mixedRecords(), vi.fn(), recorded, 2);
+
+    const skipped = document.querySelector('[data-probe="cost-provenance-skipped"]');
+    expect(skipped?.textContent).toBe("2 条成本记录无法读取，已跳过。");
   });
 });

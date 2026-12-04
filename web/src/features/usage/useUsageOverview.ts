@@ -191,6 +191,10 @@ export function useUsageOverview() {
                 // 请求固定开销（Issue #420）：解析层已把形状原文量完丢弃，
                 // 这里只带走计数、分类、工具名与 hash。
                 setupTax: parsed.setupTax,
+                // 成本口径分层（Issue #422）：解析层取文件顺序里最后一条有效
+                // 快照，既有聚合不读它；窗口级聚合单独消费。
+                costState: parsed.costState,
+                costStateUnreadable: parsed.costStateUnreadable,
                 session
               };
               collected.push(input);

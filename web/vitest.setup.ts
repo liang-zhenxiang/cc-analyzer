@@ -1,5 +1,11 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
 import { vi } from "vitest";
+
+// 全量并行时 jsdom 建立 + 整页渲染常常超过 1s。1s 的默认值会把「渲染慢」
+// 误报成「找不到元素」——而用例级超时（15s）管不到 waitFor 自己的超时。
+// 真正的失败仍会在 5s 后红，只是多等几秒。
+configure({ asyncUtilTimeout: 5_000 });
 
 if (!window.matchMedia) {
   Object.defineProperty(window, "matchMedia", {

@@ -446,13 +446,36 @@ function alphaTodaySession(): GeneratedSession {
     )
   );
 
+  // 演示用的合成 `cost-state`（Issue #422）：同一文件里两条**累计快照**，
+  // 后一条覆盖前一条，界面显示 0.84 而不是 0.42+0.84。第二条带工具自己的
+  // 未定价标记；`modelUsage` 是合成字符串，解析层量完即丢，不进任何界面。
+  push({
+    type: "cost-state",
+    sessionId,
+    cwd: ALPHA_CWD,
+    timestamp: at(439),
+    totalCostUSD: 0.42,
+    startTime: Date.parse(start),
+    hasUnknownModelCost: false
+  });
+  push({
+    type: "cost-state",
+    sessionId,
+    cwd: ALPHA_CWD,
+    timestamp: at(441),
+    totalCostUSD: 0.84,
+    startTime: Date.parse(start),
+    hasUnknownModelCost: true,
+    modelUsage: { "demo-synthetic-model": { inputTokens: 1, outputTokens: 1 } }
+  });
+
   return {
     projectLabel: ALPHA_LABEL,
     cwd: ALPHA_CWD,
     gitBranch: "main",
     sessionId,
     lines,
-    lastTimestamp: at(438)
+    lastTimestamp: at(441)
   };
 }
 
@@ -628,13 +651,25 @@ function betaTodaySession(): GeneratedSession {
     )
   );
 
+  // 第二段演示会话也带一条工具记录的成本快照：演示数据里既有「有记录」
+  // 也有「没有记录」的会话，成本口径块的两条分支都能看到（Issue #422）。
+  push({
+    type: "cost-state",
+    sessionId,
+    cwd: BETA_CWD,
+    timestamp: at(361),
+    totalCostUSD: 0.63,
+    startTime: Date.parse(start),
+    hasUnknownModelCost: false
+  });
+
   return {
     projectLabel: BETA_LABEL,
     cwd: BETA_CWD,
     gitBranch: "feat/retry",
     sessionId,
     lines,
-    lastTimestamp: at(360),
+    lastTimestamp: at(361),
     subagentFiles: [
       {
         name: "agent-demo01.jsonl",

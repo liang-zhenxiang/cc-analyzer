@@ -8,6 +8,7 @@ import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
+import { setSubscription } from "../settings/subscription";
 import { UsageOverviewPage } from "./UsageOverviewPage";
 
 /**
@@ -226,6 +227,7 @@ function kpiTile(label: string): HTMLElement {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  setSubscription(false);
   window.localStorage.clear();
 });
 
@@ -274,8 +276,11 @@ describe("UsageOverviewPage", () => {
     const dashboard = await screen.findByRole("region", { name: "用量总览" });
 
     const kpiRow = dashboard.querySelector("div[class*='kpiRow']") as HTMLElement;
-    // 五格：今天 + 原四格；脚注是 p，不是格。
-    expect(kpiRow.querySelectorAll(":scope > div")).toHaveLength(5);
+    // 五格：今天 + 原四格；脚注是 p，不是格。成本口径带（Issue #422）是
+    // 第 6 个直接子 div，但它是整行注释、不是 KPI 格，按探针排除。
+    expect(
+      kpiRow.querySelectorAll(':scope > div:not([data-probe="kpi-cost-basis"])')
+    ).toHaveLength(5);
 
     await waitFor(() =>
       expect(within(kpiTile("今天")).getByText("44,200")).toBeInTheDocument()
@@ -523,6 +528,75 @@ describe("UsageOverviewPage", () => {
     );
     // The known model is still priced; the unknown one's tokens are named.
     expect(within(dashboard).getByText(/约 44,200 token 未计入/)).toBeInTheDocument();
+  });
+
+  it("成本口径带：三类占比按 token 相加为 100%，主读数一个字都不改", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonl(
+        "a2",
+        "claude-sonnet-4-5-20250929",
+        6 * 3_600_000
+      ),
+      [`${PROJECTS_ROOT}/-repo-beta/bbb.jsonl`]: sessionJsonl("b2", "gpt-unknown-9", 5 * 3_600_000)
+    });
+
+    renderPage(bridges);
+
+    const dashboard = await screen.findByRole("region", { name: "用量总览" });
+    const band = await within(dashboard).findByRole("group", { name: /成本口径/ });
+    expect(band).toHaveAttribute("data-probe", "kpi-cost-basis");
+    expect(within(band).getByText("按 token 占比 · 不是金额占比")).toBeInTheDocument();
+
+    const items = [...band.querySelectorAll<HTMLElement>('[data-probe="kpi-cost-basis-item"]')];
+    expect(items.map((item) => item.getAttribute("data-basis"))).toEqual([
+      "recorded",
+      "calculated",
+      "unpriced"
+    ]);
+    // 原始占比（0..1）三项相加为 1；显示整数之和恒为 100（最大余数法）。
+    const shares = items.map((item) => Number(item.getAttribute("data-share")));
+    expect(shares.reduce((sum, share) => sum + share, 0)).toBeCloseTo(1, 10);
+    const percents = items.map((item) => {
+      const match = /(\d+)%/.exec(item.textContent ?? "");
+      return match ? Number(match[1]) : NaN;
+    });
+    expect(percents.reduce((sum, percent) => sum + percent, 0)).toBe(100);
+
+    // 零值不写成一句「0 个会话」。
+    expect(items[0].textContent).toContain("记录 0%");
+    expect(items[0].textContent).not.toContain("0 个会话");
+    // 分隔符带空格：`% ·` 而不是 `%·`（视觉间距与读到的字符串是同一份文本）。
+    expect(items[1].textContent).toContain("计算 50% · 1 个会话");
+    expect(items[2].textContent).toContain("无法定价 50% · 1 个会话 · 约 44,200 token");
+    expect(band.textContent).toContain("本窗口没有任何会话带成本记录");
+
+    // 条形只是装饰，读数在图例里。
+    expect(band.querySelector('[data-probe="kpi-cost-basis-bar"]')).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
+    // KPI 主数字与标签不动：仍叫「估算成本」，仍是原来的金额。
+    expect(within(kpiTile("估算成本")).getByText("$0.03")).toBeInTheDocument();
+  });
+
+  it("订阅声明只给 KPI 金额挂一枚文字标签，数字不变成 $0.00", async () => {
+    setSubscription(true);
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonl(
+        "a2",
+        "claude-sonnet-4-5-20250929",
+        6 * 3_600_000
+      )
+    });
+
+    renderPage(bridges);
+
+    await screen.findByRole("region", { name: "用量总览" });
+    await waitFor(() => expect(within(kpiTile("估算成本")).getByText("$0.03")).toBeInTheDocument());
+    const tag = within(kpiTile("估算成本")).getByText("订阅内 · 边际成本 $0");
+    expect(tag).toHaveAttribute("data-probe", "cost-subscription-tag");
+    // 金额仍是 API 标价，不是订阅边际成本。
+    expect(within(kpiTile("估算成本")).queryByText("$0.00")).toBeNull();
   });
 
   it("guides to the analyzer when there is nothing to scan", async () => {
@@ -1307,21 +1381,25 @@ describe("UsageOverviewPage", () => {
     // 这里明确等到扫描落定，避免把 CPU 争用误报成「文案不对」。
     await waitFor(
       () =>
-        // 相对时刻已分档（分钟 / 小时 / 天 / 日期）：这里锁形状，不锁某一档。
+        // 相对时刻已分档（分钟 / 小时 / 昨天 / 天 / 日期）：这里锁形状，不锁
+        // 某一档。「昨天」必须单列：夹具里最新一条记录恰好是 24 小时前，
+        // 高负载下 `readouts.now` 只要比夹具晚 5 秒，diff 就越过 24h，
+        // formatRelativeTime 会从「23 小时前」翻成「昨天」。
         expect(freshness?.textContent).toMatch(
-          /^(数据截至 \d{2}:\d{2}（(?:\d+ 分钟前|\d+ 小时前|\d+ 天前|\d{4}-\d{2}-\d{2}|\d{1,2}-\d{1,2})）|刷新中…（上次 \d{2}:\d{2}）|暂无数据)$/
+          /^(数据截至 \d{2}:\d{2}（(?:\d+ 分钟前|\d+ 小时前|昨天|\d+ 天前|\d{4}-\d{2}-\d{2}|\d{1,2}-\d{1,2})）|刷新中…（上次 \d{2}:\d{2}）|暂无数据)$/
         ),
       { timeout: 5_000 }
     );
 
     // E1 叠层：默认 30 天窗口 → 均线与外推都够数据（判定按窗口天数，
-    // 与 aggregateRange 补零后的序列一致）。
-    await waitFor(() =>
-      expect(document.querySelector('[data-probe="trend-ma"]')).not.toBeNull()
-    );
-    expect(document.querySelector('[data-probe="trend-forecast"]')).not.toBeNull();
-    expect(screen.getByText(/实线＝7 天移动平均/)).toBeInTheDocument();
-    expect(screen.getByText(/虚线＝按最近 14 天外推/)).toBeInTheDocument();
+    // 与 aggregateRange 补零后的序列一致）。叠层、外推与图例属于同一件事，
+    // 必须放在同一个 waitFor 里——「等 A 到了就断 B」在并行负载下是时序缝隙。
+    await waitFor(() => {
+      expect(document.querySelector('[data-probe="trend-ma"]')).not.toBeNull();
+      expect(document.querySelector('[data-probe="trend-forecast"]')).not.toBeNull();
+      expect(screen.getByText(/实线＝7 天移动平均/)).toBeInTheDocument();
+      expect(screen.getByText(/虚线＝按最近 14 天外推/)).toBeInTheDocument();
+    });
 
     // E2 异常：图上的 ▲ 与日历角标是同一个判定。
     const marks = document.querySelectorAll('[data-probe="anomaly-marks"] > span');
