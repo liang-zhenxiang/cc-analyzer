@@ -156,3 +156,82 @@ test.describe("本地归档 · 写到", () => {
     }
   });
 });
+
+/**
+ * 自动归档（Issue #427）：开启「每天」、上次归档是两天前，**不点任何按钮**，
+ * 启动检查到期后自己复制一轮。这里同时证明「启动时机」真的接上了：
+ * 若检查没被触发，下面等副本的那条断言会超时。
+ */
+test.describe("本地归档 · 自动", () => {
+  const AUTO_INDEX = `${ARCHIVE_ROOT}/archive-index.json`;
+  const AUTO_SOURCE = "/Users/e2e/.claude/projects/-repo-auto/auto.jsonl";
+  const AUTO_COPY = `${ARCHIVE_ROOT}/-repo-auto/auto.jsonl`;
+
+  test.use({
+    scenario: (() => {
+      const base = defaultScenario();
+      const archivedAt = Date.now() - 2 * 86_400_000;
+      return {
+        ...base,
+        files: {
+          ...base.files,
+          // 索引指向一份「源已被清理」的旧会话：它只负责提供「上次归档时间」。
+          [AUTO_COPY]: JSON.stringify({
+            type: "user",
+            sessionId: "auto-0001",
+            message: { role: "user", content: "两天前的自动归档" }
+          }),
+          [AUTO_INDEX]: JSON.stringify({
+            version: 1,
+            entries: {
+              [AUTO_SOURCE]: {
+                sourcePath: AUTO_SOURCE,
+                archivePath: AUTO_COPY,
+                projectLabel: "-repo-auto",
+                sessionId: "auto-0001",
+                sizeBytes: 64,
+                mtimeMs: archivedAt,
+                archivedAt
+              }
+            }
+          })
+        }
+      };
+    })()
+  });
+
+  test("开启「每天」且上次归档是两天前：启动后自动跑一轮", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.setItem("cca-archive-enabled", "on");
+      window.localStorage.setItem("cca-archive-interval", "daily");
+    });
+
+    await page.goto("/");
+
+    // 启动检查有 5 秒延迟（让首屏扫描先落地），这里给足余量。
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            (root) => {
+              const log =
+                (window as unknown as {
+                  __CCA_E2E_LOG__?: Array<{ op: string; args: unknown[] }>;
+                }).__CCA_E2E_LOG__ ?? [];
+              return log.filter((entry) => {
+                if (entry.op !== "write_text") return false;
+                const path = String((entry.args[0] as { path?: string }).path ?? "");
+                return path.startsWith(`${root}/`) && path.endsWith(".jsonl");
+              }).length;
+            },
+            ARCHIVE_ROOT
+          ),
+        { timeout: 20_000 }
+      )
+      .toBeGreaterThan(0);
+
+    // 打开设置：读数就是这轮自动归档的结果，不需要额外的通知通道。
+    await page.getByRole("button", { name: "设置" }).click();
+    await expect(page.getByText(/已归档 \d+ 个会话/)).toBeVisible({ timeout: 15_000 });
+  });
+});

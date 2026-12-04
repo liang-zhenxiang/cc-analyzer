@@ -8,6 +8,7 @@ import { BridgesProvider } from "../../api/bridges";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { Bridges, BundleEntry, BundleManifest } from "../../api/types";
 import { getArchiveTask, resetArchiveTask } from "../archive/archiveTask";
+import { ARCHIVE_INTERVAL_STORAGE_KEY } from "../archive/autoArchive";
 import { getPlan, setPlan } from "../usage/planLimits";
 import { getThresholds, resetThresholds, setThreshold } from "./thresholds";
 import { resetFontScaleForTest } from "./fontScale";
@@ -364,6 +365,63 @@ describe("本地归档 section", () => {
     expect(screen.getByRole("checkbox", { name: "启用本地归档" })).toBeChecked();
     expect(screen.getByRole("button", { name: "立即归档" })).toBeEnabled();
     expect(getArchiveTask().status).toBe("error");
+  });
+});
+
+/**
+ * 自动归档间隔（Issue #427）：关闭 / 每天 / 每周三档，默认关闭；
+ * 总开关关闭时禁用并说明原因——不隐藏，免得面板在开启前后跳一下。
+ */
+describe("本地归档 · 自动归档间隔", () => {
+  function intervalSelect(): HTMLElement {
+    return screen.getByLabelText("自动归档间隔");
+  }
+
+  test("默认关闭、三档齐全；总开关关闭时禁用并说明原因", () => {
+    renderPanel(createBridges().bridges);
+
+    const select = intervalSelect();
+    expect(select).toHaveValue("off");
+    expect(
+      within(select)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["关闭", "每天", "每周"]);
+    expect(select).toBeDisabled();
+    // 禁用态只有一条 hint：它已经把「开启后才生效」说全，不再并排第二条。
+    expect(
+      screen.getByText(
+        "开启本地归档后，应用启动时检查一次；距上次归档超过间隔就自动复制一轮。"
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("应用启动时检查一次：距上次归档超过间隔就自动复制一轮。")
+    ).toBeNull();
+  });
+
+  test("开启后可切换，并持久化到 cca-archive-interval", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderPanel(createBridges().bridges);
+
+    await user.click(screen.getByRole("checkbox", { name: "启用本地归档" }));
+    expect(intervalSelect()).toBeEnabled();
+    // enabled 态换回通用说明，且不残留「开启本地归档后」那半句。
+    expect(
+      screen.getByText("应用启动时检查一次：距上次归档超过间隔就自动复制一轮。")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "开启本地归档后，应用启动时检查一次；距上次归档超过间隔就自动复制一轮。"
+      )
+    ).toBeNull();
+
+    await user.selectOptions(intervalSelect(), "weekly");
+    expect(localStorage.getItem(ARCHIVE_INTERVAL_STORAGE_KEY)).toBe("weekly");
+
+    // 重开面板：档位从持久化读回来。
+    unmount();
+    renderPanel(createBridges().bridges);
+    expect(intervalSelect()).toHaveValue("weekly");
   });
 });
 

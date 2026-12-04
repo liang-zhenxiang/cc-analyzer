@@ -36,6 +36,13 @@ import {
   useArchiveTask,
   type ArchiveTaskState
 } from "../archive/archiveTask";
+import {
+  ARCHIVE_INTERVALS,
+  ARCHIVE_INTERVAL_LABELS,
+  loadArchiveInterval,
+  storeArchiveInterval,
+  type ArchiveInterval
+} from "../archive/autoArchive";
 import { exportArchiveBundle, importArchiveBundle } from "../archive/bundleStore";
 import type { ImportFailure } from "../archive/bundle";
 import { formatBytes, formatDateTime, formatRelativeTime } from "../../lib/format";
@@ -83,6 +90,8 @@ function ArchiveSection({ bridges }: { bridges: Bridges }) {
   const { notify } = useNotifications();
   const titleId = useId();
   const [flash, setFlash] = useState<"copied" | "uptodate" | null>(null);
+  // 间隔只决定「启动时要不要自动跑」，不参与归档本身的增量/幂等判断。
+  const [interval, setInterval] = useState<ArchiveInterval>(() => loadArchiveInterval());
   const previousStatus = useRef(archive.status);
   const notifiedError = useRef(archive.status === "error" ? archive.error : null);
 
@@ -177,6 +186,39 @@ function ArchiveSection({ bridges }: { bridges: Bridges }) {
           {archive.enabled ? null : (
             <span className={styles.hint}>关闭只停止后续归档，已归档的副本会保留。</span>
           )}
+        </label>
+        {/* 间隔选「禁用」而不是「隐藏」：总开关关着时它仍在原位，用户能先看到
+            有这回事、知道自己选的是哪一档；隐藏会让面板在开启前后跳一下，
+            也让人以为没有自动归档这个能力。禁用时补一句原因。 */}
+        <label className={styles.field}>
+          <span className={styles.label}>自动归档间隔</span>
+          <span className={styles.control}>
+            <select
+              aria-label="自动归档间隔"
+              className={styles.select}
+              data-probe="archive-interval"
+              value={interval}
+              disabled={!archive.enabled}
+              onChange={(event) => {
+                const next = event.target.value as ArchiveInterval;
+                setInterval(next);
+                storeArchiveInterval(next);
+              }}
+            >
+              {ARCHIVE_INTERVALS.map((option) => (
+                <option key={option} value={option}>
+                  {ARCHIVE_INTERVAL_LABELS[option]}
+                </option>
+              ))}
+            </select>
+          </span>
+          {/* 禁用态只留一条：它已经把「开启后才生效」说全，再并一条通用说明
+              只会重复。enabled 态回到通用说明，不重复「开启后」这半句。 */}
+          <span className={styles.hint}>
+            {archive.enabled
+              ? "应用启动时检查一次：距上次归档超过间隔就自动复制一轮。"
+              : "开启本地归档后，应用启动时检查一次；距上次归档超过间隔就自动复制一轮。"}
+          </span>
         </label>
       </div>
       <p className={styles.readout} role="status" aria-live="polite" title={readoutTitle(archive)}>
