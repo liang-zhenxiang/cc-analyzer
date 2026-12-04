@@ -82,6 +82,8 @@ import { StackedBar } from "./charts/StackedBar";
 import { Heatmap } from "./charts/Heatmap";
 import { usageSnapshotFileName, usageSnapshotHtml } from "./usageSnapshot";
 import { SnapshotCompareDialog } from "./SnapshotCompareDialog";
+import { SessionExportDialog } from "./SessionExportDialog";
+import type { SessionExportFormat } from "./sessionExport";
 import { buildSnapshotJson, snapshotJsonFileName, snapshotJsonText } from "./usageSnapshotJson";
 import { StoryLogPanel } from "./StoryLogPanel";
 import { storyLog } from "./storyLog";
@@ -374,6 +376,9 @@ export function UsageOverviewPage({
   const [exportingCard, setExportingCard] = useState(false);
   // G10：对比浮层是纯前端产物，开关状态住页面（浮层本身无状态可存）。
   const [compareOpen, setCompareOpen] = useState(false);
+  // Issue #425：会话数据导出浮层。与「导出快照」并列的第二个出口——前者给
+  // 人看（HTML），这里给脚本（JSON / NDJSON 契约）。
+  const [sessionExportOpen, setSessionExportOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   // 里程碑 → 日历的下钻请求（Round Y #214）：与 `AppShell` 的 `revealRequest`
   // 同款——请求带一个自增 nonce（不用 `Date.now()`：同毫秒的两次点击是两次
@@ -1106,6 +1111,16 @@ export function UsageOverviewPage({
     }
   }
 
+  /**
+   * 会话数据导出保存成功（Issue #425）。浮层已经负责落盘（走 `dialog.saveText`
+   * → `write_text`），页面只关浮层并按格式给一条提示——toast 属于「浮层已经
+   * 关了之后」的反馈，与其它导出同一位置。
+   */
+  function handleSessionExportSaved(format: SessionExportFormat) {
+    setSessionExportOpen(false);
+    notify(format === "json" ? "已导出会话数据（JSON）" : "已导出会话数据（NDJSON）", "success");
+  }
+
   // 加载 / 空 / 出错共用同一块舞台（`stage` 把内容压在主区中线上）：
   // 三者是同一件事的三个阶段，位置不该跟着语义跳。
   if (error) {
@@ -1249,6 +1264,23 @@ export function UsageOverviewPage({
               onClick={() => void handleExportSnapshot()}
             >
               导出快照
+            </Button>
+          ) : null}
+          {view === "usage" ? (
+            <Button
+              type="button"
+              variant="secondary"
+              data-probe="session-data-export"
+              aria-label="导出会话数据（JSON / NDJSON）"
+              title={
+                scanning
+                  ? "正在扫描会话，扫描完成后可导出"
+                  : "把区间内每个会话导成 JSON 或 NDJSON（给脚本的稳定契约）"
+              }
+              disabled={scanning || exporting}
+              onClick={() => setSessionExportOpen(true)}
+            >
+              导出会话数据
             </Button>
           ) : null}
           {/* G10：对比是「读两份已有文件」，与导出是两件事，因此是并列的第二个
@@ -1786,6 +1818,14 @@ export function UsageOverviewPage({
         <SnapshotCompareDialog
           onClose={() => setCompareOpen(false)}
           onExportCurrent={() => void handleExportSnapshotJson()}
+        />
+      ) : null}
+      {sessionExportOpen ? (
+        <SessionExportDialog
+          inputs={inputs}
+          days={days}
+          onClose={() => setSessionExportOpen(false)}
+          onSaved={handleSessionExportSaved}
         />
       ) : null}
     </section>
