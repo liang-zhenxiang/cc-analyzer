@@ -127,6 +127,11 @@ test.describe("用量总览", () => {
     await page.getByRole("tab", { name: DASHBOARD }).click();
     await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: 15_000 });
 
+    // 本场景没有 cost-state、也没有未定价模型：所有成本都按定价快照折算，
+    // 成本口径带与 KPI 脚注完全重复。按 Issue #422 方案 C 不渲染它，
+    // 首屏承诺因此保持原样（周战报仍完整可见）。
+    await expect(page.locator('[data-probe="kpi-cost-basis"]')).toHaveCount(0);
+
     // 「不滚动」要成立：主区必须还在顶端（内容区在自己的滚动容器里）。
     const main = page.locator("main");
     expect(await main.evaluate((element) => element.scrollTop)).toBe(0);

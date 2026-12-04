@@ -84,6 +84,28 @@ function sessionJsonl(assistantId: string, model: string, msAgo: number): string
   return sessionJsonlAt(assistantId, model, Date.now() - msAgo);
 }
 
+/** 追加一条 `cost-state`：用于「有工具记录的成本」这一分支的页面测试。 */
+function sessionJsonlWithCostState(
+  assistantId: string,
+  model: string,
+  msAgo: number,
+  totalCostUSD: number
+): string {
+  const at = Date.now() - msAgo + 5_000;
+  return (
+    sessionJsonl(assistantId, model, msAgo) +
+    "\n" +
+    JSON.stringify({
+      type: "cost-state",
+      sessionId: assistantId,
+      timestamp: new Date(at).toISOString(),
+      totalCostUSD,
+      startTime: at - 60_000,
+      hasUnknownModelCost: false
+    })
+  );
+}
+
 /**
  * 一份带 `api-request` / `api-request-shape` 的会话：请求固定开销卡（#420）
  * 只在能关联到形状时出现。原文只在这里生成，解析层量完即丢。
@@ -528,6 +550,43 @@ describe("UsageOverviewPage", () => {
     );
     // The known model is still priced; the unknown one's tokens are named.
     expect(within(dashboard).getByText(/约 44,200 token 未计入/)).toBeInTheDocument();
+  });
+
+  it("只有计算口径时不渲染成本口径带：与 KPI 脚注重复的信息不占首屏", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonl(
+        "a2",
+        "claude-sonnet-4-5-20250929",
+        6 * 3_600_000
+      )
+    });
+
+    renderPage(bridges);
+
+    const dashboard = await screen.findByRole("region", { name: "用量总览" });
+    // 等扫描发布：有数据且全部可定价，此时不能出现口径带。
+    await waitFor(() =>
+      expect(within(kpiTile("Tokens 总量")).getByText("44,200")).toBeInTheDocument()
+    );
+    expect(dashboard.querySelector('[data-probe="kpi-cost-basis"]')).toBeNull();
+    expect(within(dashboard).queryByRole("group", { name: /成本口径/ })).toBeNull();
+  });
+
+  it("有工具记录的成本时渲染成本口径带", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`]: sessionJsonlWithCostState(
+        "a2",
+        "claude-sonnet-4-5-20250929",
+        6 * 3_600_000,
+        0.84
+      )
+    });
+
+    renderPage(bridges);
+
+    const band = await screen.findByRole("group", { name: /成本口径/ }, { timeout: 15_000 });
+    expect(band).toHaveAttribute("data-probe", "kpi-cost-basis");
+    expect(within(band).getByText("记录 100%")).toBeInTheDocument();
   });
 
   it("成本口径带：三类占比按 token 相加为 100%，主读数一个字都不改", async () => {

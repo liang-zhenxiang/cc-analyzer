@@ -609,6 +609,14 @@ export function UsageOverviewPage({
     });
     return `成本口径：${parts.join("，")}；按 token 计算，三项合计 100%`;
   }, [costProvenance]);
+  // 只有「需要说明的差异」才占版面（Issue #422 · 方案 C）：
+  // - 有工具记录的成本（recorded），或
+  // - 有无法定价的 token（unpriced）。
+  // 若全部都是 calculated，这块只会写「计算 100%」，与 KPI 脚注的
+  // 「估算成本按定价快照折算」完全重复——没有要说的就不占首屏。
+  const showsCostBasis =
+    costProvenance.status === "ok" &&
+    (costProvenance.recorded !== null || costProvenance.unpriced.tokens > 0);
 
   const trendData = useMemo(
     () =>
@@ -1451,7 +1459,7 @@ export function UsageOverviewPage({
             {/* 成本口径带（Issue #422 · §1.4）：KPI 主数字的注释，不是第二个读数。
                 基数是 token（四类之和），不是金额；只有整窗一个 token 都没有时
                 才整块不渲染。 */}
-            {costProvenance.status === "ok" ? (
+            {showsCostBasis ? (
               <div
                 className={styles.costBasis}
                 role="group"
