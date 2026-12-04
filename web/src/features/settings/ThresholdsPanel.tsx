@@ -648,7 +648,7 @@ function SubscriptionField() {
   return (
     <label className={`${styles.field} ${styles.fieldCheck}`}>
       <span className={styles.label} id={titleId}>
-        我使用订阅计划（成本为订阅内包含）
+        我使用的是订阅套餐（成本为订阅内包含）
       </span>
       <span className={styles.control}>
         <input

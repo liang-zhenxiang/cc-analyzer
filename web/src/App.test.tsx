@@ -36,10 +36,13 @@ test("localStorage 为 on 时进入演示模式并常驻显示演示徽章", asy
   expect(screen.getByText("演示数据", { selector: '[data-probe="version-badge-demo"]' })).toBeInTheDocument();
   expect(screen.queryByText(/0\.0\.0-demo/)).toBeNull();
   // 内存文件系统 → 扫描 → 会话列表这条链真的通了：不是只换了一份假 bridges。
+  // 全量并行时整页渲染 + 演示扫描会超过 5s，显式放宽只作用于本用例。
   expect(
-    (await screen.findAllByText(/缓存命中率/, {}, { timeout: 5000 })).length
+    (await screen.findAllByText(/缓存命中率/, {}, { timeout: 15_000 })).length
   ).toBeGreaterThan(0);
-});
+  },
+  30_000
+);
 
 test("演示徽章的退出按钮会关闭演示并移除持久化标记", async () => {
   window.localStorage.setItem(DEMO_STORAGE_KEY, "on");

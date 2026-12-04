@@ -112,9 +112,10 @@ test(
   expect(screen.queryByRole("dialog", { name: "命令面板" })).not.toBeInTheDocument();
   expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
   // 用量页是路由级懒加载：首次进入要等它的 chunk 到位（测试环境里首次
-  // transform 也比一次同步渲染慢）。给足超时，不用固定 sleep。
+  // transform 也比一次同步渲染慢）。全量并行下 5s 会被 CPU 争用吃掉，
+  // 给足超时；用例级超时仍是 15s。
   expect(
-    await screen.findByRole("region", { name: "用量总览" }, { timeout: 5000 })
+    await screen.findByRole("region", { name: "用量总览" }, { timeout: 15_000 })
   ).toBeInTheDocument();
   },
   15_000

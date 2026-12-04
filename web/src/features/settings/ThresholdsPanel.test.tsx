@@ -759,7 +759,7 @@ describe("计费窗口 section · 订阅声明（Issue #422）", () => {
   });
 
   function toggle(): HTMLElement {
-    return screen.getByRole("checkbox", { name: "我使用订阅计划（成本为订阅内包含）" });
+    return screen.getByRole("checkbox", { name: "我使用的是订阅套餐（成本为订阅内包含）" });
   }
 
   test("默认未勾选＝未声明：不预勾选，也不替用户下「按量付费」的结论", () => {
