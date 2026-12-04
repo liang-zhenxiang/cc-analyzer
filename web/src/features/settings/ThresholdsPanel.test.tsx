@@ -13,6 +13,7 @@ import { getThresholds, resetThresholds, setThreshold } from "./thresholds";
 import { resetFontScaleForTest } from "./fontScale";
 import { applyContrast, initContrast, resetContrastForTest } from "./contrast";
 import { ACCENT_PRESETS, ACCENT_STORAGE_KEY, applyAccent } from "./accent";
+import { setSubscription, SUBSCRIPTION_STORAGE_KEY } from "./subscription";
 
 type BridgeOptions = {
   /** Source transcripts keyed by file name, as the fake ~/.claude scan sees them. */
@@ -746,6 +747,60 @@ describe("常驻读数", () => {
     expect(screen.getByLabelText("显示用量读数")).toBeChecked();
     expect(screen.queryByText(/关掉只是不显示读数/)).not.toBeInTheDocument();
     expect(localStorage.getItem("cca-tray-visible")).toBe("true");
+  });
+});
+
+describe("计费窗口 section · 订阅声明（Issue #422）", () => {
+  beforeEach(() => {
+    setSubscription(false);
+  });
+  afterEach(() => {
+    setSubscription(false);
+  });
+
+  function toggle(): HTMLElement {
+    return screen.getByRole("checkbox", { name: "我使用的是订阅套餐（成本为订阅内包含）" });
+  }
+
+  test("默认未勾选＝未声明：不预勾选，也不替用户下「按量付费」的结论", () => {
+    renderPanel(createBridges().bridges);
+
+    expect(toggle()).not.toBeChecked();
+    expect(toggle()).toBeEnabled();
+    expect(toggle()).toHaveAttribute("data-probe", "subscription-toggle");
+    expect(screen.getByText(/默认关闭/)).toBeInTheDocument();
+    expect(screen.getByText(/默认关闭＝未声明/)).toBeInTheDocument();
+    expect(screen.getByText(/不代表按量付费/)).toBeInTheDocument();
+  });
+
+  test("勾选后持久化 true；取消勾选回到未声明并移除键", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await user.click(toggle());
+    expect(toggle()).toBeChecked();
+    expect(localStorage.getItem(SUBSCRIPTION_STORAGE_KEY)).toBe("true");
+
+    await user.click(toggle());
+    expect(toggle()).not.toBeChecked();
+    expect(localStorage.getItem(SUBSCRIPTION_STORAGE_KEY)).toBeNull();
+  });
+
+  test("存储不可写时保留内存态，并如实说明「仅本次会话有效」", async () => {
+    const user = userEvent.setup();
+    const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    try {
+      renderPanel(createBridges().bridges);
+
+      await user.click(toggle());
+      // 不静默回退成未声明：本次会话内仍是已声明。
+      expect(toggle()).toBeChecked();
+      expect(screen.getByText("仅本次会话有效（本机设置不可写）。")).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

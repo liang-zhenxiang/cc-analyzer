@@ -1,6 +1,7 @@
 import type { SessionRecord, SessionUsage, CompactEvent, PrLink } from "../sessions/types";
 import type { SetupTaxSessionFacts } from "../sessions/requestShape";
 import type { SessionMeta } from "../sessions/metadataCache";
+import type { CostStateRecord } from "../sessions/costState";
 import { tokenTotalsOf } from "../sessions/tokenTotals";
 import type { ErrorSessionFacts } from "./errorStats";
 import type { ToolCallFact } from "./toolCensus";
@@ -101,6 +102,18 @@ export type UsageSessionInput = {
    * `buildSetupTax` reads them separately. Raw shape text is already gone.
    */
   setupTax?: SetupTaxSessionFacts;
+  /**
+   * 会话级成本事实（Issue #422 · 成本口径分层）：文件顺序里**最后一条有效**
+   * 的 `cost-state` 快照。与 `compactEvents` / `prLinks` 同一先例——本文件的
+   * 既有聚合忽略它，窗口级的 `buildCostProvenance` 单独读，绝不把记录金额
+   * 混进折算口径。
+   */
+  costState?: CostStateRecord;
+  /**
+   * 读到但不可用的 `cost-state` 条数。一条有效快照都没有时也要保留这个
+   * 证据（汇总级的 caveat 读它），所以单独成字段而不是只塞进 `costState`。
+   */
+  costStateUnreadable?: number;
   /**
    * The scan's `SessionMeta` for this session, when the input came from a real
    * scan (hand-built fakes in tests omit it). The compaction panel's top-3 rows

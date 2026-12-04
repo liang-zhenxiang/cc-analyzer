@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeMetadataCache, toSessionMeta, type MetadataCacheEntry } from "./metadataCache";
 
-describe("metadata cache v5", () => {
+describe("metadata cache v6", () => {
   it("normalizes valid entries and rejects malformed entries", () => {
     const generatedAt = 123;
     const entry: MetadataCacheEntry = {
@@ -19,37 +19,37 @@ describe("metadata cache v5", () => {
     };
 
     expect(
-      normalizeMetadataCache({ version: 5, entries: { "/a.jsonl": entry } }, generatedAt)
+      normalizeMetadataCache({ version: 6, entries: { "/a.jsonl": entry } }, generatedAt)
     ).toEqual({
-      version: 5,
+      version: 6,
       generatedAt,
       entries: { "/a.jsonl": entry }
     });
     expect(
       normalizeMetadataCache({
-        version: 5,
+        version: 6,
         entries: { "/bad.jsonl": { mtimeMs: "x", sizeBytes: -1, meta: { projectLabel: "" } } }
       }).entries["/bad.jsonl"]
     ).toBeUndefined();
   });
 
-  it("returns an empty v5 cache for old or invalid caches", () => {
+  it("returns an empty v6 cache for old or invalid caches", () => {
     expect(normalizeMetadataCache(null, 123)).toEqual({
-      version: 5,
+      version: 6,
       generatedAt: 123,
       entries: {}
     });
     expect(normalizeMetadataCache({ version: 1, entries: {} }, 123)).toEqual({
-      version: 5,
+      version: 6,
       generatedAt: 123,
       entries: {}
     });
-    // v4（Issue #420 之前）即使条目看起来合法也必须清空重建，不能把旧索引
+    // v5（Issue #422 之前）即使条目看起来合法也必须清空重建，不能把旧索引
     // 当成新版本继续用。
     expect(
       normalizeMetadataCache(
         {
-          version: 4,
+          version: 5,
           entries: {
             "/old.jsonl": {
               mtimeMs: 1,
@@ -60,7 +60,7 @@ describe("metadata cache v5", () => {
         },
         123
       )
-    ).toEqual({ version: 5, generatedAt: 123, entries: {} });
+    ).toEqual({ version: 6, generatedAt: 123, entries: {} });
   });
 
   it("keeps valid facts, drops malformed facts without dropping the entry", () => {
@@ -71,7 +71,7 @@ describe("metadata cache v5", () => {
     };
     const cache = normalizeMetadataCache(
       {
-        version: 5,
+        version: 6,
         entries: {
           "/good.jsonl": {
             ...base,

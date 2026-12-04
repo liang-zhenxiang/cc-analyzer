@@ -13,6 +13,7 @@ import type {
 } from "./types";
 import { extractStructuredToolResult } from "./structuredToolResult";
 import { measureRequestShape, type RequestFact, type ShapeMeasure } from "./requestShape";
+import { parseCostState, type CostStateRecord } from "./costState";
 import { safeStringify } from "../../lib/json";
 import { getThresholds } from "../settings/thresholds";
 
@@ -47,10 +48,13 @@ const SKIPPED_EVENT_TYPES = new Set([
   "attachment",
   "file-history-snapshot",
   "file-history-delta",
-  // 以下四类是实机抽样（381 会话，2026-10）仍在未知桶里的记录：账本快照、
-  // AI 标题、模式切换与锁存标记。都只有元信息、当前视图不消费——登记为
-  // 「已知但跳过」，解析覆盖率不再把它们报成「我们不认识」。
-  "cost-state",
+  // 以下三类是实机抽样（381 会话，2026-10）仍在未知桶里的记录：AI 标题、
+  // 模式切换与锁存标记。都只有元信息、当前视图不消费——登记为「已知但跳过」，
+  // 解析覆盖率不再把它们报成「我们不认识」。
+  //
+  // `cost-state` 已移出：成本口径分层（Issue #422）要读它的累计总额，
+  // 在跳过过滤器之前由 `consumeCostState` 消费，既不进 skippedCounts
+  // 也不进 unknownTypeCounts。
   "ai-title",
   "mode",
   "atis-latch"
@@ -285,6 +289,25 @@ function consumeRequest(
 }
 
 /**
+ * Collects one `cost-state` record (Issue #422).
+ *
+ * A log can hold several `cost-state` lines, and each one is a **cumulative
+ * snapshot**, not an increment. Summing them would multiply the cost several
+ * times over; the only correct reading is the **last valid** snapshot in file
+ * order. An unusable line never overwrites an earlier valid one — it only
+ * raises `unreadable` (and is never reported as a zero).
+ */
+function consumeCostState(state: ParserState, value: Record<string, unknown>): void {
+  const record = parseCostState(value, null);
+  if (record === null) {
+    state.costStateUnreadable += 1;
+    return;
+  }
+  state.costStateSnapshots += 1;
+  state.costState = record;
+}
+
+/**
  * Main-chain first assistant response that carries `usage`. Input side is
  * input + cache creation + cache read (missing counters are zeros). Subagent
  * files return null: the measured median only speaks for parent sessions.
@@ -417,6 +440,14 @@ type ParserState = {
   setupTaxUnreadableShapes: number;
   setupTaxUnusableRequests: number;
   setupTaxConflicts: number;
+  /**
+   * 文件顺序里最后一条**有效**的 `cost-state` 快照（成本口径分层，Issue
+   * #422）。多条记录是累计快照，只覆盖、不求和；不可用记录只累加
+   * `costStateUnreadable`，绝不把它写成 0。
+   */
+  costState: CostStateRecord | null;
+  costStateSnapshots: number;
+  costStateUnreadable: number;
   coverage: ParseCoverage;
   sidechainMessages: SessionRecord[];
   timestampedLines: Array<{
@@ -448,6 +479,9 @@ function createParserState(): ParserState {
     setupTaxUnreadableShapes: 0,
     setupTaxUnusableRequests: 0,
     setupTaxConflicts: 0,
+    costState: null,
+    costStateSnapshots: 0,
+    costStateUnreadable: 0,
     coverage: { totalLines: 0, unparsableLines: 0, unknownTypeCounts: {} },
     sidechainMessages: [],
     timestampedLines: [],
@@ -523,6 +557,14 @@ function consumeLine(state: ParserState, line: string, index: number): void {
 
       if (value.type === "api-request") {
         consumeRequest(state, value, eventTimestamp);
+        return;
+      }
+
+      // `cost-state` is consumed, not skipped (Issue #422): the provenance card
+      // needs the tool-written total. Runs before the skipped-type filter so it
+      // lands in neither `skippedCounts` nor `unknownTypeCounts`.
+      if (value.type === "cost-state") {
+        consumeCostState(state, value);
         return;
       }
 
@@ -614,6 +656,9 @@ function finishParse(
     setupTaxUnreadableShapes,
     setupTaxUnusableRequests,
     setupTaxConflicts,
+    costState,
+    costStateSnapshots,
+    costStateUnreadable,
     coverage,
     sidechainMessages,
     timestampedLines,
@@ -816,6 +861,13 @@ function finishParse(
   endedAt = sorted.reduce((latest, record) => Math.max(latest, recordEnd(record)), endedAt);
   const unmatchedToolUses = sorted.filter((record) => record.unmatched);
 
+  // 会话级成本事实：最后一条有效快照 + 整个文件的快照/不可用计数。
+  // 没有有效快照时是 null（不是 0）；不可用条数仍单独上报，让汇总级的
+  // caveat 不会因为「一条有效记录都没有」而丢掉证据。
+  const finalCostState: CostStateRecord | null = costState
+    ? { ...costState, snapshots: costStateSnapshots, unreadable: costStateUnreadable }
+    : null;
+
   return {
     sessionId: sessionId ?? path,
     path,
@@ -843,6 +895,8 @@ function finishParse(
       unusableRequests: setupTaxUnusableRequests,
       shapeConflicts: setupTaxConflicts
     },
+    ...(finalCostState ? { costState: finalCostState } : {}),
+    ...(costStateUnreadable > 0 ? { costStateUnreadable } : {}),
     sidechainMessages: sortedSidechainMessages
   };
 }

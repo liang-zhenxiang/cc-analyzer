@@ -1,0 +1,19 @@
+/* 口径标签：纯文字，无底色 / 描边 / 圆角 / 圆点（设计规格 §5.2）。
+   颜色与字号全部走既有令牌，零新增。 */
+.basis {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+/* 订阅内 · 边际成本 $0：挂在金额后面的修饰标签，比金额轻两级。
+   不替换、不划掉、不放大——它只是同一笔钱在订阅口径下的一句注释。 */
+.subscription {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}

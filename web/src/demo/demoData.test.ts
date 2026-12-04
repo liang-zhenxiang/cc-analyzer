@@ -46,6 +46,30 @@ describe("demoData", () => {
     expect(demoFileEntries()).toEqual(demoFileEntries());
   });
 
+  test("演示数据带合成的 cost-state：累计快照只取最后一条，不进跳过 / 未识别计数", () => {
+    const files = demoFiles();
+    const parsed = sessionFiles(files).map((path) => parseJsonlText(files[path], path));
+
+    // 两段演示会话各带成本记录：一条 0.84（带工具自己的未定价标记）、一条 0.63。
+    const totals = parsed
+      .map((session) => session.costState?.totalCostUSD)
+      .filter((value): value is number => value !== undefined)
+      .sort();
+    expect(totals).toEqual([0.63, 0.84]);
+
+    const unknown = parsed.find((session) => session.costState?.totalCostUSD === 0.84);
+    expect(unknown?.costState?.hasUnknownModelCost).toBe(true);
+    // 两条累计快照不是相加：0.42 + 0.84 会变成 1.26。
+    expect(unknown?.costState?.snapshots).toBe(2);
+
+    for (const session of parsed) {
+      expect(session.skippedCounts["cost-state"]).toBeUndefined();
+      expect(session.parseCoverage?.unknownTypeCounts["cost-state"]).toBeUndefined();
+      // modelUsage 是合成字符串，解析层量完即丢，不得留在会话模型里。
+      expect(JSON.stringify(session)).not.toContain("demo-synthetic-model");
+    }
+  });
+
   test("每段会话都能被真实解析器读出记录与 token 用量", () => {
     const files = demoFiles();
 

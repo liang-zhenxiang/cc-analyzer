@@ -51,6 +51,12 @@ import { CONTRAST_MODES, parseContrast, setContrast, useContrast } from "./contr
 import { readAccent, setAccent, type AccentId } from "./accent";
 import { AccentPicker } from "./AccentPicker";
 import { setTrayEnabled, useTrayEnabled } from "../usage/useTrayReadout";
+import {
+  SUBSCRIPTION_TAG,
+  isSubscriptionPersisted,
+  setSubscription,
+  useSubscription
+} from "./subscription";
 import type { Bridges, UpdateCheck } from "../../api/types";
 import styles from "./ThresholdsPanel.module.css";
 
@@ -624,6 +630,52 @@ function TrayReadoutSection() {
   );
 }
 
+/**
+ * 付费方式声明（Issue #422 · 设计规格 §3）。
+ *
+ * 日志里没有订阅信息，应用也不联网，所以这件事只能由用户自己声明。开关默认
+ * 关闭 = **未声明**，不是「按量付费」；打开后只在成本数字后面挂一枚文字标签
+ * 「订阅内 · 边际成本 $0」，金额本身一个字都不改。
+ *
+ * 读到坏数据（`unknown`）时禁用开关并明说「无法判断」，不能假装未声明、
+ * 也不能假装已声明。
+ */
+function SubscriptionField() {
+  const subscription = useSubscription();
+  const persisted = isSubscriptionPersisted();
+  const titleId = useId();
+  const unknown = subscription === "unknown";
+  return (
+    <label className={`${styles.field} ${styles.fieldCheck}`}>
+      <span className={styles.label} id={titleId}>
+        我使用的是订阅套餐（成本为订阅内包含）
+      </span>
+      <span className={styles.control}>
+        <input
+          type="checkbox"
+          aria-labelledby={titleId}
+          data-probe="subscription-toggle"
+          checked={subscription === "subscribed"}
+          disabled={unknown}
+          onChange={(event) => {
+            setSubscription(event.target.checked);
+          }}
+        />
+      </span>
+      <span className={styles.hint}>
+        打开后，成本数字旁会标「{SUBSCRIPTION_TAG}」；数字本身不变，它仍是这些
+        token 按 API 标价的价值。日志里没有你的付费方式，只能由你声明。默认关闭＝未声明，不代表按量付费。
+      </span>
+      {unknown ? (
+        <span className={styles.hint}>无法判断：本机设置读取失败。</span>
+      ) : null}
+      {!unknown && subscription === "subscribed" && !persisted ? (
+        <span className={styles.hint}>仅本次会话有效（本机设置不可写）。</span>
+      ) : null}
+    </label>
+  );
+}
+
 function ThresholdField({ thresholdKey }: { thresholdKey: ThresholdKey }) {
   const thresholds = useThresholds();
   const spec = THRESHOLD_SPECS[thresholdKey];
@@ -854,6 +906,9 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           </span>
           <span className={styles.hint}>Team 与自定义在下一栏填 5 小时窗口上限。</span>
         </label>
+        {/* 紧跟「订阅计划」：两者都在回答「你按什么方式付费」，放在一起
+            用户不必找。它不参与任何金额或占比计算，只决定是否挂标签。 */}
+        <SubscriptionField />
         {(plan.id === "team" || plan.id === "custom") ? (
           <label className={styles.field}>
             <span className={styles.label}>5 小时窗口上限（tokens）</span>

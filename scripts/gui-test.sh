@@ -1049,8 +1049,8 @@ JSON
 printf '  隔离家目录：%s\n' "$HOME_DIR"
 printf '  夹具会话：13 个（含 1 个内存合成的「今天」日历会话与 3 个脉搏夹具；另有 1 个只剩归档副本的会话）\n'
 
-# Issue #420 起缓存升到 v5（sessionRepository.CACHE_NAME）；路径必须跟实现同步。
-CACHE_PATH="${HOME_DIR}/Library/Application Support/${BUNDLE_ID}/meta-cache-v5.json"
+# Issue #422 起缓存升到 v6（sessionRepository.CACHE_NAME）；路径必须跟实现同步。
+CACHE_PATH="${HOME_DIR}/Library/Application Support/${BUNDLE_ID}/meta-cache-v6.json"
 
 # ---------------------------------------------------------------------------
 # 脉搏的「最新会话」按文件 mtime 排序：夹具安装与合成会话会让一批文件落在同一
