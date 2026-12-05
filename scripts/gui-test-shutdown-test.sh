@@ -89,7 +89,9 @@ run_case() {
   make_fake_app "$app" "$pidfile"
 
   # 真启动 gui-test.sh（不 --build：假产物已就位；这一步只为走到「启动应用」）。
-  "$PROJECT_ROOT/scripts/gui-test.sh" --app "$app" >"${case_dir}/gui-test.log" 2>&1 &
+  # 跳过官方限额快照预生成：假产物不认 statusline 子命令，会在任何参数下启动
+  # 假 app 并常驻，提前把 pidfile 写出来还可能留下 cleanup 杀不到的孤儿进程。
+  CCA_GUI_SKIP_OFFICIAL_SNAPSHOT=1 "$PROJECT_ROOT/scripts/gui-test.sh" --app "$app" >"${case_dir}/gui-test.log" 2>&1 &
   local gt_pid=$!
 
   # 等假「应用」起来并写出 PID。

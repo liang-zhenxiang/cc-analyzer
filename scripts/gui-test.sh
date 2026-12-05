@@ -1084,22 +1084,32 @@ MTIMEPY
 # app data 目录。先由同一个二进制跑一次 `statusline`（Claude Code 平时就是
 # 这么调它），把快照写进隔离目录，再启动 GUI 读取——这条链路里没有手写
 # 目标文件，CLI 的路径推导也被真机验证到。
-OFFICIAL_SNAPSHOT_DIR="${HOME_DIR}/Library/Application Support/${BUNDLE_ID}"
-mkdir -p "$OFFICIAL_SNAPSHOT_DIR"
-OFFICIAL_NOW="$(date +%s)"
-printf '{"version":"2.1.310","session_id":"gui-official-limits","rate_limits":{"five_hour":{"used_percentage":42,"resets_at":%s},"seven_day":{"used_percentage":31.5,"resets_at":%s}}}' \
-  "$((OFFICIAL_NOW + 3600))" \
-  "$((OFFICIAL_NOW + 259200))" \
-  | HOME="$HOME_DIR" "$BIN" statusline >/dev/null 2>"${WORK_DIR}/statusline.log"
-if [[ ! -s "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" ]]; then
-  printf '  %s✗ statusline 没有写出官方限额快照：%s%s\n' \
-    "$C_RED" "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" "$C_RESET"
-  printf '  %s  这一步失败会让下面「官方读数」的断言变成空场景，所以先停。%s\n' \
-    "$C_YELLOW" "$C_RESET"
-  sed -n '1,10p' "${WORK_DIR}/statusline.log" | sed 's/^/    /'
-  exit 1
+#
+# `CCA_GUI_SKIP_OFFICIAL_SNAPSHOT=1` 只给「中断清理自测」用：那边的产物是
+# 一个假可执行文件，不认 `statusline` 子命令，会在任何参数下都启动假 app 并
+# 常驻——预生成会提前写 pidfile、把本脚本卡在 `sleep` 里，cleanup 又只杀
+# 之后才记录的 `$APP_PID`，于是留下孤儿进程。跳过只影响自测；生产路径（真
+# 产物）仍然「写不出快照就停」，严格性不变。
+if [[ "${CCA_GUI_SKIP_OFFICIAL_SNAPSHOT:-0}" != "1" ]]; then
+  OFFICIAL_SNAPSHOT_DIR="${HOME_DIR}/Library/Application Support/${BUNDLE_ID}"
+  mkdir -p "$OFFICIAL_SNAPSHOT_DIR"
+  OFFICIAL_NOW="$(date +%s)"
+  printf '{"version":"2.1.310","session_id":"gui-official-limits","rate_limits":{"five_hour":{"used_percentage":42,"resets_at":%s},"seven_day":{"used_percentage":31.5,"resets_at":%s}}}' \
+    "$((OFFICIAL_NOW + 3600))" \
+    "$((OFFICIAL_NOW + 259200))" \
+    | HOME="$HOME_DIR" "$BIN" statusline >/dev/null 2>"${WORK_DIR}/statusline.log"
+  if [[ ! -s "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" ]]; then
+    printf '  %s✗ statusline 没有写出官方限额快照：%s%s\n' \
+      "$C_RED" "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" "$C_RESET"
+    printf '  %s  这一步失败会让下面「官方读数」的断言变成空场景，所以先停。%s\n' \
+      "$C_YELLOW" "$C_RESET"
+    sed -n '1,10p' "${WORK_DIR}/statusline.log" | sed 's/^/    /'
+    exit 1
+  fi
+  printf '  官方限额快照：CLI 已写入隔离 app data 目录\n'
+else
+  printf '  官方限额快照：跳过预生成（CCA_GUI_SKIP_OFFICIAL_SNAPSHOT=1）\n'
 fi
-printf '  官方限额快照：CLI 已写入隔离 app data 目录\n'
 
 step "启动应用"
 # ---------------------------------------------------------------------------
