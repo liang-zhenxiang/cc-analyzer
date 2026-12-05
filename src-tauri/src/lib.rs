@@ -753,6 +753,8 @@ fn import_session_menu(app: &tauri::AppHandle) {
         });
 }
 
+pub mod statusline;
+
 mod updater;
 // 顶层重导出：generate_handler 以裸名注册，build.rs 的权限清单才能用
 // 裸名——带 `::` 的名字会生成 Windows 文件系统非法的权限文件名
