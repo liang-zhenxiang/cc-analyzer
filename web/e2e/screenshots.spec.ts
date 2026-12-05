@@ -25,6 +25,7 @@ import {
   checkupScenario,
   handoffScenario,
   costAttributionScenario,
+  withOfficialLimits,
   MONITOR_CONSOLE_NOW
 } from "./fixtures";
 import { milestonesScenario } from "../tests/fixtures/milestones-scenario";
@@ -378,7 +379,7 @@ test.describe("截图归档", () => {
 test.describe("截图归档 · 用量总览", () => {
   test.skip(!process.env.SCREENSHOTS, "设置 SCREENSHOTS=1 才生成，CI 不跑");
 
-  test.use({ scenario: roundCCScenario() });
+  test.use({ scenario: withOfficialLimits(roundCCScenario()) });
 
   test.beforeAll(() => {
     mkdirSync(OUT_DIR, { recursive: true });

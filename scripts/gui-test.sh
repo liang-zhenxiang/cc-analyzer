@@ -1080,6 +1080,37 @@ for dirpath, _dirs, files in os.walk(root):
             os.utime(os.path.join(dirpath, name), (stale, stale))
 MTIMEPY
 
+# 官方限额快照（Issue #432 第二步）：隔离 HOME 让 CLI 与 GUI 落到**同一个**
+# app data 目录。先由同一个二进制跑一次 `statusline`（Claude Code 平时就是
+# 这么调它），把快照写进隔离目录，再启动 GUI 读取——这条链路里没有手写
+# 目标文件，CLI 的路径推导也被真机验证到。
+#
+# `CCA_GUI_SKIP_OFFICIAL_SNAPSHOT=1` 只给「中断清理自测」用：那边的产物是
+# 一个假可执行文件，不认 `statusline` 子命令，会在任何参数下都启动假 app 并
+# 常驻——预生成会提前写 pidfile、把本脚本卡在 `sleep` 里，cleanup 又只杀
+# 之后才记录的 `$APP_PID`，于是留下孤儿进程。跳过只影响自测；生产路径（真
+# 产物）仍然「写不出快照就停」，严格性不变。
+if [[ "${CCA_GUI_SKIP_OFFICIAL_SNAPSHOT:-0}" != "1" ]]; then
+  OFFICIAL_SNAPSHOT_DIR="${HOME_DIR}/Library/Application Support/${BUNDLE_ID}"
+  mkdir -p "$OFFICIAL_SNAPSHOT_DIR"
+  OFFICIAL_NOW="$(date +%s)"
+  printf '{"version":"2.1.310","session_id":"gui-official-limits","rate_limits":{"five_hour":{"used_percentage":42,"resets_at":%s},"seven_day":{"used_percentage":31.5,"resets_at":%s}}}' \
+    "$((OFFICIAL_NOW + 3600))" \
+    "$((OFFICIAL_NOW + 259200))" \
+    | HOME="$HOME_DIR" "$BIN" statusline >/dev/null 2>"${WORK_DIR}/statusline.log"
+  if [[ ! -s "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" ]]; then
+    printf '  %s✗ statusline 没有写出官方限额快照：%s%s\n' \
+      "$C_RED" "${OFFICIAL_SNAPSHOT_DIR}/rate-limits.json" "$C_RESET"
+    printf '  %s  这一步失败会让下面「官方读数」的断言变成空场景，所以先停。%s\n' \
+      "$C_YELLOW" "$C_RESET"
+    sed -n '1,10p' "${WORK_DIR}/statusline.log" | sed 's/^/    /'
+    exit 1
+  fi
+  printf '  官方限额快照：CLI 已写入隔离 app data 目录\n'
+else
+  printf '  官方限额快照：跳过预生成（CCA_GUI_SKIP_OFFICIAL_SNAPSHOT=1）\n'
+fi
+
 step "启动应用"
 # ---------------------------------------------------------------------------
 # 直接跑 bundle 里的可执行文件而不是 `open`：`open` 走 LaunchServices，
@@ -2072,6 +2103,14 @@ for arg in sys.argv[1:]:
                 problems.append(f"{what}不完全在卡片内")
 
         billing_contains(el.get("weekly"), "周用量层")
+        # 官方读数行（Issue #432 第二步）：脚本启动前已用 CLI 写入快照，
+        # 因此卡内必须有这一行，且读到的是快照里的真实百分比。文字与矩形
+        # 一起判：只有矩形可能是空壳，只有文字无法证明它没溢出卡片。
+        official = el.get("official") or {}
+        official_text = official.get("text") or ""
+        billing_contains(official.get("rect"), "官方读数行")
+        if "官方读数" not in official_text or "5h 42%" not in official_text:
+            problems.append(f"官方读数行文本不符（读到 {official_text!r}）")
         for value_index, value in enumerate(el.get("values") or []):
             billing_contains(value, f"限额读数#{value_index + 1}")
         main_rect = data.get("mainRect") or {}
@@ -2092,7 +2131,7 @@ for arg in sys.argv[1:]:
                 print(f"BAD|{label}：两层限额几何破坏——{problem}")
         else:
             values_count = len(el.get("values") or [])
-            print(f"OK|{label}：两层限额的读数都在卡片内、卡片含于内容区（周用量层 + {values_count} 个读数）")
+            print(f"OK|{label}：两层限额与官方读数都在卡片内、卡片含于内容区（周用量层 + {values_count} 个读数；官方读数「{official_text}」）")
 
     # 用量页的面板标题：在「视图=用量」步骤判定「三块面板真的渲染了出来」——
     # 不能挂在「用量总览」标签页本身：N1 的「用量|错误」分段把选择记进真实

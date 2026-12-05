@@ -277,6 +277,42 @@ export function errorScenario(overrides: Partial<MockScenario> = {}): MockScenar
 }
 
 /**
+ * 在既有场景上补一份官方限额快照（Issue #432 第二步）。
+ *
+ * 快照由真实宿主里的 `cc-analyzer statusline` 写入 app data 目录；e2e 直接
+ * 把它放进虚拟文件系统，测的是前端「读到 → 判断新鲜度 → 展示」这条链路。
+ * `capturedAt` 可注入，用来覆盖 stale 档。
+ */
+export function withOfficialLimits(
+  scenario: MockScenario,
+  seed: { capturedAt?: number; fiveHour?: number; sevenDay?: number } = {}
+): MockScenario {
+  const now = Date.now();
+  const seconds = Math.floor(now / 1000);
+  return {
+    ...scenario,
+    files: {
+      ...scenario.files,
+      [`${scenario.appData}/rate-limits.json`]: JSON.stringify({
+        captured_at: seed.capturedAt ?? now - 2 * 60_000,
+        cc_version: "2.1.310",
+        session_id: "official-limits-e2e",
+        rate_limits: {
+          five_hour: {
+            used_percentage: seed.fiveHour ?? 42,
+            resets_at: seconds + 3_600
+          },
+          seven_day: {
+            used_percentage: seed.sevenDay ?? 31.5,
+            resets_at: seconds + 3 * 86_400
+          }
+        }
+      })
+    }
+  };
+}
+
+/**
  * 默认场景 + 压缩夹具会话（/repo/compact-demo，2 次压缩：auto + manual）。
  *
  * 上下文标签页、日志表的压缩带行与真机门禁的「上下文」步骤都靠它——夹具里

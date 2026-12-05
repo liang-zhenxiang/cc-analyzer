@@ -58,6 +58,13 @@ import { CONTRAST_MODES, parseContrast, setContrast, useContrast } from "./contr
 import { readAccent, setAccent, type AccentId } from "./accent";
 import { AccentPicker } from "./AccentPicker";
 import { setTrayEnabled, useTrayEnabled } from "../usage/useTrayReadout";
+import { useOfficialLimits } from "../usage/useOfficialLimits";
+import {
+  formatOfficialPercentage,
+  freshnessOf,
+  officialWindowReadings,
+  windowStatus
+} from "../usage/officialLimits";
 import {
   SUBSCRIPTION_TAG,
   isSubscriptionPersisted,
@@ -761,6 +768,92 @@ function ThresholdField({ thresholdKey }: { thresholdKey: ThresholdKey }) {
   );
 }
 
+/**
+ * 「官方限额读数」小节（Issue #432 第二步）。
+ *
+ * 计费卡里那一行回答「现在是多少」；这里回答「这份读数从哪来、何时来的、
+ * 没有时怎么接上」。两者共用 `useOfficialLimits` 与同一套纯函数，措辞不会
+ * 一边说「已过期」另一边还说「当前」。
+ */
+function OfficialLimitsSection() {
+  const official = useOfficialLimits();
+  const now = Date.now();
+
+  let status: ReactNode;
+  let capturedAt: number | null = null;
+
+  if (official.status === "loading") {
+    status = <>正在读取本机快照…</>;
+  } else if (official.status === "absent") {
+    status = <>尚未收到官方读数。</>;
+  } else if (official.status === "error") {
+    status = <>读取官方读数失败；本地估算不受影响。</>;
+  } else {
+    const { snapshot } = official;
+    // 用渲染这一刻重算：hook 里的 freshness 是读到那一刻的判断，面板开着
+    // 跨过 5 小时边界时不该继续把过期快照称作「当前读数」。
+    const freshness = freshnessOf(snapshot, now);
+    capturedAt = snapshot.capturedAt;
+    if (freshness.status === "stale") {
+      status = <>快照已过期（{formatRelativeTime(snapshot.capturedAt, now)}捕获），已回退本地估算。</>;
+    } else if (freshness.status === "expired") {
+      status = <>官方窗口已重置，等待下一次捕获。</>;
+    } else {
+      const windows = officialWindowReadings(snapshot).filter(
+        ({ window }) =>
+          window.usedPercentage !== null && windowStatus(window, now) !== "expired"
+      );
+      status =
+        windows.length === 0 ? (
+          <>本次捕获没有可用限额（非订阅账户，或两个窗口都已结束）。</>
+        ) : (
+          <>
+            当前读数：
+            {windows
+              .map(({ label, window }) => `${label} ${formatOfficialPercentage(window)}`)
+              .join(" · ")}
+            。
+          </>
+        );
+    }
+  }
+
+  return (
+    <>
+      <h4 className={styles.sectionTitle}>官方限额读数</h4>
+      <div className={styles.grid}>
+        <p
+          className={styles.readout}
+          data-probe="settings-official-limits"
+          role="status"
+          aria-live="polite"
+        >
+          {status}
+        </p>
+        {capturedAt === null ? null : (
+          <span className={styles.hint}>
+            捕获于 {formatDateTime(capturedAt)}（{formatRelativeTime(capturedAt, now)}）。
+          </span>
+        )}
+        <span className={styles.hint}>
+          由 Claude Code 调用 cc-analyzer statusline 写入本机，不上传。
+        </span>
+        {official.status === "absent" ? (
+          <span className={styles.hint}>
+            在 Claude Code 的 statusline 配置里把命令设为
+            {" "}
+            <code>&lt;cc-analyzer 可执行文件路径&gt; statusline</code>
+            ；要保留原有状态行，用
+            {" "}
+            <code>&lt;cc-analyzer 可执行文件路径&gt; statusline --forward "&lt;原命令&gt;"</code>
+            。
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
 export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   // H9 数据体检：入口在本面板 footer，报告在独立浮层（§2-⑥ 侧栏装不下
   // 逐项明细）。取数在点开时现算（useCollectHealthInput），不做轮询。
@@ -1015,6 +1108,9 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           </span>
         </label>
       </div>
+      {/* 官方读数住在计费窗口组末尾：它不改任何阈值，只解释「卡里那行数字
+          从哪来」。放在这一组里，用户找「限额」时不必跨组。 */}
+      <OfficialLimitsSection />
       <footer className={styles.footer}>
         <Button
           type="button"
