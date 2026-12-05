@@ -24,6 +24,7 @@ import {
   monitorConsoleScenario,
   checkupScenario,
   handoffScenario,
+  costAttributionScenario,
   MONITOR_CONSOLE_NOW
 } from "./fixtures";
 import { milestonesScenario } from "../tests/fixtures/milestones-scenario";
@@ -150,6 +151,8 @@ const V_MEMORY = declareView("memory");
 const V_MEMORY_HANDOFF = declareView("memory-handoff");
 const V_CAPSULE = declareView("capsule");
 const V_USAGE_BELOW = declareView("usage-below");
+// 成本归因（Issue #429）：用量档内一张独立的元素截图，见下方「截图归档 · 成本归因」。
+const V_USAGE_COST_WHY = declareView("usage-cost-why");
 const V_USAGE_COMPARE = declareView("usage-compare");
 const V_USAGE_COMPARE_BELOW = declareView("usage-compare-below");
 // 工作流体检（Issue #391）：一张独立的元素截图，见下方「截图归档 · 工作流体检」。
@@ -423,8 +426,48 @@ test.describe("截图归档 · 用量总览", () => {
   }
 });
 
-// 工作流体检（Issue #391）。
+// 成本归因（Issue #429）。
 //
+// 用量总览的既有 `roundCCScenario()` 只有 4 个会话，成本归因会命中「样本不足」
+// 并只显示空态——这个功能就没有任何视觉基线。这里换成 `costAttributionScenario()`：
+// 6 段同项目、同规模（各 1,000,000 token）的会话，目标会话缓存写入占 52.2%，
+// 同类中位数 13.1%（4.0×），四行科目、占比条、倍数与结论句因此都能进同一张图。
+//
+// 取景是一张**元素截图**而不是视口截图：这张卡的高度随行数与脚注走，整页
+// 截图会把它夹在 KPI 与会话对比之间；单独截图才能验收表格列对齐、占比条与
+// 最离群项的加粗。
+test.describe("截图归档 · 成本归因", () => {
+  test.skip(!process.env.SCREENSHOTS, "设置 SCREENSHOTS=1 才生成，CI 不跑");
+
+  test.use({ scenario: costAttributionScenario() });
+
+  test.beforeAll(() => {
+    mkdirSync(OUT_DIR, { recursive: true });
+  });
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`成本归因 · ${theme}`, async ({ page }) => {
+      await useTheme(page, theme);
+      const engine = test.info().project.name;
+      const suffix = engine === "chromium" ? "" : `-${engine}`;
+
+      await page.goto("/");
+      await page.getByRole("tab", { name: "用量总览", exact: true }).click();
+      await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: 15_000 });
+      const card = page.getByRole("region", { name: "成本归因" });
+      await expect(card).toBeVisible({ timeout: 15_000 });
+      await expect(card.locator("[data-probe='cost-attribution-row']")).toHaveCount(4);
+      await card.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(300);
+      await settleImages(page);
+      await card.screenshot({
+        path: path.join(OUT_DIR, `${V_USAGE_COST_WHY}-${theme}${suffix}.png`)
+      });
+    });
+  }
+});
+
+// 工作流体检（Issue #391）。
 // 已有的 `roundCCScenario()` 只有 4 个会话，体检卡会命中「样本不足」并整卡
 // 不渲染——也就是说这个功能上一轮**没有任何视觉基线**。这里换成
 // `checkupScenario()`：22 个会话，上下文 / 错误为关注、缓存为留意、委派为

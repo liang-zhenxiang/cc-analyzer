@@ -20,7 +20,8 @@ import {
   roundGGScenario,
   roundHHScenario,
   roundIIScenario,
-  checkupScenario
+  checkupScenario,
+  costAttributionScenario
 } from "./fixtures";
 import { milestonesScenario } from "../tests/fixtures/milestones-scenario";
 
@@ -75,7 +76,8 @@ const SCENARIO_FACTORIES: Record<string, () => { updater?: { currentVersion?: st
   roundHHScenario,
   roundIIScenario,
   handoffScenario,
-  checkupScenario
+  checkupScenario,
+  costAttributionScenario
 };
 
 describe("截图归档的版本号", () => {

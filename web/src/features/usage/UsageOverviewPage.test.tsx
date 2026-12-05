@@ -393,8 +393,10 @@ describe("UsageOverviewPage", () => {
     // 口径也是估算（Round V），面板 actions 上会再多一枚——这里只锁「在场」。
     expect((await within(dashboard).findAllByText("按定价快照估算")).length).toBeGreaterThanOrEqual(1);
     // 免责说明收在 KPI 卡底部的跨列脚注里，日期仍是看得见的正文。
-    expect(within(dashboard).getByText(/定价快照（\d{4}-\d{2}-\d{2}）/)).toBeInTheDocument();
-    expect(within(dashboard).getByText(/不是账单/)).toBeInTheDocument();
+    // Issue #429 的成本归因卡也带一条同口径的定价说明，所以这里收进 KPI 行，
+    // 避免两处（各自合法）的脚注在整页范围内撞成「同名多元素」。
+    expect(within(kpiRow as HTMLElement).getByText(/定价快照（\d{4}-\d{2}-\d{2}）/)).toBeInTheDocument();
+    expect(within(kpiRow as HTMLElement).getByText(/不是账单/)).toBeInTheDocument();
   });
 
   it("请求固定开销卡插在「工具与 Skill」之前，报告请求覆盖率", async () => {
