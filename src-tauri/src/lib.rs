@@ -866,6 +866,9 @@ mod gui_probe {
   var billing = document.querySelector("section[aria-label='计费窗口']");
   if (billing) {
     var weekly = billing.querySelector("section[aria-label='周用量（滚动 7 天）']");
+    /* 官方读数行（Issue #432 第二步）：它是官方快照的第二来源，文案本身
+       证明「读到了」，矩形证明它在卡内。没有快照时这里为 null，判定在脚本。 */
+    var official = billing.querySelector("[data-probe='official-limits']");
     var valueEls = billing.querySelectorAll('b');
     var valueRects = [];
     for (var v = 0; v < valueEls.length; v++) valueRects.push(rectOf(valueEls[v]));
@@ -873,6 +876,12 @@ mod gui_probe {
       name: 'billing',
       card: rectOf(billing),
       weekly: weekly ? rectOf(weekly) : null,
+      official: official
+        ? {
+            rect: rectOf(official),
+            text: (official.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+          }
+        : null,
       values: valueRects
     });
   }
@@ -2983,6 +2992,9 @@ mod gui_probe {
             assert!(PROBE_JS.contains("计费窗口"));
             assert!(PROBE_JS.contains("周用量（滚动 7 天）"));
             assert!(PROBE_JS.contains("name: 'billing'"));
+            // 官方读数行（Issue #432 第二步）：矩形与文案一起带出，真机门禁
+            // 才能同时证明「读到了」与「没有溢出卡片」。
+            assert!(PROBE_JS.contains(r#"[data-probe='official-limits']"#));
             // 浮层靠 label 分流（导出走 aria-labelledby，搜索走 aria-label），
             // 不再假装全站只有一种 modal。
             assert!(PROBE_JS.contains("name: 'dialog'"));

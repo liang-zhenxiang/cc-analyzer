@@ -10,6 +10,8 @@ import { BillingWindowCard } from "./BillingWindowCard";
 import { billingReadoutsOf, type BillingReadouts } from "./billingReadouts";
 import { getPlan, setPlan } from "./planLimits";
 import type { UsageSessionInput } from "./usageAggregations";
+import type { OfficialSnapshot } from "./officialLimits";
+import type { OfficialLimitsState } from "./useOfficialLimits";
 
 const T0 = new Date(2026, 9, 2, 9, 0, 0).getTime();
 const MINUTE = 60_000;
@@ -43,9 +45,46 @@ function readoutsAt(inputs: readonly UsageSessionInput[], now: number): BillingR
 function cardAt(
   inputs: readonly UsageSessionInput[],
   now: number,
-  onOpenSession?: (session: SessionMeta) => void
+  onOpenSession?: (session: SessionMeta) => void,
+  officialLimits?: OfficialLimitsState
 ) {
-  return <BillingWindowCard inputs={inputs} readouts={readoutsAt(inputs, now)} onOpenSession={onOpenSession} />;
+  return (
+    <BillingWindowCard
+      inputs={inputs}
+      readouts={readoutsAt(inputs, now)}
+      onOpenSession={onOpenSession}
+      officialLimits={officialLimits}
+    />
+  );
+}
+
+/** 官方快照夹具：默认 2 分钟前捕获、两个窗口都未重置。 */
+function officialSnapshotAt(
+  now: number,
+  overrides: Partial<OfficialSnapshot> = {}
+): OfficialSnapshot {
+  const seconds = Math.floor(now / 1000);
+  return {
+    capturedAt: now - 2 * MINUTE,
+    ccVersion: "2.1.310",
+    sessionId: "sess-1",
+    rateLimits: {
+      fiveHour: { usedPercentage: 42, resetsAt: seconds + 3_600, overLimit: false },
+      sevenDay: { usedPercentage: 31.5, resetsAt: seconds + 86_400, overLimit: false }
+    },
+    ...overrides
+  };
+}
+
+function officialStateAt(
+  now: number,
+  overrides: Partial<OfficialSnapshot> = {}
+): OfficialLimitsState {
+  return {
+    status: "ok",
+    snapshot: officialSnapshotAt(now, overrides),
+    freshness: { status: "fresh", ageMs: 2 * MINUTE }
+  };
 }
 
 /** 周层的断言作用域：卡内还有 5 小时层，读数不能裸查。 */
@@ -1019,5 +1058,166 @@ describe("BillingWindowCard · Ultra / Fable 样式纪律", () => {
     for (const forbidden of ["--danger", "--warning", "--success", "--chart-", "--cat-"]) {
       expect(ultraCss).not.toContain(forbidden);
     }
+  });
+});
+
+describe("BillingWindowCard · 官方读数", () => {
+  const NOW = T0 + HOUR;
+
+  afterEach(() => {
+    cleanup();
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+  });
+
+  it("fresh：官方读数与本地估算并列，带捕获时间与最近重置时刻", () => {
+    setPlan({ id: "pro", limitTokens: 19_000, weeklyLimitTokens: null });
+    const inputs = inputsOf([record(T0)]);
+    render(cardAt(inputs, NOW, undefined, officialStateAt(NOW)));
+
+    const row = screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute("data-official-status")).toBe("fresh");
+    expect(row?.textContent).toContain("官方读数");
+    expect(row?.textContent).toContain("5h 42%");
+    expect(row?.textContent).toContain("周 31.5%");
+    expect(row?.textContent).toContain("2 分钟前捕获");
+    expect(row?.textContent).toContain("最近重置");
+    // 两个来源并存：本地表盘还在，没有被官方数字替换。
+    expect(screen.getByLabelText("计费窗口").querySelector('[data-probe="gauge"]')).not.toBeNull();
+  });
+
+  it("aria-label 是带空格与分隔符的完整句子，不随 span 连写", () => {
+    const inputs = inputsOf([record(T0)]);
+    const rowOf = () =>
+      screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+
+    render(cardAt(inputs, NOW, undefined, officialStateAt(NOW)));
+    // 视觉上的分隔来自 flex gap，文本流里没有空格；读屏与复制拿的是这句话。
+    expect(rowOf()?.getAttribute("aria-label")).toBe(
+      "官方读数 5h 42% · 周 31.5% · 2 分钟前捕获 · 最近重置 10-02 11:00"
+    );
+    cleanup();
+
+    const stale = officialStateAt(NOW, { capturedAt: NOW - 6 * HOUR });
+    render(cardAt(inputs, NOW, undefined, stale));
+    expect(rowOf()?.getAttribute("aria-label")).toBe(
+      "官方读数已过期（6 小时前捕获），已回退估算"
+    );
+    cleanup();
+
+    const seconds = Math.floor(NOW / 1000);
+    const expired = officialStateAt(NOW, {
+      rateLimits: {
+        fiveHour: { usedPercentage: 42, resetsAt: seconds - 60, overLimit: false },
+        sevenDay: { usedPercentage: 31.5, resetsAt: seconds - 30, overLimit: false }
+      }
+    });
+    render(cardAt(inputs, NOW, undefined, expired));
+    expect(rowOf()?.getAttribute("aria-label")).toBe(
+      "官方窗口已重置，等待下一次捕获"
+    );
+  });
+
+  it("紧凑档与 Ultra 共用同一行，不因布局换挡而消失", () => {
+    const inputs = inputsOf([record(T0)]);
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+
+    render(cardAt(inputs, NOW, undefined, officialStateAt(NOW)));
+    const compact = screen.getByLabelText("计费窗口");
+    expect(compact.querySelector('[data-probe="billing-compact"]')).not.toBeNull();
+    expect(compact.querySelector('[data-probe="official-limits"]')?.textContent).toContain(
+      "官方读数"
+    );
+    cleanup();
+
+    setPlan({ id: "ultra", limitTokens: null, weeklyLimitTokens: null });
+    render(cardAt(inputs, NOW, undefined, officialStateAt(NOW)));
+    const ultra = screen.getByLabelText("计费窗口");
+    expect(ultra.querySelector('[data-probe="billing-ultra"]')).not.toBeNull();
+    expect(ultra.querySelector('[data-probe="official-limits"]')?.textContent).toContain(
+      "官方读数"
+    );
+  });
+
+  it("stale：不显示百分比，明说已回退估算", () => {
+    const inputs = inputsOf([record(T0)]);
+    const state = officialStateAt(NOW, { capturedAt: NOW - 6 * HOUR });
+    render(cardAt(inputs, NOW, undefined, state));
+
+    const row = screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+    expect(row?.getAttribute("data-official-status")).toBe("stale");
+    expect(row?.textContent).toContain("官方读数已过期");
+    expect(row?.textContent).toContain("已回退估算");
+    expect(row?.textContent).not.toContain("42%");
+  });
+
+  it("expired：两个窗口都重置后只报状态，数字全部收起", () => {
+    const inputs = inputsOf([record(T0)]);
+    const seconds = Math.floor(NOW / 1000);
+    const state = officialStateAt(NOW, {
+      rateLimits: {
+        fiveHour: { usedPercentage: 42, resetsAt: seconds - 60, overLimit: false },
+        sevenDay: { usedPercentage: 31.5, resetsAt: seconds - 30, overLimit: false }
+      }
+    });
+    render(cardAt(inputs, NOW, undefined, state));
+
+    const row = screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+    expect(row?.getAttribute("data-official-status")).toBe("expired");
+    expect(row?.textContent).toBe("官方窗口已重置，等待下一次捕获");
+  });
+
+  it("单窗口过期只藏该窗口，另一个仍显示", () => {
+    const inputs = inputsOf([record(T0)]);
+    const seconds = Math.floor(NOW / 1000);
+    const state = officialStateAt(NOW, {
+      rateLimits: {
+        fiveHour: { usedPercentage: 42, resetsAt: seconds - 60, overLimit: false },
+        sevenDay: { usedPercentage: 31.5, resetsAt: seconds + 3_600, overLimit: false }
+      }
+    });
+    render(cardAt(inputs, NOW, undefined, state));
+
+    const row = screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+    expect(row?.textContent).toContain("周 31.5%");
+    expect(row?.textContent).not.toContain("5h 42%");
+  });
+
+  it("超过 100 的官方读数原样显示并标记", () => {
+    const inputs = inputsOf([record(T0)]);
+    const state = officialStateAt(NOW, {
+      rateLimits: {
+        fiveHour: { usedPercentage: 108, resetsAt: Math.floor(NOW / 1000) + 3_600, overLimit: true },
+        sevenDay: null
+      }
+    });
+    render(cardAt(inputs, NOW, undefined, state));
+
+    const row = screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]');
+    expect(row?.textContent).toContain("108%（超过 100%）");
+  });
+
+  it("absent / error / 未传状态时不渲染这一行", () => {
+    const inputs = inputsOf([record(T0)]);
+    for (const state of [
+      undefined,
+      { status: "absent" } as const,
+      { status: "error" } as const,
+      { status: "loading" } as const
+    ]) {
+      render(cardAt(inputs, NOW, undefined, state));
+      expect(
+        screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]')
+      ).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("rate_limits 为 null 时不渲染占位行", () => {
+    const inputs = inputsOf([record(T0)]);
+    render(cardAt(inputs, NOW, undefined, officialStateAt(NOW, { rateLimits: null })));
+    expect(
+      screen.getByLabelText("计费窗口").querySelector('[data-probe="official-limits"]')
+    ).toBeNull();
   });
 });

@@ -1095,3 +1095,63 @@ describe("强调色 section", () => {
     expect(within(accentGroup()).getByRole("button", { name: "紫罗兰" })).toBeEnabled();
   });
 });
+
+describe("ThresholdsPanel · 官方限额读数", () => {
+  test("没有快照：说明尚未收到，并给占位命令指引（不写本机绝对路径）", async () => {
+    renderPanel(createBridges().bridges);
+
+    expect(screen.getByRole("heading", { name: "官方限额读数", level: 4 })).toBeInTheDocument();
+    expect(await screen.findByText(/尚未收到官方读数/)).toBeInTheDocument();
+    expect(screen.getByText(/由 Claude Code 调用 cc-analyzer statusline 写入本机，不上传/)).toBeInTheDocument();
+    expect(screen.getByText(/--forward/)).toBeInTheDocument();
+
+    // 指引只写占位符：设置面板里出现的是用户自己机器上的路径，复制到 Issue
+    // 或截图里就会泄露本地目录。
+    const text = screen.getByLabelText("设置").textContent ?? "";
+    expect(text).not.toMatch(/\/Users\//);
+    expect(text).not.toMatch(/\/app-data\//);
+  });
+
+  test("读到 fresh 快照：当前状态 + 捕获时间 + 来源说明", async () => {
+    const now = Date.now();
+    const capturedAt = now - 2 * 60_000;
+    renderPanel(
+      createBridges({
+        preWritten: {
+          "/app-data/rate-limits.json": JSON.stringify({
+            captured_at: capturedAt,
+            cc_version: "2.1.310",
+            session_id: "sess-1",
+            rate_limits: {
+              five_hour: { used_percentage: 42, resets_at: Math.floor(now / 1000) + 3_600 },
+              seven_day: { used_percentage: 31.5, resets_at: Math.floor(now / 1000) + 86_400 }
+            }
+          })
+        }
+      }).bridges
+    );
+
+    expect(await screen.findByText(/当前读数：5h 42% · 周 31\.5%/)).toBeInTheDocument();
+    expect(screen.getByText(/捕获于/)).toBeInTheDocument();
+    expect(screen.getByText(/由 Claude Code 调用 cc-analyzer statusline 写入本机，不上传/)).toBeInTheDocument();
+  });
+
+  test("stale 快照：说已回退本地估算，不给过期百分比", async () => {
+    const now = Date.now();
+    renderPanel(
+      createBridges({
+        preWritten: {
+          "/app-data/rate-limits.json": JSON.stringify({
+            captured_at: now - 6 * 3_600_000,
+            rate_limits: {
+              five_hour: { used_percentage: 42, resets_at: Math.floor(now / 1000) + 3_600 },
+              seven_day: { used_percentage: 31.5, resets_at: Math.floor(now / 1000) + 86_400 }
+            }
+          })
+        }
+      }).bridges
+    );
+
+    expect(await screen.findByText(/快照已过期.*已回退本地估算/)).toBeInTheDocument();
+  });
+});

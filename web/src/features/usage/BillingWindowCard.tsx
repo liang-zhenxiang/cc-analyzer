@@ -4,6 +4,7 @@ import {
   formatDuration,
   formatProjectPath,
   formatRate,
+  formatRelativeTime,
   formatShareText,
   formatTokenCount
 } from "../../lib/format";
@@ -22,6 +23,13 @@ import type { FableShare } from "./fableShare";
 import styles from "./BillingWindowCard.module.css";
 import { BurnGaugeDial, GAUGE_BAND_LABEL } from "./BurnGaugeDial";
 import { gaugeBand } from "./burnGauge";
+import {
+  formatOfficialPercentage,
+  freshnessOf,
+  officialWindowReadings,
+  windowStatus
+} from "./officialLimits";
+import type { OfficialLimitsState } from "./useOfficialLimits";
 
 /**
  * 距关闭的倒计时读数。`ms <= 0` 是倒计时特有的语义（窗口已关），
@@ -247,6 +255,106 @@ function FableShareRow({ fable }: { fable: FableShare }) {
 }
 
 /**
+ * 卡片顶部的「官方读数」一行（Issue #432 第二步）。
+ *
+ * 它**并列**在本地估算之上，不是替换：官方数字来自 Claude Code 的
+ * `rate_limits`，本地表盘读的是本机日志，两者口径不同，合并成一个数会让
+ * 「这个 42% 到底是谁说的」永远说不清。三档布局（完整 / 紧凑 / Ultra）共用
+ * 这一行，因为它回答的是「有没有第二来源」，与本地有没有分母无关。
+ *
+ * 没有快照、读坏了、或快照里没有任何可展示窗口时整行不渲染——设置面板有
+ * 配置说明，卡内不拿占位行污染首屏。
+ */
+function OfficialLimitsRow({
+  state,
+  now
+}: {
+  state?: OfficialLimitsState;
+  now: number;
+}) {
+  if (state === undefined || state.status !== "ok") return null;
+
+  const freshness = freshnessOf(state.snapshot, now);
+  const detail =
+    "官方读数来自 Claude Code 通过 cc-analyzer statusline 写入本机的快照；卡内其余数字读自本地日志，两者不是同一来源，不合并。";
+  const captured = formatRelativeTime(state.snapshot.capturedAt, now);
+  const capturedText = captured === "-" ? "捕获时间未知" : `${captured}捕获`;
+
+  if (freshness.status === "stale") {
+    const label = `官方读数已过期（${capturedText}），已回退估算`;
+    return (
+      <p
+        className={styles.officialRow}
+        data-probe="official-limits"
+        title={detail}
+        data-official-status="stale"
+        aria-label={label}
+      >
+        {label}
+      </p>
+    );
+  }
+
+  if (freshness.status === "expired") {
+    return (
+      <p
+        className={styles.officialRow}
+        data-probe="official-limits"
+        title={detail}
+        data-official-status="expired"
+        aria-label="官方窗口已重置，等待下一次捕获"
+      >
+        官方窗口已重置，等待下一次捕获
+      </p>
+    );
+  }
+
+  // 单窗口过期只藏那一个窗口：另一个仍是官方事实，整块作废会把还能用的读数
+  // 一起丢掉。未知重置时刻不判过期——不知道什么时候重置不等于已经重置。
+  const windows = officialWindowReadings(state.snapshot).filter(
+    ({ window }) =>
+      window.usedPercentage !== null && windowStatus(window, now) !== "expired"
+  );
+  if (windows.length === 0) return null;
+
+  const readings = windows
+    .map(({ label, window }) => `${label} ${formatOfficialPercentage(window)}`)
+    .join(" · ");
+  const resetTimes = windows
+    .map(({ window }) => window.resetsAt)
+    .filter((seconds): seconds is number => seconds !== null && Number.isFinite(seconds))
+    .map((seconds) => seconds * 1000);
+  const nextReset = resetTimes.length > 0 ? Math.min(...resetTimes) : null;
+  // 视觉上的分隔靠 flex gap，DOM 文本流里各 span 是连着的；读屏与复制走
+  // `aria-label` 的完整句子，`· ` 分隔与屏幕上的分组一一对应。
+  const labelFacts = [readings];
+  if (captured !== "-") labelFacts.push(capturedText);
+  if (nextReset !== null) labelFacts.push(`最近重置 ${formatPredictionTime(nextReset)}`);
+  const label = `官方读数 ${labelFacts.join(" · ")}`;
+
+  return (
+    <p
+      className={styles.officialRow}
+      data-probe="official-limits"
+      title={detail}
+      data-official-status="fresh"
+      aria-label={label}
+    >
+      <span className={styles.officialLabel}>官方读数</span>
+      <span className={styles.officialValue}>{readings}</span>
+      {captured === "-" ? null : (
+        <span className={styles.officialMeta}>{`${captured}捕获`}</span>
+      )}
+      {nextReset === null ? null : (
+        <span className={styles.officialMeta}>
+          {`最近重置 ${formatPredictionTime(nextReset)}`}
+        </span>
+      )}
+    </p>
+  );
+}
+
+/**
  * The billing-window instrument at the top of the usage page: what the current
  * 5h window consumed, how long until it closes, and — only when a plan limit
  * exists — when that limit will be reached at the current burn rate. Numbers
@@ -265,13 +373,19 @@ function FableShareRow({ fable }: { fable: FableShare }) {
 export function BillingWindowCard({
   inputs,
   readouts,
-  onOpenSession
+  onOpenSession,
+  officialLimits
 }: {
   inputs: readonly UsageSessionInput[];
   /** 页面唯一一份计费读数：窗口数学、`now` 与订阅计划都已算好。 */
   readouts: BillingReadouts;
   /** 归因行点击 → 打开会话分析并落到该会话（与压缩统计 top3 同一条握手）。 */
   onOpenSession?: (session: SessionMeta) => void;
+  /**
+   * 官方限额快照的读取结果（Issue #432 第二步）。卡本身不取 I/O：由页面调用
+   * `useOfficialLimits` 后传进来，与「卡不取时钟、不取计划」同一条纪律。
+   */
+  officialLimits?: OfficialLimitsState;
 }) {
   const { now, plan, blocks, active, week, fable, attribution } = readouts;
 
@@ -364,6 +478,8 @@ export function BillingWindowCard({
 
   return (
     <section className={styles.card} aria-label="计费窗口">
+      {/* 官方读数与三档布局正交：它回答「有没有第二来源」，不是某一档的读数。 */}
+      <OfficialLimitsRow state={officialLimits} now={now} />
       <div className={styles.gaugeArea}>
         {noFiveHourLimit ? (
           /* Ultra 事实档：没有 5 小时分母，就没有表盘、百分比、速度与触顶

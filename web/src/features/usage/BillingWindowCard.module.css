@@ -7,6 +7,38 @@
   background: var(--bg-subtle);
 }
 
+/* 官方读数行（Issue #432 第二步）：与本地估算并列的第二来源。
+   它是卡顶的一行事实，不是第二张表盘——字号与颜色都沿用层说明的等级，
+   数值用 --text（与卡内读数同色），「何时捕获」用 tertiary 退后。
+   gap 负责分隔，文案自带完整语义，不靠位置让人猜。 */
+.officialRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.officialLabel {
+  color: var(--text-tertiary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.officialValue {
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.officialMeta {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
 /* 表盘、四个读数、历史窗口条同处一行：竖着摞起来会吃掉首屏三分之一，
    而首屏还要容下三块面板的标题。宽度不够时（窄窗口 / 130% 字号）换行。 */
 .gaugeArea {

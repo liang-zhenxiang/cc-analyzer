@@ -10,6 +10,7 @@ import { SegmentedControl, type SegmentedItem } from "../../components/Segmented
 import { formatModelId, formatProjectPath, formatTokenCount, formatUsd } from "../../lib/format";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { useBillingReadouts } from "./billingReadouts";
+import { useOfficialLimits } from "./useOfficialLimits";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 import { csvFileName } from "./csvExport";
 import { ProvenanceBadge } from "./ProvenanceBadge";
@@ -393,6 +394,9 @@ export function UsageOverviewPage({
   // 计费读数的唯一实例：计费卡与「导出快照」共用同一份 `now` 与同一批窗口
   // 数学（Issue #174），同屏与文件里不可能各算一套。
   const readouts = useBillingReadouts(inputs);
+  // 官方限额快照（Issue #432 第二步）：与本地计费读数并列的第二来源。
+  // 页面读一次并传给卡，卡继续只做展示——不在渲染里新开 I/O。
+  const officialLimits = useOfficialLimits();
   // 消耗日历的窗口终点（Issue #187）：readouts 之外另取一个时钟实例——日历
   // 不参与计费对账，滚动 365 天窗口不需要 30 秒 tick；取挂载那一刻并保持
   // 稳定，memo 才不会每帧失效（跨天挂机不重算，与其它面板同一取舍）。
@@ -1439,7 +1443,12 @@ export function UsageOverviewPage({
             />
           ) : null}
           {/* 归因行与压缩统计 top3 共用同一个「打开会话」握手，不新开跳转路径。 */}
-          <BillingWindowCard inputs={inputs} readouts={readouts} onOpenSession={onOpenSession} />
+          <BillingWindowCard
+            inputs={inputs}
+            readouts={readouts}
+            officialLimits={officialLimits}
+            onOpenSession={onOpenSession}
+          />
 
           <div className={styles.kpiRow}>
             {/* 首格「今天」（Issue #342）：打开应用最想知道的是「我今天用了

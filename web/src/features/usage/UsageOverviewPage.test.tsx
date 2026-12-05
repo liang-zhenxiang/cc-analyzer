@@ -915,7 +915,10 @@ describe("UsageOverviewPage", () => {
     // 同一份 readouts 同时喂计费卡与「导出快照」——再冒出一处就是第二套窗口数学。
     expect(pageSource.match(/useBillingReadouts\(/g) ?? []).toHaveLength(1);
     // 卡是展示型组件：页面把 readouts 传下去，不再自己切窗口。
-    expect(pageSource).toContain("<BillingWindowCard inputs={inputs} readouts={readouts}");
+    expect(pageSource).toContain("<BillingWindowCard");
+    expect(pageSource).toContain("readouts={readouts}");
+    // 官方快照同样由页面读一次再传下去：卡不新开 I/O。
+    expect(pageSource).toContain("officialLimits={officialLimits}");
   });
 
   it("页面不自己算归因：源码里没有 attributeQuota 调用（结构性守卫）", () => {
