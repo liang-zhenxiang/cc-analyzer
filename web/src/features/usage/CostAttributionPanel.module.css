@@ -1,0 +1,242 @@
+/* 成本归因（Issue #429）：一个会话选择器 + 四行科目对照表。
+   视觉语言沿用「会话对比」与「工作日 vs 周末」：同一档字号、发丝分隔、
+   等宽数字右对齐。占比条只借 --chart-1..4（四类计费科目），不借 --cat-*；
+   条高 4px 属于数据刻度，不是大面积填充，因此用实色而非 -soft。 */
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+}
+
+.picker {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  /* 选择器可以省略，flex 子项必须先被允许收缩。 */
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.pickerLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.select {
+  height: var(--control-h);
+  min-width: 0;
+  max-width: 360px;
+  flex: 1 1 auto;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+}
+
+.select:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.targetMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-xs);
+}
+
+.table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+/* table-layout: fixed 的列宽来自首行：科目 20%，金额 18%，占比 32%，
+   两个对照列各 15%。固定列宽让四行的数字能纵向对齐。 */
+.table thead th:nth-child(1) {
+  width: 20%;
+}
+
+.table thead th:nth-child(2) {
+  width: 18%;
+}
+
+.table thead th:nth-child(3) {
+  width: 32%;
+}
+
+.table thead th:nth-child(4),
+.table thead th:nth-child(5) {
+  width: 15%;
+}
+
+.caption {
+  padding-bottom: var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+}
+
+.table th,
+.table td {
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+
+/* 首列贴左、末列贴右：中间列留出水平呼吸，表格外缘仍与面板内容对齐。
+   金额与占比之间因此不再贴在一起（条形不会看起来从金额后面长出来）。 */
+.table thead th:first-child,
+.table tbody th:first-child {
+  padding-left: 0;
+}
+
+.table thead th:last-child,
+.table tbody td:last-child {
+  padding-right: 0;
+}
+
+.table thead th {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  line-height: var(--lh-xs);
+  text-align: right;
+}
+
+.table thead th:first-child,
+.table tbody th {
+  text-align: left;
+}
+
+.table tbody th {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.table tbody tr:last-child th,
+.table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.num {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.shareCell {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.barTrack {
+  display: block;
+  height: 4px;
+  flex: 1 1 auto;
+  min-width: 32px;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.barFill {
+  display: block;
+  height: 4px;
+  border-radius: var(--r-xs);
+  transition: width var(--dur-hover) var(--ease-out);
+}
+
+/* 四类计费科目的固定色相：顺序与 LEDGER_CLASS_ORDER 一致。 */
+.barFill[data-class="input"] {
+  background: var(--chart-1);
+}
+
+.barFill[data-class="output"] {
+  background: var(--chart-2);
+}
+
+.barFill[data-class="cacheWrite"] {
+  background: var(--chart-3);
+}
+
+.barFill[data-class="cacheRead"] {
+  background: var(--chart-4);
+}
+
+.shareText {
+  flex: none;
+  min-width: 46px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 最离群项只加字重，不上色：它是「值得先看」，不是「错误」。 */
+.multipleOutlier {
+  font-weight: 700;
+}
+
+.conclusion {
+  margin: var(--sp-2) 0 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.reason {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.footnote {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+/* 高对比度：细条在纯白/纯黑上会与轨道塌缩，给填充加一圈正文色描边。 */
+:global([data-contrast="high"]) .barFill {
+  outline: 1px solid var(--text);
+  outline-offset: -1px;
+}

@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-04T15:54:27.726Z",
-  "commit": "be3f8a8+dirty",
+  "generatedAt": "2026-12-05T11:59:50.583Z",
+  "commit": "fbfca46+dirty",
   "dirty": true,
   "files": [
     "accent-dark-webkit.png",
@@ -331,6 +331,10 @@
     "usage-compare-dark.png",
     "usage-compare-light-webkit.png",
     "usage-compare-light.png",
+    "usage-cost-why-dark-webkit.png",
+    "usage-cost-why-dark.png",
+    "usage-cost-why-light-webkit.png",
+    "usage-cost-why-light.png",
     "usage-dark-webkit.png",
     "usage-dark.png",
     "usage-day-dark-webkit.png",

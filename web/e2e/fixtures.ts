@@ -320,6 +320,113 @@ export function costScenario(overrides: Partial<MockScenario> = {}): MockScenari
   };
 }
 
+/* ---------- 成本归因（Issue #429）---------- */
+
+const COST_ATTR_SONNET = "claude-sonnet-4-5-20250929";
+
+type CostAttrUsage = {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+};
+
+/** 一段会话的 JSONL：一条 user（给标题用）+ 一条带 usage 的 assistant。 */
+function costAttributionSessionLines(
+  sessionId: string,
+  cwd: string,
+  at: number,
+  usage: CostAttrUsage
+): string {
+  const base = { sessionId, cwd, gitBranch: "main", version: "2.1.0" };
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return (
+    [
+      JSON.stringify({
+        ...base,
+        type: "user",
+        timestamp: iso(at),
+        uuid: `${sessionId}-u`,
+        parentUuid: null,
+        isSidechain: false,
+        message: { role: "user", content: `成本归因夹具 ${sessionId}` }
+      }),
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        timestamp: iso(at + 5_000),
+        uuid: `${sessionId}-a`,
+        parentUuid: `${sessionId}-u`,
+        isSidechain: false,
+        message: {
+          id: `${sessionId}-msg`,
+          role: "assistant",
+          model: COST_ATTR_SONNET,
+          content: [{ type: "text", text: "一次可定价的调用。" }],
+          usage: {
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            cache_creation_input_tokens: usage.cacheWrite,
+            cache_read_input_tokens: usage.cacheRead
+          }
+        }
+      })
+    ].join("\n") + "\n"
+  );
+}
+
+/**
+ * 成本归因场景（Issue #429）：同一项目 6 段规模相同的会话。
+ *
+ * 目标会话的缓存写入明显偏高（52.2%），五个同类会话的中位数是 13.1% → 倍数
+ * 4.0×，正好命中「最离群项」的结论句。6 段会话的 token 总量都是 1,000,000，
+ * 全部落在 0.5×～2× 内，样本 5 个恰好过门槛。金额按 Sonnet 价目可复算：
+ *
+ *   目标：input 250K / output 10K / cacheWrite 300K / cacheRead 440K
+ *   同类：input 300K / output 10K / cacheWrite 50K / cacheRead 640K（×5）
+ *
+ * 时间相对 `Date.now()` 现算，7/30/90 三档都在窗内；只装本轮文件，不叠默认
+ * 八份（每个项目一个会话会让同类组永远是空的）。
+ */
+export function costAttributionScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const now = Date.now();
+  const at = (daysAgo: number): number => {
+    const date = new Date(now);
+    date.setDate(date.getDate() - daysAgo);
+    date.setHours(10, 0, 0, 0);
+    return date.getTime();
+  };
+  const cwd = "/repo/cost-attribution";
+  const files: Record<string, string> = {};
+
+  const targetId = "ca-target-0001";
+  files[`${HOME}/.claude/projects/${projectDir(cwd)}/${targetId}.jsonl`] =
+    costAttributionSessionLines(targetId, cwd, at(1), {
+      input: 250_000,
+      output: 10_000,
+      cacheWrite: 300_000,
+      cacheRead: 440_000
+    });
+
+  for (let index = 0; index < 5; index += 1) {
+    const sessionId = `ca-peer-000${index + 2}`;
+    files[`${HOME}/.claude/projects/${projectDir(cwd)}/${sessionId}.jsonl`] =
+      costAttributionSessionLines(sessionId, cwd, at(index + 2), {
+        input: 300_000,
+        output: 10_000,
+        cacheWrite: 50_000,
+        cacheRead: 640_000
+      });
+  }
+
+  return {
+    ...emptyScenario(),
+    updater: { currentVersion: APP_VERSION, ...overrides.updater },
+    files,
+    ...overrides
+  };
+}
+
 /* ---------- 成本口径分层（Issue #422）---------- */
 
 const COST_PROV_SONNET = "claude-sonnet-4-5-20250929";

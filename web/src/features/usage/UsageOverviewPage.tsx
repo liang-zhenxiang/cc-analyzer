@@ -90,6 +90,7 @@ import { storyLog } from "./storyLog";
 import { todayReadingOf } from "./todayReading";
 import { WeeklyDigestPanel } from "./WeeklyDigestPanel";
 import { SessionComparePanel } from "./SessionComparePanel";
+import { CostAttributionPanel } from "./CostAttributionPanel";
 import { EquivalentsToggle } from "./EquivalentsToggle";
 import { ModelSwapTable } from "./ModelSwapTable";
 import { ModelMigrationBars } from "./ModelMigrationBars";
@@ -1585,6 +1586,11 @@ export function UsageOverviewPage({
           {/* D1 会话对比（Round DD）：token 前两名的并排读数。整行、在周战报之后
               ——它是「两段会话」的粒度，跟下面按天/按项目的网格不是同一层。 */}
           <SessionComparePanel inputs={inputs} />
+
+          {/* 成本归因（Issue #429）：会话对比回答「两段会话差多少」，这张卡
+              回答「这一段为什么贵」——先比量级，再解释贵的来源，顺序读得通。
+              与对比面板同一层粒度（单个会话），所以紧挨着它。 */}
+          <CostAttributionPanel inputs={inputs} />
 
           {/* 两列网格：单列文档流下仪表盘比视口高 43%，「按项目分布」「按模型分布」
           「活跃时段」三块因此从来没进过首屏，也没进过任何一张归档截图。 */}

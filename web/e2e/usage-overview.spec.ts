@@ -54,11 +54,12 @@ test.describe("用量总览", () => {
     await expect(kpiTile(page, "会话数").getByText("2", { exact: true })).toBeVisible();
     // 读自日志是默认事实：Issue #339 起 KPI 行不再挂三枚同义绿点。
     await expect(dashboard.locator("div[class*='kpiRow']").getByText("读自日志")).toHaveCount(0);
-    // 「按定价快照估算」四枚：KPI 的估算成本瓦片、消耗日历的色深口径徽章，
-    // 加上 Round CC 的周战报与项目卡片两个面板头（整块面板共一枚，不是每行/每卡一枚）。
+    // 「按定价快照估算」五枚：KPI 的估算成本瓦片、消耗日历的色深口径徽章，
+    // 加上 Round CC 的周战报与项目卡片两个面板头，以及 Issue #429 的成本归因卡
+    // （整块面板共一枚，不是每行/每卡一枚）。
     // exact 只数档位本身；周战报那枚的 detail 是另一段文字（「成本按定价快照估算」），
     // 不该被算成第二枚徽章。
-    await expect(dashboard.getByText("按定价快照估算", { exact: true })).toHaveCount(4);
+    await expect(dashboard.getByText("按定价快照估算", { exact: true })).toHaveCount(5);
     await expect(dashboard.getByText(/快照日期 \d{4}-\d{2}-\d{2}/)).toBeVisible();
     // 金额读数：KPI 瓦片与（Round V3 起）一年洞察句都带 $ 金额，first() 恒落在
     // KPI 的那一枚（KPI 行在 DOM 中先于日历面板）。
