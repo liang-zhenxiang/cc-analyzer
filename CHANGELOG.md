@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-06
+
+本轮主题：**第二个数字**——在本地估算之外接入 Claude Code 官方的限额百分比，两个来源并列而非合并。
+
 ### Added
 
 - **用量总览与设置新增「官方限额读数」**：计费卡顶部多了一行官方数字，与本地日志估算**并列**而不是合并——订阅的 5 小时 / 周窗口百分比直接来自 Claude Code 写进本机的快照。完整、紧凑与 Ultra 三档布局共用这一行；超过 100% 的读数原样显示并标注，不做裁剪。快照超过 5 小时未更新时明说「已过期，已回退估算」，两个窗口都重置后只报「等待下一次捕获」，单个窗口过期只隐藏那一个窗口。设置「计费窗口」组新增来源说明与配置指引：在 Claude Code 的 statusline 命令里调用 `cc-analyzer statusline` 即可，数据只写本机、不上传（Issue #432）。
