@@ -112,8 +112,38 @@ test("会话对象字段完整、类型正确，且键序就是 v1 白名单", (
   expect(session!.toolCalls).toBe(0);
 });
 
-test("模型去重且按首次出现顺序", () => {
-  const [session] = buildSessionExport(
+test("source 标记数据来源：Codex 原样写出，缺省按 claude（Issue #447）", () => {
+  const [claude, codex] = buildSessionExport(
+    [
+      input(),
+      input({
+        projectLabel: "-repo-codex",
+        projectPath: "/repo/codex",
+        source: "codex",
+        session: {
+          sessionId: "codex-1",
+          path: "/home/tester/.codex/sessions/rollout-codex-1.jsonl",
+          projectLabel: "codex",
+          cwd: "/repo/codex",
+          hasRecords: true,
+          mtimeMs: NOW,
+          sizeBytes: 1
+        }
+      })
+    ],
+    30,
+    NOW
+  ).sessions;
+
+  expect(claude!.source).toBe("claude");
+  expect(codex!.source).toBe("codex");
+  // 新字段仍在白名单尾部；只增不减，version 不变。
+  expect(SESSION_EXPORT_FIELDS_V1[SESSION_EXPORT_FIELDS_V1.length - 1]).toBe("source");
+  expect(SESSION_EXPORT_VERSION).toBe(1);
+  expect(Object.keys(codex!)).toEqual([...SESSION_EXPORT_FIELDS_V1]);
+});
+
+test("模型去重且按首次出现顺序", () => {  const [session] = buildSessionExport(
     [
       input({
         records: [

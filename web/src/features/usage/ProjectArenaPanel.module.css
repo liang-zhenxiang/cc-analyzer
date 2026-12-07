@@ -154,3 +154,12 @@
   stroke-width: 1;
   shape-rendering: crispEdges;
 }
+
+/* 项目榜脚注（Issue #447）：行内小字之外的完整来源拆分。可见文字，
+   不使用 title——WebKit 的悬停提示不可靠，读屏也读不到 SVG <title>。 */
+.sourceNote {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}

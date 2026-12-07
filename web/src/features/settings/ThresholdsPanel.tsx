@@ -1024,6 +1024,12 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           <ThresholdField key={key} thresholdKey={key} />
         ))}
       </div>
+      <h4 className={styles.sectionTitle}>本机数据来源</h4>
+      <p className={styles.note} data-probe="data-sources-note">
+        Claude Code 会话读自 <code>~/.claude/projects</code>，Codex 会话读自{" "}
+        <code>~/.codex/sessions</code>。两个目录都只读、不上传；没有 Codex
+        目录时自动跳过，不影响 Claude 数据。
+      </p>
       <h4 className={styles.sectionTitle}>软件更新</h4>
       <p className={styles.note}>
         更新检查只是读取 GitHub 发布页的一次下载请求，不上传任何数据。稳定版

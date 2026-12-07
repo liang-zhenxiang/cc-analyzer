@@ -272,6 +272,95 @@
   line-height: var(--lh-xs);
 }
 
+/* 来源口径带（Issue #447）：与成本口径带同一套骨架（整行、4px 条形、
+   小字图例），因为它回答的是同一类问题——「上面那个数由什么组成」。
+   不新增第二个读数，也不与任何图共享比例尺。 */
+.sourceBasis {
+  display: flex;
+  grid-column: 1 / -1;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+.sourceBasisHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+.sourceBasisTitle {
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--lh-base);
+}
+.sourceBasisMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.sourceBasisBar {
+  display: flex;
+  overflow: hidden;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+.sourceBasisSegment {
+  flex: 0 0 auto;
+  height: 4px;
+}
+/* 两个来源只用两级墨阶：Claude 是既有主体，Codex 是后加入的那一支。 */
+.sourceBasisSegment[data-source="claude"],
+.sourceBasisSwatch[data-source="claude"] {
+  background: var(--text-secondary);
+}
+.sourceBasisSegment[data-source="codex"],
+.sourceBasisSwatch[data-source="codex"] {
+  background: var(--text-tertiary);
+}
+.sourceBasisLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-4);
+  margin: 0;
+  padding: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  list-style: none;
+}
+.sourceBasisLegend li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.sourceBasisName {
+  color: var(--text-secondary);
+}
+.sourceBasisLabel {
+  min-width: 0;
+}
+.sourceBasisSwatch {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  align-self: center;
+  border-radius: var(--r-xs);
+}
+.sourceBasisNote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* 仪表盘下半区的两列网格。列宽决定图表的高度：SVG 是等比缩放的，
    一块卡片铺满 1428px 时同一张图会长高一倍——首屏因此容不下三块面板。 */
 .board {
@@ -303,6 +392,14 @@
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+}
+
+/* 来源脚注（Issue #447）：只在窗口含 Codex 时出现，解释「未定价」模型的来源。 */
+.modelSourceNote {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }
 
 .swatch {

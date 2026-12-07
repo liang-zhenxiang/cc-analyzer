@@ -5,7 +5,8 @@ import {
   UNKNOWN_MODEL_LABEL,
   addLocalDays,
   dayStartOf,
-  type UsageSessionInput
+  type UsageSessionInput,
+  type UsageSource
 } from "./usageAggregations";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 
@@ -54,7 +55,8 @@ export const SESSION_EXPORT_FIELDS_V1 = [
   "costUsd",
   "pricingAsOf",
   "messages",
-  "toolCalls"
+  "toolCalls",
+  "source"
 ] as const;
 
 export type SessionExportField = (typeof SESSION_EXPORT_FIELDS_V1)[number];
@@ -88,6 +90,11 @@ export type SessionExportSession = {
   messages: number;
   /** 工具调用总数（含内联 sidechain；没有事实时退回主链记录计数）。 */
   toolCalls: number;
+  /**
+   * 数据来源（Issue #447）。缺省按 `"claude"` 写出——旧输入与手造夹具
+   * 不需要改，读方永远能拿到一个明确值。
+   */
+  source: UsageSource;
 };
 
 export type SessionExportRange = {
@@ -256,7 +263,8 @@ function sessionOf(
     costUsd: costOf(records),
     pricingAsOf: PRICING_AS_OF,
     messages: messagesOf(records),
-    toolCalls: toolCallsOf(input, records, startTs)
+    toolCalls: toolCallsOf(input, records, startTs),
+    source: input.source ?? "claude"
   };
 }
 

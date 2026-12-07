@@ -8,6 +8,7 @@ import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import { ProjectArenaPanel } from "./ProjectArenaPanel";
 import type { UsageSessionInput, UsageSlice } from "./usageAggregations";
+import type { ProjectSourceSplit } from "./sourceProvenance";
 
 /**
  * F2 项目擂台：默认态仍是「按项目分布」的条形图，点「对比」把面板体换成
@@ -119,7 +120,8 @@ function renderPanel(
   overrides: Partial<{
     inputs: UsageSessionInput[];
     projects: UsageSlice[];
-    data: { label: string; value: number; hint?: string }[];
+    data: { label: string; value: number; hint?: string; note?: string }[];
+    projectSources: ReadonlyMap<string, ProjectSourceSplit>;
   }> = {}
 ) {
   return render(
@@ -128,6 +130,7 @@ function renderPanel(
       days={7}
       data={overrides.data ?? DATA}
       projects={overrides.projects ?? PROJECTS}
+      projectSources={overrides.projectSources}
       now={NOW}
     />,
     { wrapper }
@@ -147,6 +150,41 @@ describe("ProjectArenaPanel", () => {
     expect(screen.getByRole("img", { name: "按项目分布" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "对比" })).toBeEnabled();
     expect(document.querySelector('[data-probe="arena-root"]')).not.toBeInTheDocument();
+  });
+
+  it("marks projects that carry Codex data, in the row and in a visible footnote", () => {
+    const split: ProjectSourceSplit = {
+      hasClaude: true,
+      hasCodex: true,
+      tokens: { claude: 68, codex: 32 },
+      shares: { claude: 0.68, codex: 0.32 },
+      percents: { claude: 68, codex: 32 },
+      note: "含 Codex 32%"
+    };
+    const data = DATA.map((point) =>
+      point.label === "alpha" ? { ...point, note: split.note } : point
+    );
+
+    renderPanel({
+      data,
+      projectSources: new Map([[ALPHA, split]])
+    });
+
+    const chart = screen.getByRole("img", { name: "按项目分布" });
+    expect(chart.querySelector('[data-probe="bar-note"]')?.textContent).toBe("含 Codex 32%");
+    // 脚注是可见文字（不是 title），并给出完整拆分。
+    expect(probe("project-source-note")).toHaveTextContent(
+      "来源拆分：alpha Claude 68% · Codex 32%。"
+    );
+    // Claude-only 的行不挂第二行小字。
+    expect(chart.querySelectorAll('[data-probe="bar-note"]')).toHaveLength(1);
+  });
+
+  it("renders no source note when the window is Claude-only", () => {
+    renderPanel();
+
+    expect(document.querySelector('[data-probe="project-source-note"]')).not.toBeInTheDocument();
+    expect(document.querySelector('[data-probe="bar-note"]')).not.toBeInTheDocument();
   });
 
   it("disables 对比 and explains why when fewer than two projects exist", () => {

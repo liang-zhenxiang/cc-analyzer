@@ -146,6 +146,17 @@ describe("ThresholdsPanel", () => {
     expect(screen.getByRole("heading", { name: "界面字号", level: 4 })).toBeInTheDocument();
   });
 
+  test("数据与阈值组说明 Codex 日志来源只读、不上传（Issue #447）", () => {
+    renderPanel(createBridges().bridges);
+
+    const note = document.querySelector('[data-probe="data-sources-note"]');
+    expect(note).not.toBeNull();
+    expect(note).toHaveTextContent("~/.claude/projects");
+    expect(note).toHaveTextContent("~/.codex/sessions");
+    expect(note).toHaveTextContent("只读、不上传");
+    expect(note).toHaveTextContent("自动跳过");
+  });
+
   test("标题栏与三个组标题分层吸顶：滚到底仍有可见退出口（×）", () => {
     // jsdom 不解析 CSS Module 的层叠，直接锁住源码里的吸顶规则（同下方 120px 守卫）。
     const css = readFileSync(

@@ -1,4 +1,4 @@
-import { test, expect, codexScenario } from "./fixtures";
+import { test, expect, codexScenario, recentActivityScenario } from "./fixtures";
 
 /**
  * Codex 本地日志接入（Issue #445 第一步）。
@@ -46,6 +46,14 @@ test.describe("Codex 本地日志", () => {
     const projects = page.getByRole("img", { name: "按项目分布" });
     await expect(projects).toBeVisible({ timeout: READY });
     await expect(projects).toContainText("codex-demo", { timeout: READY });
+    // Issue #447：项目行标明来源；窗口来源口径带给出 Codex 占比。
+    await expect(projects).toContainText("含 Codex 100%", { timeout: READY });
+    await expect(page.locator('[data-probe="project-source-note"]')).toContainText(
+      "全部来自 Codex",
+      { timeout: READY }
+    );
+    await expect(page.locator('[data-probe="kpi-source-basis"]')).toBeVisible({ timeout: READY });
+    await expect(page.getByText(/本窗口 100% token 来自 Codex/)).toBeVisible({ timeout: READY });
 
     // 模型名原样展示（非 Claude 家族不猜版本）。
     await expect(
@@ -100,5 +108,26 @@ test.describe("只有 Codex、没有 Claude 目录", () => {
       "codex-demo",
       { timeout: READY }
     );
+    await expect(page.getByRole("img", { name: "按项目分布" })).toContainText("含 Codex 100%", {
+      timeout: READY
+    });
+  });
+});
+
+test.describe("纯 Claude 场景 · 来源标注不出现", () => {
+  // 需求的反向验收：没有 Codex 数据时，页面与 #445 之前一致——没有
+  // 「含 Codex」小字，也没有来源口径带。
+  test.use({ scenario: recentActivityScenario() });
+
+  test("项目榜与 KPI 区都不显示 Codex 来源", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+
+    await expect(page.getByRole("img", { name: "按项目分布" })).toBeVisible({ timeout: READY });
+    await expect(page.getByText(/含 Codex/)).toHaveCount(0);
+    await expect(page.locator('[data-probe="project-source-note"]')).toHaveCount(0);
+    await expect(page.locator('[data-probe="kpi-source-basis"]')).toHaveCount(0);
+    await expect(page.getByText(/token 来自 Codex/)).toHaveCount(0);
   });
 });

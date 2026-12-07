@@ -37,6 +37,27 @@ describe("HBarChart", () => {
     expect(svg.textContent).toContain("100 tk");
   });
 
+  it("renders a visible note line under the label", () => {
+    render(
+      <HBarChart
+        data={[{ label: "codex-demo", value: 100, note: "含 Codex 42%" }]}
+        ariaLabel="按项目用量"
+      />
+    );
+
+    const svg = screen.getByRole("img", { name: "按项目用量" });
+    const note = svg.querySelector('[data-probe="bar-note"]');
+    expect(note?.textContent).toBe("含 Codex 42%");
+    // 可见文字，而不是 title：WebKit 的悬停提示不可靠。
+    expect(note?.tagName.toLowerCase()).toBe("text");
+  });
+
+  it("keeps the single-line layout when no point carries a note", () => {
+    render(<HBarChart data={data} ariaLabel="按项目用量" />);
+
+    expect(screen.getByRole("img", { name: "按项目用量" }).querySelector('[data-probe="bar-note"]')).toBeNull();
+  });
+
   it("shows empty-state copy instead of an empty SVG", () => {
     render(<HBarChart data={[]} ariaLabel="按项目用量" emptyText="暂无项目用量" />);
 

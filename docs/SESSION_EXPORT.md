@@ -53,6 +53,7 @@
 | `pricingAsOf` | string | 定价快照日期（`YYYY-MM-DD`） |
 | `messages` | number | 用户 + 助手消息数（不含 compact summary） |
 | `toolCalls` | number | 工具调用总数（含内联 sidechain） |
+| `source` | string | 数据来源：`"claude"` 或 `"codex"`；旧输入缺省按 `"claude"` 写出 |
 
 ### 窗口口径
 
@@ -62,6 +63,13 @@
   （跨窗口的会话会在两侧各出现一次，各自只算自己那一段）。
 - 因此 `startedAt` / `endedAt` / `durationMs` 描述的是「这段窗口里的会话」，
   不是整份日志的首末时刻。
+
+## 来源字段
+
+`source` 说明这条会话读自哪一份本机日志：`"claude"` 来自 `~/.claude/projects`，
+`"codex"` 来自 `~/.codex/sessions`。它只回答「数据从哪来」，不改变任何 token
+计数；同一项目的 Claude 会话与 Codex 会话仍是两条独立记录。旧输入没有来源
+信息时按 `"claude"` 写出——字段永远存在，读方不必处理缺省值。
 
 ## `null` 语义
 

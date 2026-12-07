@@ -71,6 +71,7 @@ import {
   aggregateRange,
   dayStartOf,
   formatDayLabel,
+  OTHER_LABEL,
   totalsSum,
   type UsageTotals
 } from "./usageAggregations";
@@ -106,6 +107,14 @@ import {
   COST_BASIS_ORDER,
   sharePercentLabel
 } from "./costProvenance";
+import {
+  buildSourceProvenance,
+  projectSourceSplit,
+  SOURCE_LABELS,
+  SOURCE_ORDER,
+  sourcePercentLabel,
+  type ProjectSourceSplit
+} from "./sourceProvenance";
 import { SubscriptionTag } from "./CostBasisTag";
 import { useSubscription } from "../settings/subscription";
 import { WorkHabitsPanel } from "./WorkHabitsPanel";
@@ -632,6 +641,25 @@ export function UsageOverviewPage({
     costProvenance.status === "ok" &&
     (costProvenance.recorded !== null || costProvenance.unpriced.tokens > 0);
 
+  // 来源口径带（Issue #447）：与 KPI 同一窗口、同一份 `aggregateRange` 结果。
+  // 没有 Codex token 时返回 null，整块不渲染——纯 Claude 用户看不到一行
+  // 「Codex 0%」的噪音。取整与成本口径带共用最大余数法。
+  const sourceProvenance = useMemo(
+    () => buildSourceProvenance(range.sourceTotals),
+    [range.sourceTotals]
+  );
+  const sourceAria = useMemo(() => {
+    if (!sourceProvenance) return "";
+    const parts = SOURCE_ORDER.map((source) => {
+      const percent = sourcePercentLabel(
+        sourceProvenance.percents[source],
+        sourceProvenance.shares[source]
+      );
+      return `${SOURCE_LABELS[source]} ${percent}`;
+    });
+    return `来源口径：${parts.join("，")}；按 token 计算，两项合计 100%`;
+  }, [sourceProvenance]);
+
   const trendData = useMemo(
     () =>
       range.dailySeries.map((point) => ({
@@ -846,17 +874,33 @@ export function UsageOverviewPage({
   // F4：与热力图吃同一份 `range.hourly`（7×24），折成 24 个小时合计；数字不变。
   const clock = useMemo(() => buildActivityClock(range.hourly), [range.hourly]);
 
+  // 项目榜的来源拆分（Issue #447）：只给榜上的项目算，且只保留真的含
+  // Codex 的——Claude-only 的行不出现第二行小字，行为与 #445 之前一致。
+  const projectSources = useMemo(() => {
+    const sources = new Map<string, ProjectSourceSplit>();
+    for (const slice of range.topProjects) {
+      if (slice.label === OTHER_LABEL) continue;
+      const bucket = range.projects.get(slice.label);
+      if (!bucket) continue;
+      const split = projectSourceSplit(bucket);
+      if (split) sources.set(slice.label, split);
+    }
+    return sources;
+  }, [range.projects, range.topProjects]);
+
   const projectData = useMemo(
     () =>
       range.topProjects.map((slice) => {
         const path = projectPaths.get(slice.label);
+        const split = projectSources.get(slice.label);
         return {
           value: slice.value,
           label: formatProjectPath(slice.label, path),
-          hint: path ?? slice.label
+          hint: path ?? slice.label,
+          ...(split ? { note: split.note } : {})
         };
       }),
-    [range.topProjects, projectPaths]
+    [range.topProjects, projectPaths, projectSources]
   );
 
   // Model ids are raw API identifiers; the legend and the bar share this one
@@ -1579,11 +1623,73 @@ export function UsageOverviewPage({
                 </p>
               </div>
             ) : null}
+            {/* 来源口径带（Issue #447）：解释「总量里有多少来自 Codex」，
+                仍是注释而不是第二个读数。没有 Codex 数据时整块不渲染。 */}
+            {sourceProvenance ? (
+              <div
+                className={styles.sourceBasis}
+                role="group"
+                aria-label={sourceAria}
+                data-probe="kpi-source-basis"
+              >
+                <div className={styles.sourceBasisHead}>
+                  <span className={styles.sourceBasisTitle}>来源口径</span>
+                  <span className={styles.sourceBasisMeta}>按 token 占比 · 不是会话占比</span>
+                </div>
+                <div
+                  className={styles.sourceBasisBar}
+                  data-probe="kpi-source-basis-bar"
+                  aria-hidden="true"
+                >
+                  {SOURCE_ORDER.map((source) => (
+                    <span
+                      key={source}
+                      className={styles.sourceBasisSegment}
+                      data-source={source}
+                      style={{ width: `${sourceProvenance.shares[source] * 100}%` }}
+                    />
+                  ))}
+                </div>
+                <ul className={styles.sourceBasisLegend}>
+                  {SOURCE_ORDER.map((source) => {
+                    const percent = sourcePercentLabel(
+                      sourceProvenance.percents[source],
+                      sourceProvenance.shares[source]
+                    );
+                    const sessions = sourceProvenance.sessions[source];
+                    return (
+                      <li
+                        key={source}
+                        data-probe="kpi-source-basis-item"
+                        data-source={source}
+                        data-share={sourceProvenance.shares[source]}
+                      >
+                        <span
+                          className={styles.sourceBasisSwatch}
+                          data-source={source}
+                          aria-hidden="true"
+                        />
+                        <span className={styles.sourceBasisLabel}>
+                          <span className={styles.sourceBasisName}>
+                            {`${SOURCE_LABELS[source]} ${percent}`}
+                          </span>
+                          {sessions > 0 ? ` · ${sessions} 个会话` : null}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className={styles.sourceBasisNote} data-probe="kpi-source-basis-note">
+                  {`本窗口 ${sourceProvenance.codexPercentLabel} token 来自 Codex；两项按 token 合计 100%，与上方的 Tokens 总量同口径。`}
+                </p>
+              </div>
+            ) : null}
             {/* 免责说明跨列收在卡片底部：它此前是成本那一列的第三层（列头「非账单」
             + chip「估算」+「快照日期」），把整张卡撑高、另外三列各留 60px 死白。 */}
             <p className={styles.kpiFootnote}>
               第一格固定为今天，其余为所选时间范围（近 {days} 天）。Tokens 总量、会话数、
-              消息数读自本机日志；估算成本按定价快照（{PRICING_AS_OF}）折算，不是账单。
+              消息数读自本机日志{sourceProvenance ? "（Claude Code 与 Codex）" : ""}；
+              估算成本按定价快照（{PRICING_AS_OF}）折算，不是账单。
               {cost.hasUnknown
                 ? ` 部分会话未知价 · 约 ${formatTokenCount(cost.unknownTokens)} token 未计入`
                 : ""}{" "}
@@ -1640,7 +1746,13 @@ export function UsageOverviewPage({
                 原来的横向条形图，点「对比」整块换成左右镜像的对垒视图。标题与
                 actions 是同一视觉单元，切换必须连标题一起换，所以整块面板由
                 ProjectArenaPanel 渲染。 */}
-            <ProjectArenaPanel inputs={inputs} days={days} data={projectData} projects={range.topProjects} />
+            <ProjectArenaPanel
+              inputs={inputs}
+              days={days}
+              data={projectData}
+              projects={range.topProjects}
+              projectSources={projectSources}
+            />
 
             {/* F6 项目卡片（Round CC）：一张卡一段读数 + 14 天走势，半宽列读不全；
                 整行插在分布与日历之间——「先看分布、再挑一个项目看细读数」。 */}
@@ -1739,6 +1851,13 @@ export function UsageOverviewPage({
                     </li>
                   ))}
                 </ul>
+              ) : null}
+              {/* Issue #447：Codex 的模型通常不在 Claude 定价快照里。只在
+                  本窗口真有 Codex 数据时说明，纯 Claude 页面不多一行噪音。 */}
+              {sourceProvenance ? (
+                <p className={styles.modelSourceNote} data-probe="model-source-note">
+                  未收录定价的模型来自 Codex 或新模型；它们的 token 仍计入总量，但不计入折算金额。
+                </p>
               ) : null}
                 </>
               )}
