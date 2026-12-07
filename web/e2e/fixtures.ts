@@ -254,6 +254,34 @@ function offsetToYesterday(newestDay: number): number {
   return Math.round((target - newestDay) / 86_400_000);
 }
 
+/** Codex 夹具里最新的活动日（2026-12-01）——Codex 场景的平移锚点。 */
+const CODEX_FIXTURE_NEWEST_DAY = Date.UTC(2026, 11, 1);
+
+/**
+ * Codex 来源场景（Issue #445 第一步）。
+ *
+ * 只装一份真实形状的 rollout，不叠默认八份：读数要能逐字对账。
+ * 两次 `token_usage_record` 是**增量**读数，四类计数器合计
+ * 30,800 = 10,500 + 20,300（两次 `total_tokens` 之和）——据此可以断言
+ * input 里的缓存部分没有被 `cacheRead` 重复计算。时间戳平移到昨天，
+ * 7 / 30 / 90 三档都在窗内。
+ *
+ * 夹具里刻意埋了消息与 reasoning 的哨兵文本；页面与 DOM 都不该出现它们。
+ */
+export function codexScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const offset = offsetToYesterday(CODEX_FIXTURE_NEWEST_DAY);
+  const content = shiftDays(fixture("codex-rollout.jsonl"), offset);
+  const base = emptyScenario(overrides);
+  return {
+    ...base,
+    updater: { currentVersion: APP_VERSION, ...overrides.updater },
+    files: {
+      ...base.files,
+      [`${HOME}/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-codex-e2e-0001.jsonl`]: content
+    }
+  };
+}
+
 /**
  * 默认场景 + 错误夹具会话（/repo/error-demo，两个自然日：API 错误 3 +
  * 工具错误 4 + 一次被排除的 AskUserQuestion 拒绝 + 一条 sidechain 失败）。

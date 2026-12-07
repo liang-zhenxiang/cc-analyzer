@@ -47,27 +47,52 @@ function createUsageBridges(
   opts: { failReads?: readonly string[] } = {}
 ): Bridges {
   const fail = new Set(opts.failReads ?? []);
-  const byDir = new Map<string, string[]>();
+
+  /**
+   * 通用虚拟目录树：文件路径反推目录。未声明的目录按 ENOENT 抛错——这样
+   * 「Codex 目录不存在」与「目录存在但为空」才是两条可区分的路径（真实文件
+   * 系统也如此），而不是被假 bridge 一律伪装成空数组。
+   */
+  const norm = (path: string) => path.replace(/\/+$/, "") || "/";
+  const parentOf = (path: string) => {
+    const value = norm(path);
+    const index = value.lastIndexOf("/");
+    return index <= 0 ? "/" : value.slice(0, index);
+  };
+  const baseOf = (path: string) => norm(path).slice(norm(path).lastIndexOf("/") + 1);
+  const dirs = new Set<string>();
   for (const path of Object.keys(files)) {
-    const segments = path.split("/");
-    const dir = segments.slice(0, -1).join("/");
-    byDir.set(dir, [...(byDir.get(dir) ?? []), segments[segments.length - 1]]);
+    let dir = parentOf(path);
+    while (dir !== "/" && !dirs.has(dir)) {
+      dirs.add(dir);
+      dir = parentOf(dir);
+    }
   }
-  const projectDirs = [...byDir.keys()].filter((dir) => dir.startsWith(`${PROJECTS_ROOT}/`));
 
   return {
     fs: {
       homeDir: vi.fn(async () => "/home/tester"),
       appDataDir: vi.fn(async () => "/app-data"),
-      readDir: vi.fn(async (path: string) =>
-        path === PROJECTS_ROOT
-          ? projectDirs.map((dir) => ({
-              name: dir.slice(PROJECTS_ROOT.length + 1),
-              is_dir: true,
-              is_file: false
-            }))
-          : (byDir.get(path) ?? []).map((name) => ({ name, is_dir: false, is_file: true }))
-      ),
+      readDir: vi.fn(async (path: string) => {
+        const dir = norm(path);
+        if (!dirs.has(dir)) {
+          const error = new Error(`ENOENT: no such directory, ${dir}`) as NodeJS.ErrnoException;
+          error.code = "ENOENT";
+          throw error;
+        }
+        const children = new Map<string, boolean>();
+        for (const directory of dirs) {
+          if (parentOf(directory) === dir) children.set(baseOf(directory), true);
+        }
+        for (const file of Object.keys(files)) {
+          if (parentOf(file) === dir) children.set(baseOf(file), false);
+        }
+        return [...children].map(([name, isDir]) => ({
+          name,
+          is_dir: isDir,
+          is_file: !isDir
+        }));
+      }),
       readText: vi.fn(async (path: string) => {
         if (fail.has(path)) throw new Error(`读取失败 ${path}`);
         const content = files[path];
@@ -80,11 +105,15 @@ function createUsageBridges(
       writeText: vi.fn(async (path: string, contents: string) => {
         files[path] = contents;
       }),
-      stat: vi.fn(async (path: string) => ({
-        is_file: true,
-        size: (files[path] ?? "").length,
-        mtime_ms: 1_700_000_000_000
-      }))
+      stat: vi.fn(async (path: string) => {
+        const content = files[path];
+        if (content === undefined) throw new Error(`文件不存在 ${path}`);
+        return {
+          is_file: true,
+          size: content.length,
+          mtime_ms: 1_700_000_000_000
+        };
+      })
     },
     events: { onSessionImport: vi.fn(async () => () => undefined) }
   } as unknown as Bridges;
@@ -285,6 +314,165 @@ describe("useUsageOverview", () => {
     const second = renderUsageHook(bridges);
     await waitFor(() => expect(second.result.current.scanning).toBe(false));
     expect(second.result.current.inputs[0]?.fileFacts).toHaveLength(1);
+  });
+
+  it("skips Codex silently when ~/.codex/sessions does not exist", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-only-claude/lll.jsonl`]:
+        userLine("l1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("l2", "2026-05-01T10:00:05.000Z")
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    expect(result.current.error).toBeNull();
+    expect(result.current.skipped).toBe(0);
+    expect(result.current.inputs).toHaveLength(1);
+    // 进度总数只含 Claude 会话：Codex 目录不存在时不产生任何分母。
+    expect(result.current.progress).toEqual({ done: 1, total: 1 });
+    expect(result.current.inputs[0]?.source).toBeUndefined();
+    // 确实尝试过 Codex 根目录（而不是根本没去看）。
+    expect(
+      vi.mocked(bridges.fs.readDir).mock.calls.some(([path]) => path.includes("/.codex/"))
+    ).toBe(true);
+  });
+
+  it("joins Codex rollouts into the same inputs and marks the source", async () => {
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-0001.jsonl";
+    const codex = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: "2026-11-03T01:30:47.332Z",
+        payload: {
+          session_id: "codex-session-0001",
+          cwd: "/Users/tester/repo/demo",
+          git: { branch: "main" }
+        }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: "2026-11-03T01:30:48.632Z",
+        payload: { model: "gpt-5-codex", cwd: "/Users/tester/repo/demo" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: "2026-11-03T01:30:54.616Z",
+        payload: {
+          usage: {
+            input_tokens: 14_176,
+            cached_input_tokens: 2_048,
+            cache_write_input_tokens: 0,
+            output_tokens: 732,
+            reasoning_output_tokens: 448,
+            total_tokens: 14_908
+          }
+        }
+      })
+    ].join("\n");
+
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-with-codex/mmm.jsonl`]:
+        userLine("m1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("m2", "2026-05-01T10:00:05.000Z"),
+      [codexPath]: codex
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    expect(result.current.error).toBeNull();
+    expect(result.current.skipped).toBe(0);
+    expect(result.current.progress).toEqual({ done: 2, total: 2 });
+    expect(result.current.inputs).toHaveLength(2);
+
+    const codexInput = result.current.inputs.find((input) => input.source === "codex");
+    expect(codexInput).toBeDefined();
+    expect(codexInput?.projectLabel).toBe("demo");
+    expect(codexInput?.projectPath).toBe("/Users/tester/repo/demo");
+    expect(codexInput?.records).toHaveLength(1);
+    expect(codexInput?.records[0]?.model).toBe("gpt-5-codex");
+    // input 扣掉缓存：14,176 - 2,048；缓存读单列，reasoning 不另加。
+    expect(codexInput?.records[0]?.usage).toEqual({
+      inputTokens: 12_128,
+      outputTokens: 732,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 2_048
+    });
+
+    // Claude 侧的输入不受影响（source 缺省）。
+    expect(result.current.inputs.find((input) => input.source === undefined)).toBeDefined();
+
+    // 聚合层无需第二套求和：Claude（1000/200/3000/40000）+ Codex。
+    expect(result.current.aggregate.totals).toEqual({
+      input: 1_000 + 12_128,
+      output: 200 + 732,
+      cacheCreation: 3_000,
+      cacheRead: 40_000 + 2_048
+    });
+    // Claude 的 user + assistant 两条，加上 Codex 的一条 assistant。
+    expect(result.current.aggregate.messages).toBe(3);
+    expect(result.current.aggregate.sessionCount).toBe(2);
+  });
+
+  it("prefers the Rust line prefilter and never reads the whole Codex file", async () => {
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-prefilter.jsonl";
+    const codex = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: "2026-11-03T01:30:47.332Z",
+        payload: { session_id: "codex-prefilter-1", cwd: "/Users/tester/repo/prefilter" }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: "2026-11-03T01:30:48.632Z",
+        payload: { model: "gpt-5-codex" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: "2026-11-03T01:30:54.616Z",
+        payload: {
+          usage: {
+            input_tokens: 1_000,
+            cached_input_tokens: 200,
+            output_tokens: 50,
+            reasoning_output_tokens: 10,
+            total_tokens: 1_050
+          }
+        }
+      })
+    ].join("\n");
+
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-prefilter/nnn.jsonl`]:
+        userLine("n1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("n2", "2026-05-01T10:00:05.000Z"),
+      [codexPath]: codex
+    });
+    const readCodexTokenLines = vi.fn(async () => codex);
+    bridges.fs.readCodexTokenLines = readCodexTokenLines;
+    // 整文件读取若被调用就让它失败：证明 Codex 分支确实走了预筛命令。
+    const failWholeRead = vi.fn(async () => {
+      throw new Error("不应整文件读取 Codex");
+    });
+    const originalReadText = bridges.fs.readText;
+    bridges.fs.readText = vi.fn(async (path: string) => {
+      if (path === codexPath) return failWholeRead();
+      return originalReadText(path);
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    expect(result.current.error).toBeNull();
+    expect(readCodexTokenLines).toHaveBeenCalledWith(codexPath);
+    expect(failWholeRead).not.toHaveBeenCalled();
+
+    const codexInput = result.current.inputs.find((input) => input.source === "codex");
+    expect(codexInput?.projectLabel).toBe("prefilter");
+    expect(codexInput?.records[0]?.usage).toEqual({
+      inputTokens: 800,
+      outputTokens: 50,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 200
+    });
   });
 
   it("drops a superseded scan when the session list changes mid-flight", async () => {

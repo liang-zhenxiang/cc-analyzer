@@ -3,6 +3,13 @@ import { useBridges } from "../../api/bridges";
 import { useSessions } from "../sessions/useSessions";
 import { parseJsonlTextAsync } from "../sessions/parseJsonl";
 import { sharedSessionParseCache } from "../sessions/sessionParseCache";
+import {
+  codexSessionsRoot,
+  listCodexSessionFiles,
+  type CodexSessionFile
+} from "../sessions/codexScanner";
+import { parseCodexRolloutAsync, type CodexRollout } from "../sessions/parseCodexRollout";
+import { codexRolloutToUsageInput } from "./codexInput";
 import { YieldBudget, yieldToMain } from "../../lib/yieldToMain";
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { ParsedSession } from "../sessions/types";
@@ -25,6 +32,16 @@ import { checkClaudeRoot, type RootCheck } from "../onboarding/claudeRoot";
 const parseCache = sharedSessionParseCache;
 
 /**
+ * Codex rollout 的解析缓存（Issue #445）。与 Claude 的缓存互不相干：两者
+ * 产出类型不同，混进同一个单例只会让「一个文件解析一次」的契约变得含混。
+ * 键是文件路径，mtime / size 变化即失效。
+ */
+const codexParseCache = new Map<
+  string,
+  { mtimeMs: number; sizeBytes: number; rollout: CodexRollout }
+>();
+
+/**
  * Intermediate results reach the page in batches: every `setInputs` changes the
  * page's `aggregateRange` memo, which re-reads every record accumulated so far.
  * Per-session publication would turn the scan into O(sessions² × records) for
@@ -32,6 +49,16 @@ const parseCache = sharedSessionParseCache;
  * human eye while the per-session progress counter keeps updating.
  */
 const PUBLISH_EVERY = 8;
+
+/**
+ * Codex 文件读取的并发窗口（Issue #445）。
+ *
+ * 即使 Rust 只回传 41 MB 预筛文本，474 个文件逐个 `await` 也会把每次 IPC
+ * 往返串起来；按 8 个一批并发发起读取，既重叠等待，又不会同时把 934 MB
+ * 全压进内存。Rust 侧每条命令只做行过滤，天然适合并发。批内仍逐个解析 /
+ * 聚合，顺序与产出不变。
+ */
+const CODEX_READ_CONCURRENCY = 8;
 
 export type UsageScanProgress = { done: number; total: number };
 
@@ -115,6 +142,8 @@ export function useUsageOverview() {
 
     setScanning(true);
     setSkipped(0);
+    // 总数要等 Codex 文件列完才知道（Claude 会话数 + Codex 文件数）；先按
+    // Claude 侧给一个不闪烁的初值，列完立刻校正。
     setProgress({ done: 0, total: scanTarget.length });
     setInputs([]);
     setAggregate(emptyAggregate());
@@ -153,6 +182,18 @@ export function useUsageOverview() {
         // a later merge would retroactively edit the "past" render.
         setAggregate(mergeAggregate(emptyAggregate(), accumulated));
       };
+
+      // Codex 是旁路来源（Issue #445）：先列文件。目录不存在 / 读不动都返回
+      // 空数组，既不会让扫描报错，也不会挡住下面 Claude 侧的循环。
+      let codexFiles: CodexSessionFile[] = [];
+      try {
+        codexFiles = await listCodexSessionFiles(bridges.fs, await codexSessionsRoot(bridges.fs));
+      } catch {
+        codexFiles = [];
+      }
+      if (scanIdRef.current !== scanId) return;
+      const total = scanTarget.length + codexFiles.length;
+      setProgress({ done: 0, total });
 
       try {
         for (const session of scanTarget) {
@@ -209,7 +250,7 @@ export function useUsageOverview() {
             failed += 1;
           }
           done += 1;
-          setProgress({ done, total: scanTarget.length });
+          setProgress({ done, total });
           if (collected.length - published >= PUBLISH_EVERY) publish();
           // Yield between sessions: `parseJsonlTextAsync` already yields inside
           // a session, but a run of tiny sessions would otherwise hog the loop.
@@ -220,7 +261,87 @@ export function useUsageOverview() {
             budget.reset();
           }
         }
+
+        // Codex 用量（Issue #445）：每条 token_usage_record 是一条增量读数，
+        // 适配成 assistant 记录后并入同一套聚合——没有第二套求和逻辑。
+        // 体检（health）仍只统计 Claude 会话：它的六个数字是 Claude 日志的
+        // 口径（工具配对、截断行），把 Codex 掺进去会得到没有意义的读数。
+        //
+        // 读取按 `CODEX_READ_CONCURRENCY` 成批并发，解析与聚合仍逐个进行：
+        // 进度与顺序不变，只是把 IPC 往返的等待重叠起来。
+        type Prefetched =
+          | { file: CodexSessionFile; rollout: CodexRollout }
+          | { file: CodexSessionFile; text: string }
+          | { file: CodexSessionFile; error: true };
+
+        for (let start = 0; start < codexFiles.length; start += CODEX_READ_CONCURRENCY) {
+          if (scanIdRef.current !== scanId) return;
+          const batch = codexFiles.slice(start, start + CODEX_READ_CONCURRENCY);
+
+          const prefetched = await Promise.all(
+            batch.map(async (file): Promise<Prefetched> => {
+              const cached = codexParseCache.get(file.path);
+              if (
+                cached &&
+                cached.mtimeMs === file.mtimeMs &&
+                cached.sizeBytes === file.sizeBytes
+              ) {
+                return { file, rollout: cached.rollout };
+              }
+              try {
+                // 优先走 Rust 侧流式预筛：934 MB 的消息原文留在原生进程里，
+                // 只把三类记录行过 IPC。老宿主没有这个命令时回退整文件读取
+                // ——解析逻辑与产出完全一致，只是慢。
+                const text = bridges.fs.readCodexTokenLines
+                  ? await bridges.fs.readCodexTokenLines(file.path)
+                  : await bridges.fs.readText(file.path);
+                return { file, text };
+              } catch {
+                return { file, error: true };
+              }
+            })
+          );
+          if (scanIdRef.current !== scanId) return;
+
+          for (const item of prefetched) {
+            if ("error" in item) {
+              // 单个 Codex 文件读不动不拖垮整个仪表盘，也不影响 Claude 数据。
+              failed += 1;
+            } else if ("rollout" in item) {
+              const input = codexRolloutToUsageInput(item.rollout);
+              if (input) {
+                collected.push(input);
+                mergeInto(accumulated, aggregateSessionInput(input));
+              }
+            } else {
+              const rollout = await parseCodexRolloutAsync(item.text);
+              if (scanIdRef.current !== scanId) return;
+              codexParseCache.set(item.file.path, {
+                mtimeMs: item.file.mtimeMs,
+                sizeBytes: item.file.sizeBytes,
+                rollout
+              });
+              const input = codexRolloutToUsageInput(rollout);
+              if (input) {
+                collected.push(input);
+                mergeInto(accumulated, aggregateSessionInput(input));
+              }
+            }
+            done += 1;
+            setProgress({ done, total });
+            // Codex 逐条发布会让页面在扫描期间反复重算整个区间（30k 条记录
+            // × 数十次 publish）。Claude 侧每 8 个会话发布一次是合理的，
+            // Codex 因为有几百个文件、上万条记录，只在整段扫描结束后发布一次；
+            // 中间的进度仍由 setProgress 逐条更新。
+          }
+          if (budget.expired()) {
+            await yieldToMain();
+            budget.reset();
+          }
+        }
+
         publish();
+
         setSkipped(failed);
         setHealthStats({ ...health });
       } finally {

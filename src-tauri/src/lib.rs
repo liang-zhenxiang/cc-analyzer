@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    io::{BufRead, BufReader, Read},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
     sync::Mutex as StdMutex,
@@ -141,6 +142,97 @@ fn read_head(path: String, max_bytes: u64) -> Result<String, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| io_error("读取文件失败", e))?;
     Ok(string_from_head(bytes))
+}
+
+/// Codex rollout 单行上限（Issue #445）：8 MB。
+///
+/// 真实的三类记录（`session_meta` / `turn_context` / `token_usage_record`）
+/// 都很短；长到这个量级的只可能是消息 / reasoning / 工具输出。超限行整行
+/// 丢弃，不进返回值，也不在内存里留完整副本。
+const CODEX_MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 前端 JS 解析器认的三类记录标记。Rust 侧只做**行过滤**，不做解析——
+/// JSON 的结构与口径仍由 `parseCodexRollout.ts` 一处决定，避免两边漂移。
+const CODEX_LINE_MARKERS: [&str; 3] = [
+    "\"session_meta\"",
+    "\"turn_context\"",
+    "\"token_usage_record\"",
+];
+
+fn contains_codex_marker(line: &str) -> bool {
+    // 用 `str::contains`（std 的优化实现）而不是自己写字节窗口扫描：
+    // debug 构建下后者对 934 MB 做三次逐字节比较会慢一个数量级，而这正是
+    // 这条命令要消灭的成本。
+    CODEX_LINE_MARKERS
+        .iter()
+        .any(|marker| line.contains(marker))
+}
+
+/// 从任意 `BufRead` 流式筛出 Codex 相关行。
+///
+/// 逐行读取并按 `max_line_bytes` 截断：超限行会继续读到换行（或 EOF）后
+/// 整行丢弃，既不把长行留在结果里，也不会把它之后的内容读错位。
+/// 坏 JSON 行只要带标记就原样透传——JS 解析器本来就会跳过它，Rust 侧
+/// 不重复实现一套校验。
+fn codex_token_lines_from_reader<R: BufRead>(
+    mut reader: R,
+    max_line_bytes: u64,
+) -> std::io::Result<String> {
+    let mut out = String::new();
+
+    loop {
+        let mut line = Vec::new();
+        // 多读 1 字节：用来区分「换行前恰好到上限」与「这一行超限」。
+        let read = (&mut reader)
+            .take(max_line_bytes + 1)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+
+        let terminated = line.last() == Some(&b'\n');
+        if !terminated && line.len() as u64 > max_line_bytes {
+            // 丢弃这一行的剩余部分，直到换行或 EOF。
+            loop {
+                let mut rest = Vec::new();
+                let consumed = reader.read_until(b'\n', &mut rest)?;
+                if consumed == 0 || rest.last() == Some(&b'\n') {
+                    break;
+                }
+            }
+            continue;
+        }
+
+        while matches!(line.last(), Some(&b'\n') | Some(&b'\r')) {
+            line.pop();
+        }
+        // 有效记录必须是 UTF-8；lossy 只是为了让坏字节行还能透传给 JS 去
+        // 跳过，而不是在这里静默改变筛选语义。合法 UTF-8 时它是零拷贝借用。
+        let text = String::from_utf8_lossy(&line);
+        if contains_codex_marker(&text) {
+            out.push_str(&text);
+            out.push('\n');
+        }
+    }
+
+    Ok(out)
+}
+
+/// `~/.codex/sessions` 里单个 rollout 文件的流式预筛。
+///
+/// 返回只含三类记录行的文本（`\n` 分隔）。934 MB 的真实日志经这一层后
+/// 回传约 41 MB（本机 474 个文件实测），避免整份消息原文过 IPC；首次冷扫描
+/// 由分钟级降到约 7 秒。
+///
+/// 用 `tauri::ipc::Response` 走**原始字节**而不是 JSON 字符串：实测 41 MB
+/// 的字符串走 JSON IPC 要约 17 秒（Tauri 需要转义/再解析），原始字节通道
+/// 没有这层开销。前端用 `TextDecoder` 还原成同一个字符串，JS 解析器不变。
+#[tauri::command]
+fn read_codex_token_lines(path: String) -> Result<tauri::ipc::Response, String> {
+    let file = std::fs::File::open(&path).map_err(|e| io_error("读取文件失败", e))?;
+    let text = codex_token_lines_from_reader(BufReader::new(file), CODEX_MAX_LINE_BYTES)
+        .map_err(|e| io_error("读取文件失败", e))?;
+    Ok(tauri::ipc::Response::new(text.into_bytes()))
 }
 
 #[tauri::command]
@@ -3726,6 +3818,7 @@ pub fn run() {
             stat,
             read_text,
             read_head,
+            read_codex_token_lines,
             write_text,
             write_binary,
             run_lines,
@@ -3783,7 +3876,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_dir_from, io_error, string_from_head, write_binary};
+    use super::{
+        codex_token_lines_from_reader, home_dir_from, io_error, read_codex_token_lines,
+        string_from_head, write_binary,
+    };
     use std::collections::BTreeSet;
     use std::ffi::OsString;
 
@@ -3943,6 +4039,85 @@ mod tests {
         // 逐字节从尾部回退到第一个合法前缀——非法字节之后的内容不会保留，
         // 也不会出现替换字符。这个「静默截断」是当前实现的实际行为。
         assert_eq!(string_from_head(vec![b'a', 0xFF, b'b', b'c']), "a");
+    }
+
+    // --- codex_token_lines_from_reader：只做行过滤，JSON 口径仍归 JS 解析器 ---
+
+    #[test]
+    fn codex_filter_keeps_only_the_three_record_types() {
+        let input = concat!(
+            "{\"type\":\"session_meta\",\"timestamp\":\"t\"}\n",
+            "{\"type\":\"event_msg\",\"payload\":{\"text\":\"ignored\"}}\n",
+            "{\"type\":\"turn_context\",\"payload\":{}}\n",
+            "{\"type\":\"response_item\",\"payload\":{}}\n",
+            "{\"type\":\"token_usage_record\",\"payload\":{}}\n",
+        );
+
+        let out =
+            codex_token_lines_from_reader(std::io::Cursor::new(input.as_bytes()), 1_024).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("\"session_meta\""));
+        assert!(lines[1].contains("\"turn_context\""));
+        assert!(lines[2].contains("\"token_usage_record\""));
+    }
+
+    #[test]
+    fn codex_filter_passes_through_bad_json_that_carries_a_marker() {
+        // Rust 不实现第二套解析：带标记的坏行原样透传，由 JS 解析器跳过。
+        let bad = "{\"type\":\"token_usage_record\", broken";
+        let input = format!("{bad}\n{{\"type\":\"event_msg\"}}\n{{\"type\":\"unknown\", broken\n");
+
+        let out =
+            codex_token_lines_from_reader(std::io::Cursor::new(input.as_bytes()), 1_024).unwrap();
+
+        assert_eq!(out, format!("{bad}\n"));
+    }
+
+    #[test]
+    fn codex_filter_drops_a_line_over_the_cap_and_resynchronizes() {
+        // 上限设 32 字节：超长行整行丢弃，但不能吞掉它后面的有效行。
+        let cap = 32_u64;
+        let long = format!(
+            "{{\"type\":\"session_meta\",\"x\":\"{}\"}}",
+            "a".repeat(100)
+        );
+        let good = "{\"type\":\"token_usage_record\"}";
+        let input = format!("{long}\n{good}\n");
+
+        let out =
+            codex_token_lines_from_reader(std::io::Cursor::new(input.as_bytes()), cap).unwrap();
+
+        assert_eq!(out, format!("{good}\n"));
+    }
+
+    #[test]
+    fn codex_filter_strips_crlf_and_keeps_the_last_line_without_a_newline() {
+        let input = "{\"type\":\"turn_context\"}\r\n{\"type\":\"token_usage_record\"}";
+
+        let out =
+            codex_token_lines_from_reader(std::io::Cursor::new(input.as_bytes()), 1_024).unwrap();
+
+        assert_eq!(
+            out,
+            "{\"type\":\"turn_context\"}\n{\"type\":\"token_usage_record\"}\n"
+        );
+    }
+
+    #[test]
+    fn codex_filter_missing_file_is_an_error_without_leaking_the_path() {
+        let error =
+            match read_codex_token_lines("/definitely/not/here/codex-rollout.jsonl".to_string()) {
+                Ok(_) => panic!("不存在的文件必须返回 Err"),
+                Err(error) => error,
+            };
+
+        assert!(error.contains("文件或目录不存在"), "实际错误：{error}");
+        assert!(
+            !error.contains("/definitely/not/here"),
+            "错误文案不应泄漏路径"
+        );
     }
 
     // --- home_dir_from：USERPROFILE 优先、HOME 兜底、空值不算数 ---

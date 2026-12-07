@@ -55,6 +55,11 @@ export type UsageSessionInput = {
   records: readonly SessionRecord[];
   projectLabel: string;
   /**
+   * 数据来源（Issue #445）。缺省视为 `"claude"`：既有扫描输入与测试字面量
+   * 都不用改，聚合层也不据此分流；导出 / UI 需要区分来源时读它即可。
+   */
+  source?: "claude" | "codex";
+  /**
    * The session's actual working directory, when the log carried one. Buckets
    * stay keyed by `projectLabel` (the encoded directory name); this is carried
    * alongside so the view can print a real project name instead of the

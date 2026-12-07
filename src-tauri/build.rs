@@ -6,6 +6,7 @@ fn main() {
                 "stat",
                 "read_text",
                 "read_head",
+                "read_codex_token_lines",
                 "write_text",
                 "write_binary",
                 "run_lines",

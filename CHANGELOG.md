@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **用量总览开始统计 Codex CLI 的本地用量**：除 `~/.claude/projects` 外，扫描会只读地读取 `~/.codex/sessions` 下的 rollout 日志，把每次调用的输入、输出与缓存 token 并入同一套聚合、日历与项目归因——没有第二套求和逻辑（成本仍按既有定价表折算，尚未收录的 Codex 模型按「未定价」处理，不硬报 $0）。Codex 的 `input_tokens` 已包含缓存读取（`total_tokens = input_tokens + output_tokens`），因此映射时把缓存部分从 input 中扣出单列为缓存读取，避免同一批 token 被加两遍；`reasoning_output_tokens` 已含在 `output_tokens` 里，不重复计入。没有安装 Codex 时静默跳过，不影响 Claude 侧扫描；只装了 Codex、没有 Claude Code 的用户也不会再被开箱欢迎层拦住。消息、reasoning 与工具输出原文在解析阶段即被忽略，不进入任何界面或导出。为避免 934 MB 的消息原文整体过 IPC，原生侧新增流式预筛命令，只回传三类记录行（本机 474 个文件 / 934 MB → 41 MB），首次全量扫描由分钟级降到约 7 秒（Issue #445 第一步）。
+
 ### Fixed
 
 - **用量总览不再因为后台窗口而等 20 秒**：扫描的让出原语从 `setTimeout(0)` 换成 `scheduler.yield()` / `MessageChannel` 任务队列，WebKit 对后台窗口约 1 秒的 timer 节流不再放大每一次让出；同时改为按 8ms 时间预算让出——小会话几乎一次都不停，大会话仍保持界面响应。真机同场景（31 个会话）三次扫描由 0.6s / 20.2s / 21.3s 降到 52ms / 4ms / 2ms（Issue #443）。

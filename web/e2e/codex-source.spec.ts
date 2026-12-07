@@ -1,0 +1,104 @@
+import { test, expect, codexScenario } from "./fixtures";
+
+/**
+ * Codex 本地日志接入（Issue #445 第一步）。
+ *
+ * 场景只装一份 Codex rollout（无 Claude 会话）：用量页的读数因此全部来自
+ * Codex，且可以逐字对账——两次增量记录的 `total_tokens` 之和是 30,800。
+ *
+ * 两个引擎都跑（Chromium + WebKit）：Codex 扫描走的是同一套 bridge 调用，
+ * 但 WebKit 是 macOS Tauri 的真实渲染引擎，值得覆盖。
+ */
+
+test.use({ scenario: codexScenario() });
+
+const DASHBOARD = "用量总览";
+/** WebKit 在本机冷启动 + 并行跑多个项目时明显更慢；就绪类断言给足时间。 */
+const READY = 30_000;
+
+test.describe.configure({ timeout: 90_000 });
+
+test.describe("Codex 本地日志", () => {
+  test("用量页把 Codex rollout 计入 token、会话与项目", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+
+    const dashboard = page.getByLabel(DASHBOARD);
+    await expect(dashboard).toBeVisible();
+
+    // 30,800 = 10,500 + 20,300（两次 usage 的 total_tokens）。若把
+    // cached_input_tokens 既算进 input 又单独算 cacheRead，这里会变成 47,800。
+    const tokensTile = dashboard
+      .locator("div[class*='kpiRow']")
+      .getByText("Tokens 总量", { exact: true })
+      .locator("..");
+    await expect(tokensTile.getByText("30,800", { exact: true })).toBeVisible({ timeout: READY });
+
+    // 会话数 1：一份 rollout 就是一个会话；消息数 2：两条用量记录。
+    const sessionsTile = dashboard
+      .locator("div[class*='kpiRow']")
+      .getByText("会话数", { exact: true })
+      .locator("..");
+    await expect(sessionsTile.getByText("1", { exact: true })).toBeVisible({ timeout: READY });
+
+    // 项目标签取 cwd 末段（/repo/codex-demo → codex-demo）。
+    const projects = page.getByRole("img", { name: "按项目分布" });
+    await expect(projects).toBeVisible({ timeout: READY });
+    await expect(projects).toContainText("codex-demo", { timeout: READY });
+
+    // 模型名原样展示（非 Claude 家族不猜版本）。
+    await expect(
+      page.locator("span[class*='modelName']", { hasText: "gpt-5-codex" })
+    ).toBeVisible({ timeout: READY });
+  });
+
+  test("消息与 reasoning 原文不进入 DOM", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+
+    const body = page.locator("body");
+    await expect(body).not.toContainText("CODEX-E2E-MESSAGE-DO-NOT-RENDER");
+    await expect(body).not.toContainText("CODEX-E2E-REASONING-DO-NOT-RENDER");
+  });
+
+  test("Codex 走 Rust 预筛命令，而不是整文件 read_text", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+
+    const log = await page.evaluate(
+      () =>
+        (window as unknown as { __CCA_E2E_LOG__?: Array<{ op: string; args: unknown[] }> })
+          .__CCA_E2E_LOG__ ?? []
+    );
+    expect(log.filter((entry) => entry.op === "read_codex_token_lines").length).toBeGreaterThan(0);
+    // 整文件读取带 `.codex/` 路径的一次都不该出现。
+    expect(
+      log.filter(
+        (entry) => entry.op === "read_text" && JSON.stringify(entry.args).includes(".codex/")
+      )
+    ).toEqual([]);
+  });
+});
+
+test.describe("只有 Codex、没有 Claude 目录", () => {
+  // 不给 `~/.claude/projects` 声明任何目录（`emptyDirs: []`）：e2e 桩会对
+  // 未声明路径抛 ENOENT，开箱门因此看到 `missing`。这是本功能的真实目标用户。
+  test.use({ scenario: codexScenario({ emptyDirs: [] }) });
+
+  test("开箱门放行，用量页直接显示 Codex 数据", async ({ page }) => {
+    await page.goto("/");
+
+    // 项目等异步自检落地后，不能停在「还没有找到会话目录」。
+    await expect(page.getByText("还没有找到会话目录")).toHaveCount(0);
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+    await expect(page.getByLabel(DASHBOARD)).toBeVisible({ timeout: READY });
+    await expect(page.getByRole("img", { name: "按项目分布" })).toContainText(
+      "codex-demo",
+      { timeout: READY }
+    );
+  });
+});
