@@ -35,6 +35,14 @@ export interface FsBridge {
   readDir(path: string): Promise<DirEntry[]>;
   readText(path: string): Promise<string>;
   readHead(path: string, maxBytes: number): Promise<string>;
+  /**
+   * Codex rollout 的流式预筛（Issue #445）：Rust 侧只回传包含
+   * `session_meta` / `turn_context` / `token_usage_record` 三类记录标记的行，
+   * 避免把整份消息原文（本机实测 934 MB）通过 IPC 传进 WebView。
+   *
+   * 可选：老宿主 / 演示模式没有它，调用方必须回退 `readText`。
+   */
+  readCodexTokenLines?(path: string): Promise<string>;
   writeText(path: string, contents: string): Promise<void>;
   /**
    * Writes base64-decoded bytes. Optional: the poster's PNG export is the only

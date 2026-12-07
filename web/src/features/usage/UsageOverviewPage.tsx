@@ -1132,7 +1132,11 @@ export function UsageOverviewPage({
 
   // 加载 / 空 / 出错共用同一块舞台（`stage` 把内容压在主区中线上）：
   // 三者是同一件事的三个阶段，位置不该跟着语义跳。
-  if (error) {
+  //
+  // Claude 目录读失败不再无条件整页替换（Issue #445）：Codex 是独立来源，
+  // 扫描仍会产出 Codex 数据。只有「扫描结束、且一条可展示的数据都没有」时，
+  // 错误态才是用户真正需要的那块内容；扫描中先让主内容带着进度跑完。
+  if (error && !scanning && inputs.length === 0) {
     return (
       <div className={`${styles.page} ${styles.stage}`}>
         <ErrorState

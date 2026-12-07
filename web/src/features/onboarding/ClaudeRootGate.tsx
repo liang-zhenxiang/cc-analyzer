@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useBridges } from "../../api/bridges";
 import { Button } from "../../components/Button";
+import { codexSessionsRoot, listCodexSessionFiles } from "../sessions/codexScanner";
 import {
   CLAUDE_ROOT_CHANGED_EVENT,
   checkClaudeRoot,
@@ -26,25 +27,54 @@ const DEMO_ENTER_EVENT = "cca-demo-enter";
  * 只包住 `<main>` 里的内容，不动顶栏、设置抽屉与浮层——那些在「还没数据」
  * 时依然该可用（用户可以先去设置里调主题，或者打开命令面板）。
  *
- * 判定口径只有一条：`checkClaudeRoot` 说 `ok`（至少读到一个 `.jsonl`）才放行。
- * `empty` 也要拦：目录存在但空着，主内容只会是一片空图表，不如直接讲清楚。
+ * 判定口径：`checkClaudeRoot` 说 `ok`（至少读到一个 `.jsonl`）就放行；
+ * `empty` 也拦（目录存在但空着，主内容只会是一片空图表，不如直接讲清楚）。
+ * 唯一的例外是**Claude 目录完全不存在、但 `~/.codex/sessions` 有数据**
+ * （Issue #445）：此时放行，让用量页展示 Codex 用量；会话分析页自然是空列表，
+ * 这是可接受的——总比把只装了 Codex 的用户拦在欢迎层强。
  */
 export function ClaudeRootGate({ children }: { children: ReactNode }) {
   const bridges = useBridges();
   const [check, setCheck] = useState<RootCheck | null>(null);
+  // Claude 目录缺失时，Codex 仍可能是一个有数据的来源。这个标记只在该情况下
+  // 计算；为 true 就放行，让用量页去展示 Codex 数据。
+  const [codexAvailable, setCodexAvailable] = useState(false);
   const [checking, setChecking] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+
+  /**
+   * Claude 根目录自检 + Codex 旁路探测。两者一起返回，调用方一次性落地，
+   * 避免「先看到欢迎层、下一帧又跳回主内容」的闪烁。
+   *
+   * 只有 Claude 目录**完全不存在**时才去列 Codex（Issue #445）：`empty` /
+   * `unreadable` 本来就直接放行，没必要为它们多做一次目录遍历。
+   */
+  const inspect = useCallback(async (): Promise<{ root: RootCheck; codex: boolean }> => {
+    const root = await checkClaudeRoot(bridges);
+    if (root.state !== "missing") return { root, codex: false };
+    try {
+      const files = await listCodexSessionFiles(
+        bridges.fs,
+        await codexSessionsRoot(bridges.fs)
+      );
+      return { root, codex: files.length > 0 };
+    } catch {
+      // Codex 探测失败只意味着「这个来源不可用」，不能让开箱引导崩掉。
+      return { root, codex: false };
+    }
+  }, [bridges]);
 
   const runCheck = useCallback(async () => {
     setChecking(true);
     try {
-      const next = await checkClaudeRoot(bridges);
-      setCheck(next);
+      const next = await inspect();
+      setCheck(next.root);
+      setCodexAvailable(next.codex);
       setHint(null);
     } finally {
       setChecking(false);
     }
-  }, [bridges]);
+  }, [inspect]);
 
   useEffect(() => {
     void runCheck();
@@ -80,10 +110,11 @@ export function ClaudeRootGate({ children }: { children: ReactNode }) {
     setClaudeRoot(null);
     // 事件监听会重查一次；这里再同步查一次是为了在默认目录也不存在时立刻
     // 给出「先运行一次 Claude Code」的可执行提示，而不是沉默地停在原处。
-    const next = await checkClaudeRoot(bridges);
-    setCheck(next);
+    const next = await inspect();
+    setCheck(next.root);
+    setCodexAvailable(next.codex);
     setHint(
-      next.state === "ok" || next.state === "empty"
+      next.root.state === "ok" || next.root.state === "empty" || next.codex
         ? null
         : "默认目录还不存在。请先运行一次 Claude Code 生成会话，再点「重新扫描」。"
     );
@@ -94,12 +125,14 @@ export function ClaudeRootGate({ children }: { children: ReactNode }) {
   }
 
   // 自检还没回来时照常渲染主内容：有数据的用户不该为一次检查看到空白闪烁；
-  // 只有「连目录都找不到」才换成整页欢迎层：
+  // 只有「Claude 目录找不到、且 Codex 也没有数据」才换成整页欢迎层：
   // - `empty`（有目录、没会话）放行——用量页已有 H10 三步引导，整页再拦一次
   //   就是同一件事说两遍，而且会把「会话分析」等正常入口一起关掉；
   // - `unreadable`（权限 / IO 故障）放行——用户需要的是带「重试」的错误态，
-  //   不是一份劝他去装 Claude Code 的引导。
-  if (!check || check.state !== "missing") {
+  //   不是一份劝他去装 Claude Code 的引导；
+  // - `missing` + Codex 有数据（Issue #445）放行——只装了 Codex 的用户是
+  //   本功能的目标用户，不能把他们拦在「还没找到会话目录」。
+  if (!check || check.state !== "missing" || codexAvailable) {
     return <>{children}</>;
   }
 

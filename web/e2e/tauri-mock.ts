@@ -223,6 +223,20 @@ export function installTauriMock(scenario: MockScenario): void {
           const max = Number(a.maxBytes ?? 0);
           return readFile(a.path as unknown as string).slice(0, max);
         }
+        case "read_codex_token_lines": {
+          // 与 Rust 侧同一套行过滤：只回传三类记录；超长行丢弃。
+          // 真实的 Rust 命令用原始字节响应，JS 侧 `tauri.ts` 会按 ArrayBuffer
+          // 还原成文本——桩必须返回同一种线格式（Uint8Array）。
+          const lines = readFile(a.path as unknown as string).split(/\r?\n/);
+          const kept = lines.filter(
+            (line) =>
+              line.length <= 8 * 1024 * 1024 &&
+              (line.includes('"session_meta"') ||
+                line.includes('"turn_context"') ||
+                line.includes('"token_usage_record"'))
+          );
+          return new TextEncoder().encode(kept.length > 0 ? `${kept.join("\n")}\n` : "");
+        }
         case "write_text":
           files[norm(String(a.path))] = String(a.contents);
           return null;

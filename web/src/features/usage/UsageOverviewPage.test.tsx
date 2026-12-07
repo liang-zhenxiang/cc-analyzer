@@ -671,6 +671,51 @@ describe("UsageOverviewPage", () => {
     expect(screen.queryByRole("region", { name: "用量总览" })).not.toBeInTheDocument();
   });
 
+  it("Claude 目录读取失败但 Codex 有数据：展示 Codex 用量而不是错误态（Issue #445）", async () => {
+    const at = Date.now() - 3_600_000;
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const codexPath = "/home/tester/.codex/sessions/rollout-page-1.jsonl";
+    const scripts = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: iso(at),
+        payload: { session_id: "codex-page-1", cwd: "/repo/codex-page", git: { branch: "main" } }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: iso(at + 1_000),
+        payload: { model: "gpt-5-codex", cwd: "/repo/codex-page" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: iso(at + 5_000),
+        payload: {
+          usage: {
+            input_tokens: 10_000,
+            cached_input_tokens: 2_000,
+            cache_write_input_tokens: 0,
+            output_tokens: 500,
+            reasoning_output_tokens: 200,
+            total_tokens: 10_500
+          }
+        }
+      })
+    ].join("\n");
+    const bridges = createUsageBridges({ [codexPath]: scripts });
+    const baseReadDir = bridges.fs.readDir;
+    bridges.fs.readDir = vi.fn(async (path: string) => {
+      if (path === PROJECTS_ROOT) throw new Error("ENOENT: no such file or directory");
+      return baseReadDir(path);
+    }) as typeof bridges.fs.readDir;
+
+    renderPage(bridges);
+
+    // Claude 侧失败不该把独立来源的数据一起藏掉。
+    expect(await screen.findByRole("region", { name: "用量总览" })).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "按项目分布" })).toHaveTextContent("codex-page");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("报错时给出可重试的错误态，而不是把原始错误串当正文", async () => {
     const bridges = createUsageBridges({});
     const raw =

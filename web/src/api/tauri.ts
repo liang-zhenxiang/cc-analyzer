@@ -52,6 +52,13 @@ export function installTauriBridges(): Bridges {
       readDir: (path) => invoke<DirEntry[]>("read_dir", { path }),
       readText: (path) => invoke<string>("read_text", { path }),
       readHead: (path, maxBytes) => invoke<string>("read_head", { path, maxBytes }),
+      // Codex 预筛（Issue #445）：934 MB 的消息原文留在 Rust 侧，只回传
+      // 三类记录行。Rust 用原始字节响应（不是 JSON 字符串）避开大字符串的
+      // 转义/解析开销；这里还原成文本，解析仍然只在前端 `parseCodexRollout`。
+      readCodexTokenLines: async (path) => {
+        const raw = await invoke<ArrayBuffer>("read_codex_token_lines", { path });
+        return new TextDecoder().decode(new Uint8Array(raw));
+      },
       writeText: async (path, contents) => {
         await invoke<void>("write_text", { path, contents });
       },
