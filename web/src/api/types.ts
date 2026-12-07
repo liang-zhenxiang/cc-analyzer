@@ -195,6 +195,23 @@ export interface CustomBridge {
 }
 
 /**
+ * 系统通知桥（Issue #436）。限额越线且应用不在前台时用它告知用户。
+ *
+ * 只暴露两件事：确保拿到权限、发一条通知。**内容由调用方组装**，且只允许
+ * 百分比与层名——通知可能在锁屏 / 通知中心留存，绝不能带会话内容。
+ *
+ * 可选能力：演示模式 / 老宿主没有它，调用点退化为应用内 toast，不崩界面。
+ */
+export interface NotifyBridge {
+  /**
+   * 确保系统通知权限可用。首次调用可能弹系统授权对话框；用户已拒绝时返回
+   * `false`，调用方应停止重试并说明手动开启路径。
+   */
+  ensurePermission(): Promise<boolean>;
+  send(title: string, body: string): Promise<void>;
+}
+
+/**
  * 托盘读数：数字全部在 web 侧算好再推给 Rust，Rust 只负责排版。
  * 见 Issue #150 的契约——Rust 不做任何窗口/百分比计算，否则就是第二套口径。
  */
@@ -218,6 +235,11 @@ export type TrayReadout = {
   computedAt: number;
   /** 本次读数里是否含估算/推算（provenance 语言，与页面上一致）。 */
   hasEstimate: boolean;
+  /**
+   * 越线提醒阈值（0–100 的百分数），跟随设置传入。Rust 侧用它决定标题的
+   * `!` 前缀与提示里的「接近限额」标记；缺省 80 保持旧契约兼容。
+   */
+  alertThreshold: number;
 };
 
 export interface TrayBridge {
@@ -247,4 +269,9 @@ export type Bridges = {
    * 取用一律走 `useArchiveBundleBridge()`，缺了就禁用按钮而不是崩界面。
    */
   archiveBundle?: ArchiveBundleBridge;
+  /**
+   * 可选：系统通知（Issue #436）。与 tray / archiveBundle 同一条纪律——
+   * 演示模式与老宿主没有它，越线提醒退化为应用内 toast。
+   */
+  notify?: NotifyBridge;
 };

@@ -6,6 +6,7 @@ import { BridgesProvider } from "../../api/bridges";
 import type { Bridges, TrayReadout } from "../../api/types";
 import { sharedSessionParseCache } from "../sessions/sessionParseCache";
 import { setPlan } from "./planLimits";
+import { setAlertThreshold } from "./alertSettings";
 import {
   setTrayEnabled,
   TRAY_ENABLED_KEY,
@@ -113,6 +114,7 @@ beforeEach(() => {
   sharedSessionParseCache.clear();
   // 计划存储是模块级的：每个用例都从「没有预算」起步。
   setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+  setAlertThreshold(80);
 });
 
 afterEach(() => {
@@ -142,6 +144,19 @@ describe("useTrayReadout", () => {
     expect(bridges.fs.readText).toHaveBeenCalledWith(RECENT_PATH);
     // 挂载时把开关的当前值（默认开）推给 Rust。
     expect(bridges.tray?.setVisible).toHaveBeenCalledWith(true);
+  });
+
+  it("推送的读数携带设置里的越线阈值", async () => {
+    setAlertThreshold(90);
+    const { bridges, updateReadout } = createBridges({
+      [RECENT_PATH]: { content: sessionJsonl(NOW - 60_000), mtimeMs: NOW }
+    });
+
+    renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+
+    await waitFor(() => expect(updateReadout).toHaveBeenCalledTimes(1));
+    const readout = updateReadout.mock.calls[0][0] as TrayReadout;
+    expect(readout.alertThreshold).toBe(90);
   });
 
   it("每 60 秒重推一次；卸载后定时器不再触发（不泄漏）", async () => {

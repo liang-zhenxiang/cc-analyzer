@@ -27,9 +27,13 @@ static TRAY_CREATED: AtomicBool = AtomicBool::new(false);
 const TRAY_ID: &str = "cc-analyzer-tray";
 const MAIN_WINDOW: &str = "main";
 
-/// 接近限额的阈值（规格 §6 的 `share ≥ 0.8`，换算到 0–100 百分数域）。
-/// 只作用于**已有分母**的层——没有预算就没有百分比，「接近」「超出」都无从谈起。
-const NEAR_LIMIT_PERCENT: f64 = 80.0;
+/// 接近限额的默认阈值（规格 §6 的 `share ≥ 0.8`，换算到 0–100 百分数域）。
+///
+/// Issue #436 起阈值跟随设置（70 / 80 / 90），由前端随读数传入
+/// `alert_threshold`；这个常量只做两件事：老前端不传字段时的 serde 缺省值，
+/// 以及收到非法值（非有限数）时的兜底。只作用于**已有分母**的层——没有预算
+/// 就没有百分比，「接近」「超出」都无从谈起。
+const DEFAULT_ALERT_THRESHOLD: f64 = 80.0;
 
 /// 标题退回紧凑 token 的百分数上限（§2.4 的 `share ≥ 10`，换算到 0–100 域）：
 /// 十几倍的百分比已不可读，token 数更诚实，也把标题宽度封在 5 个字符内。
@@ -71,6 +75,30 @@ pub struct TrayReadout {
     pub computed_at: u64,
     /// 本次读数里是否含估算 / 推算（provenance 语言，与页面一致）。
     pub has_estimate: bool,
+    /// 越线提醒阈值（0–100 的百分数），跟随设置由前端传入。
+    ///
+    /// `serde(default)` 保留旧前端兼容：字段缺失时退回 §6 的 80，而不是让整条
+    /// 读数反序列化失败、托盘静默停止更新。非法值（非有限数）由
+    /// `TrayReadout::alert_threshold` 收口。
+    #[serde(default = "default_alert_threshold")]
+    pub alert_threshold: f64,
+}
+
+fn default_alert_threshold() -> f64 {
+    DEFAULT_ALERT_THRESHOLD
+}
+
+impl TrayReadout {
+    /// 实际用于比较的阈值：非有限数退回默认值，其余夹到 0–100。
+    /// 前端设置只有 70 / 80 / 90 三档，夹取是防御性的——宿主收到坏 JSON 时
+    /// 不该让 `status_suffix` 永远不成立。
+    fn alert_threshold(&self) -> f64 {
+        if self.alert_threshold.is_finite() {
+            self.alert_threshold.clamp(0.0, 100.0)
+        } else {
+            DEFAULT_ALERT_THRESHOLD
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +143,7 @@ pub fn title_text(readout: Option<&TrayReadout>) -> String {
         // 无读数：空标题，不写「尚未计算」——菜单栏没有放这句话的地方（§6 ①）。
         return String::new();
     };
+    let alert_threshold = readout.alert_threshold();
     match readout.block.as_ref() {
         Some(block) => match block.percent {
             // 极端比率退回 token（§2.4）。
@@ -124,7 +153,7 @@ pub fn title_text(readout: Option<&TrayReadout>) -> String {
             Some(percent) => {
                 let text = percent_text(percent);
                 // 接近限额 / 超预算：前置半角 `!`，与数字之间不留空格（§2.5）。
-                if percent >= NEAR_LIMIT_PERCENT {
+                if percent >= alert_threshold {
                     format!("!{text}")
                 } else {
                     text
@@ -171,6 +200,7 @@ pub fn tooltip_text(readout: Option<&TrayReadout>, now_ms: u64) -> String {
 /// 括注（§3.6 的降级位；数字本身已自明）。
 fn tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
+    let alert_threshold = readout.alert_threshold();
 
     // L1 5 小时窗口行 + L2 倒计时行。block 为 null 时没有窗口可倒计时，L2 整行省掉——
     // 造一句规格里没有的占位文案，不如不写（§3.1 的词表里没有它）。
@@ -181,7 +211,7 @@ fn tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> 
                 Some(percent) => {
                     let mut line = format!("5 小时窗口 {tokens} · 已用 {}", percent_text(percent));
                     if include_l1_status {
-                        if let Some(suffix) = status_suffix(percent) {
+                        if let Some(suffix) = status_suffix(percent, alert_threshold) {
                             line.push_str(suffix);
                         }
                     }
@@ -194,14 +224,23 @@ fn tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> 
         None => lines.push("5 小时窗口内暂无活动".to_string()),
     }
 
-    // L3：滚动 7 天行。
+    // L3：滚动 7 天行。越线标记对周层同样生效（Issue #436 的验收项）——
+    // 阈值是同一枚设置，两层不能只在 5 小时层显示「接近限额」。
     let weekly_tokens = format_tray_tokens(readout.weekly.used_tokens);
     let days = readout.weekly.days;
     match readout.weekly.percent {
-        Some(percent) => lines.push(format!(
-            "滚动 {days} 天 {weekly_tokens} · 已用 {}",
-            percent_text(percent)
-        )),
+        Some(percent) => {
+            let mut line = format!(
+                "滚动 {days} 天 {weekly_tokens} · 已用 {}",
+                percent_text(percent)
+            );
+            if include_l1_status {
+                if let Some(suffix) = status_suffix(percent, alert_threshold) {
+                    line.push_str(suffix);
+                }
+            }
+            lines.push(line);
+        }
         None => lines.push(format!("滚动 {days} 天 {weekly_tokens}（未设周预算）")),
     }
 
@@ -234,11 +273,12 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// 状态后缀（§3.1）：近 / 超预算并入 L1 以括号表达。入参是 0–100 的百分数。
-fn status_suffix(percent: f64) -> Option<&'static str> {
+/// 状态后缀（§3.1）：近 / 超预算并入 L1 以括号表达。入参是 0–100 的百分数，
+/// 阈值由设置传入（Issue #436），不再写死 80。
+fn status_suffix(percent: f64, threshold: f64) -> Option<&'static str> {
     if percent >= 100.0 {
         Some("（已超预算）")
-    } else if percent >= NEAR_LIMIT_PERCENT {
+    } else if percent >= threshold {
         Some("（接近限额）")
     } else {
         None
@@ -421,6 +461,19 @@ mod tests {
             weekly,
             computed_at: NOW - 3 * MINUTE,
             has_estimate,
+            alert_threshold: DEFAULT_ALERT_THRESHOLD,
+        }
+    }
+
+    /// 自定义越线阈值：标题与提示（5 小时 + 周两层）都跟随它。
+    fn readout_with_threshold(
+        block: Option<BlockReadout>,
+        weekly: WeeklyReadout,
+        threshold: f64,
+    ) -> TrayReadout {
+        TrayReadout {
+            alert_threshold: threshold,
+            ..readout(block, weekly, false)
         }
     }
 
@@ -566,6 +619,57 @@ mod tests {
         // block 为 null 且周窗口没有量 → 空标题（不是「尚未计算」）。
         let fixture = readout(None, weekly(0, None), false);
         assert_eq!(title_text(Some(&fixture)), "");
+    }
+
+    #[test]
+    fn alert_threshold_follows_the_setting_on_both_layers() {
+        // 85% 在默认 80 下越线；把阈值抬到 90 后，标题与提示都不再标「接近限额」。
+        let fixture = readout_with_threshold(
+            Some(block(88_000, Some(85.0), 2 * HOUR)),
+            weekly(246_000, Some(85.0)),
+            90.0,
+        );
+        assert_eq!(title_text(Some(&fixture)), "85%");
+        let tooltip = tooltip_text(Some(&fixture), NOW);
+        assert!(!tooltip.contains("接近限额"), "{tooltip}");
+
+        // 降到 70 后 5 小时与周两层都带标记——阈值是一枚设置，两层同源。
+        let fixture = readout_with_threshold(
+            Some(block(88_000, Some(85.0), 2 * HOUR)),
+            weekly(246_000, Some(85.0)),
+            70.0,
+        );
+        assert_eq!(title_text(Some(&fixture)), "!85%");
+        let tooltip = tooltip_text(Some(&fixture), NOW);
+        assert_eq!(tooltip.matches("（接近限额）").count(), 2, "{tooltip}");
+    }
+
+    #[test]
+    fn missing_alert_threshold_falls_back_to_eighty() {
+        // 老前端不传字段：serde 缺省 80，行为与 Issue #150 契约逐字相同。
+        let legacy: TrayReadout = serde_json::from_value(serde_json::json!({
+            "block": null,
+            "weekly": { "usedTokens": 0, "percent": null, "days": 7 },
+            "computedAt": NOW,
+            "hasEstimate": false
+        }))
+        .expect("缺 alert_threshold 的旧读数必须仍能反序列化");
+        assert_eq!(legacy.alert_threshold(), DEFAULT_ALERT_THRESHOLD);
+    }
+
+    #[test]
+    fn camel_case_alert_threshold_is_accepted_from_the_frontend() {
+        // 前端按 camelCase 传 `alertThreshold`；这里锁住 serde 的字段映射，
+        // 免得契约名对不上时托盘静默退回 80。
+        let parsed: TrayReadout = serde_json::from_value(serde_json::json!({
+            "block": null,
+            "weekly": { "usedTokens": 0, "percent": null, "days": 7 },
+            "computedAt": NOW,
+            "hasEstimate": false,
+            "alertThreshold": 70.0
+        }))
+        .expect("带 alertThreshold 的读数必须能反序列化");
+        assert_eq!(parsed.alert_threshold(), 70.0);
     }
 
     // --- §7.1 / §7.2 / §7.3 ---

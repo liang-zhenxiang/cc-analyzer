@@ -160,6 +160,16 @@ The fix is a **geometry probe**:
   render is deferred, so evaluating the probe right after triggering the capture can read
   the *pre-snapshot* view — measured once, a monitor screenshot carried a probe that still
   described the usage page. Waiting for the file makes the two describe the same view.
+- Before evaluating, if the usage snapshot button is present, the app waits (up to 30s)
+  for it to be enabled. A scan can start during the deferred PDF render, so the probe
+  would otherwise record a transient `disabled` while the screenshot (taken just before)
+  shows no progress. The assertion remains strict: a button still disabled after the wait
+  is a failure, and the probe records `pending` / `scanning` / `exporting` /
+  `progressText` so the failure message names the reason.
+- The general readiness gate before the capture waits up to **35s** for
+  `[data-probe-pending]`; a full usage scan in a background window can take ~20–22s
+  (31 sessions), and the GUI script's per-PDF wait is **45s**. A 10s gate captures
+  mid-scan and lets the probe disagree with the screenshot.
 - Anchors are stable: the gauge carries a `data-probe="gauge"` attribute (its `aria-label`
   is runtime text and would fail *silently* if the copy changed), the gauge's card reuses
   the existing `aria-label="计费窗口"`, and the records table reuses the `table` /

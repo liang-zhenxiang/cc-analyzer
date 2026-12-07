@@ -8,6 +8,7 @@ import type { SessionMeta } from "../sessions/metadataCache";
 import type { ParsedSession } from "../sessions/types";
 import type { UsageSessionInput } from "./usageAggregations";
 import { usePlan } from "./planLimits";
+import { useAlertThreshold } from "./alertSettings";
 import { buildTrayReadout, recentSessionsFor } from "./quotaReadout";
 
 /** 常驻读数的刷新节奏：一分钟一次，与 Issue #150 的约定一致。 */
@@ -109,6 +110,7 @@ export function useTrayReadout(): void {
   const bridges = useBridges();
   const tray = useTrayBridge();
   const plan = usePlan();
+  const alertThreshold = useAlertThreshold();
   const enabled = useTrayEnabled();
   const repository = useMemo(() => new SessionRepository(bridges), [bridges]);
   const warnedRef = useRef(false);
@@ -140,7 +142,7 @@ export function useTrayReadout(): void {
         if (cancelled) return;
         const inputs = await readTrayInputs(bridges, recentSessionsFor(sessions, now));
         if (cancelled) return;
-        await tray?.updateReadout(buildTrayReadout(inputs, plan, now));
+        await tray?.updateReadout(buildTrayReadout(inputs, plan, now, alertThreshold));
       } catch (cause) {
         warnOnce(cause);
       }
@@ -153,5 +155,5 @@ export function useTrayReadout(): void {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [repository, bridges, tray, enabled, plan, warnOnce]);
+  }, [repository, bridges, tray, enabled, plan, alertThreshold, warnOnce]);
 }

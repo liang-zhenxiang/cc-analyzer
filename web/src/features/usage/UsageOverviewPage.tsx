@@ -11,6 +11,7 @@ import { formatModelId, formatProjectPath, formatTokenCount, formatUsd } from ".
 import type { SessionMeta } from "../sessions/metadataCache";
 import { useBillingReadouts } from "./billingReadouts";
 import { useOfficialLimits } from "./useOfficialLimits";
+import { useLimitAlerts } from "./useLimitAlerts";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 import { csvFileName } from "./csvExport";
 import { ProvenanceBadge } from "./ProvenanceBadge";
@@ -397,6 +398,9 @@ export function UsageOverviewPage({
   // 官方限额快照（Issue #432 第二步）：与本地计费读数并列的第二来源。
   // 页面读一次并传给卡，卡继续只做展示——不在渲染里新开 I/O。
   const officialLimits = useOfficialLimits();
+  // 页面级本地兜底提醒（Issue #436）：官方层由应用级 LimitAlertWatcher 负责；
+  // 本页只补官方不可用时的本地估算，并随 30 秒读数 tick 评估，不另起定时器。
+  useLimitAlerts({ official: officialLimits, readouts });
   // 消耗日历的窗口终点（Issue #187）：readouts 之外另取一个时钟实例——日历
   // 不参与计费对账，滚动 365 天窗口不需要 30 秒 tick；取挂载那一刻并保持
   // 稳定，memo 才不会每帧失效（跨天挂机不重算，与其它面板同一取舍）。
@@ -1264,6 +1268,10 @@ export function UsageOverviewPage({
               variant="secondary"
               data-probe="usage-snapshot-export"
               aria-label="导出用量快照（单文件 HTML）"
+              /* 真机探针在按钮禁用时要能说出「是扫描还是导出」；两个状态都只读，
+                 不放宽 disabled 的产品语义。 */
+              data-scanning={scanning ? "true" : "false"}
+              data-exporting={exporting ? "true" : "false"}
               title={scanning ? "正在扫描会话，扫描完成后可导出" : "导出用量快照（单文件 HTML）"}
               disabled={scanning || exporting}
               onClick={() => void handleExportSnapshot()}

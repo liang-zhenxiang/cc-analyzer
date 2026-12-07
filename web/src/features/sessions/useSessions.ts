@@ -3,9 +3,57 @@ import { SessionRepository, type MetadataScanProgress } from "./sessionRepositor
 import type { SessionMeta } from "./metadataCache";
 import { useBridges } from "../../api/bridges";
 
-function replaceSessions(current: SessionMeta[], updates: SessionMeta[]): SessionMeta[] {
+/**
+ * 每个 `SessionMeta` 字段都必须出现在这里；新增字段而忘了同步时，`satisfies`
+ * 会让编译失败。`sameSession` 直接遍历这份清单，所以「清单里列了、比较里
+ * 漏了」也不可能发生——这份清单就是比较的唯一来源。
+ *
+ * `facts` 仍按引用：它是索引批次新造的对象，引用变了就该更新。
+ */
+export const SAME_SESSION_FIELDS = {
+  path: true,
+  projectLabel: true,
+  mtimeMs: true,
+  sizeBytes: true,
+  hasRecords: true,
+  metadataStatus: true,
+  sessionId: true,
+  cwd: true,
+  gitBranch: true,
+  customTitle: true,
+  agentName: true,
+  aiTitle: true,
+  userPrompt: true,
+  facts: true,
+  archived: true
+} satisfies Record<keyof SessionMeta, true>;
+
+/** 字段名只在模块加载时取一次，比较热路径不重复分配数组。 */
+const SAME_SESSION_KEYS = Object.keys(SAME_SESSION_FIELDS) as (keyof SessionMeta)[];
+
+/** 逐字段比较（比较哪些字段见 `SAME_SESSION_FIELDS`）。 */
+function sameSession(a: SessionMeta, b: SessionMeta): boolean {
+  for (const key of SAME_SESSION_KEYS) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+export function replaceSessions(
+  current: SessionMeta[],
+  updates: SessionMeta[]
+): SessionMeta[] {
   const byPath = new Map(updates.map((session) => [session.path, session]));
-  return current.map((session) => byPath.get(session.path) ?? session);
+  let changed = false;
+  const next = current.map((session) => {
+    const update = byPath.get(session.path);
+    if (update === undefined || sameSession(session, update)) return session;
+    changed = true;
+    return update;
+  });
+  // 内容等价时保留原数组引用：`useUsageOverview` 的 scanTarget 是 memo 在
+  // sessions 引用上的；空批次换引用会无谓地清空并重扫整批会话。
+  return changed ? next : current;
 }
 
 function mergeScannedSessions(
@@ -29,7 +77,6 @@ export function useSessions() {
   const [progress, setProgress] = useState<MetadataScanProgress | null>(null);
   const refreshIdRef = useRef(0);
   const importedPathsRef = useRef(new Set<string>());
-
   const refresh = useCallback(async () => {
     const requestId = ++refreshIdRef.current;
     setLoading(true);

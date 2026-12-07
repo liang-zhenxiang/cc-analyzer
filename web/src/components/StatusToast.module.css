@@ -33,3 +33,9 @@
   border-color: var(--danger);
   color: var(--danger);
 }
+
+/* 越线提醒这类「需要注意、但不是失败」的告知。默认的 success 绿会被读成
+   「一切正常」，这里用语义里的注意色。 */
+.warning {
+  border-color: var(--warning);
+}

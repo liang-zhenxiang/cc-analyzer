@@ -15,11 +15,15 @@ import {
  * 快照由 Claude Code 调用 `cc-analyzer statusline` 时写入，GUI 只是读者。
  * 这里不新增任何 Tauri 命令：`appDataDir` 与 `readText` 都是既有桥。
  *
- * **刷新时机**：只在挂载时读一次，以及窗口从隐藏回到可见时重读。理由：
+ * **刷新时机**：默认只在挂载时读一次，以及窗口从隐藏回到可见时重读。理由：
  * - 真实写入发生在 Claude Code 每次更新状态行时，本应用不掌握那个时刻；
  * - 用户切回窗口正是最可能已经发生新捕获的时刻，一次重读就能拿到；
- * - 30 秒轮询会让一个**静态文件**在整段使用期间持续产生磁盘 I/O，且大多数
+ * - 无条件轮询会让一个**静态文件**在整段使用期间持续产生磁盘 I/O，且大多数
  *   轮询拿到的都是同一份字节——收益远不抵成本。
+ *
+ * `pollIntervalMs` 是给应用级提醒 watcher 的**显式选择**：官方层要能在用户
+ * 一直停在别的页面时发现新读数，60 秒读一次小 JSON 与托盘 tick 同级。
+ * 不传时行为与从前逐字相同（只在挂载 / 可见性变化时读）。
  *
  * 演示模式不碰真实磁盘：直接给 `absent`，与其余数据来源保持同一条纪律。
  */
@@ -36,8 +40,16 @@ export type OfficialLimitsState =
  */
 const MISSING_FILE = /no such file|not found|os error 2|cannot find|不存在/i;
 
-export function useOfficialLimits(): OfficialLimitsState {
+export type OfficialLimitsOptions = {
+  /** 主动重读间隔（毫秒）；缺省不轮询。应用级提醒 watcher 传 60 秒。 */
+  pollIntervalMs?: number;
+};
+
+export function useOfficialLimits(
+  options: OfficialLimitsOptions = {}
+): OfficialLimitsState {
   const bridges = useBridges();
+  const pollIntervalMs = options.pollIntervalMs;
   const [state, setState] = useState<OfficialLimitsState>({ status: "loading" });
 
   useEffect(() => {
@@ -87,11 +99,17 @@ export function useOfficialLimits(): OfficialLimitsState {
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
 
+    const timer =
+      pollIntervalMs !== undefined && Number.isFinite(pollIntervalMs) && pollIntervalMs > 0
+        ? window.setInterval(() => void read(), pollIntervalMs)
+        : null;
+
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (timer !== null) window.clearInterval(timer);
     };
-  }, [bridges]);
+  }, [bridges, pollIntervalMs]);
 
   return state;
 }
