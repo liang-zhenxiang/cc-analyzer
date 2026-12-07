@@ -7,6 +7,14 @@
   transition: fill var(--dur-hover) var(--ease-out), fill-opacity var(--dur-hover) var(--ease-out);
 }
 
+/* 标签下方的来源标注（Issue #447）：真实文字而非 title，WebKit 的悬停提示
+   不可靠，读屏也读不到 role="img" 里的 <title>。颜色仍用三级墨阶。 */
+.noteText {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* 悬停是单根条的瞬时强调，不属于稳态大面积填充，允许实色（半透明）。 */
 .bar:hover {
   fill: var(--chart-1, var(--accent));

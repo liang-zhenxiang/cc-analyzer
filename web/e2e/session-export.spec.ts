@@ -67,7 +67,8 @@ const SESSION_FIELDS = [
   "costUsd",
   "pricingAsOf",
   "messages",
-  "toolCalls"
+  "toolCalls",
+  "source"
 ];
 
 test.describe("会话数据导出 · JSON", () => {
@@ -124,6 +125,8 @@ test.describe("会话数据导出 · JSON", () => {
           (typeof session.costUsd === "number" && Number.isFinite(session.costUsd))
       ).toBe(true);
       expect(session.pricingAsOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      // 来源字段（Issue #447）：只允许这两个值，旧输入按 claude 写出。
+      expect(["claude", "codex"]).toContain(session.source);
     }
 
     // 隐私：不出现本机绝对路径、日志文件名或工作目录。

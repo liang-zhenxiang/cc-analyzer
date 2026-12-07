@@ -9,6 +9,10 @@ import styles from "./HBarChart.module.css";
  * `hint` is the untruncated identity behind a shortened `label` (the full path
  * behind a project's last segment, say). It goes into the tooltip so nothing is
  * lost when the axis has to abbreviate.
+ *
+ * `note` is a visible second line under the label (Issue #447: 「含 Codex」
+ * provenance). It is rendered as real text, not a `title`: WebKit's tooltip is
+ * unreliable and screen readers cannot reach `<title>` inside a `role="img"`.
  */
 export function HBarChart({
   data,
@@ -16,7 +20,7 @@ export function HBarChart({
   ariaLabel,
   emptyText = "暂无数据"
 }: {
-  data: { label: string; value: number; hint?: string }[];
+  data: { label: string; value: number; hint?: string; note?: string }[];
   formatValue?: (value: number) => string;
   ariaLabel: string;
   emptyText?: string;
@@ -28,7 +32,10 @@ export function HBarChart({
   const width = 720;
   const labelWidth = 170;
   const valueWidth = 76;
-  const rowHeight = 26;
+  // 有第二行时整行加高；没有来源标注的图（模型、纯 Claude 项目）保持原高度。
+  const hasNotes = data.some((point) => point.note !== undefined);
+  const rowHeight = hasNotes ? 38 : 26;
+  const barHeight = rowHeight - 12;
   const padTop = 4;
   const padBottom = 4;
   const plotWidth = width - labelWidth - valueWidth;
@@ -40,22 +47,41 @@ export function HBarChart({
       {data.map((point, index) => {
         const y = padTop + index * rowHeight;
         const barWidth = (point.value / maxValue) * plotWidth;
+        const labelBaseline = hasNotes ? y + 15 : y + rowHeight / 2 + 4;
+        const valueBaseline = y + rowHeight / 2 + 4;
         return (
           <g key={`${point.label}-${index}`}>
             <text
               x={labelWidth - 8}
-              y={y + rowHeight / 2 + 4}
+              y={labelBaseline}
               textAnchor="end"
               className={primitiveStyles.tickText}
             >
               {point.label}
             </text>
-            <rect x={labelWidth} y={y + 5} width={barWidth} height={rowHeight - 10} className={styles.bar}>
+            {hasNotes && point.note !== undefined ? (
+              <text
+                x={labelWidth - 8}
+                y={y + 29}
+                textAnchor="end"
+                className={styles.noteText}
+                data-probe="bar-note"
+              >
+                {point.note}
+              </text>
+            ) : null}
+            <rect
+              x={labelWidth}
+              y={y + 6}
+              width={barWidth}
+              height={barHeight}
+              className={styles.bar}
+            >
               <title>{`${point.hint ?? point.label}：${formatValue(point.value)}`}</title>
             </rect>
             <text
               x={labelWidth + barWidth + 8}
-              y={y + rowHeight / 2 + 4}
+              y={valueBaseline}
               className={`${primitiveStyles.tickText} ${primitiveStyles.numeric}`}
             >
               {formatValue(point.value)}

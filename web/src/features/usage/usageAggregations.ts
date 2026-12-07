@@ -32,8 +32,21 @@ export type DayBucket = UsageTotals & { messages: number };
 /** Per model: token totals plus the priced calls that used it. */
 export type ModelBucket = UsageTotals & { messages: number };
 
-/** Per project label: token totals plus the sessions attributed to it. */
-export type ProjectBucket = UsageTotals & { sessions: number };
+/** 数据来源（Issue #445）：缺省一律视为 Claude。 */
+export type UsageSource = "claude" | "codex";
+
+/** 一个来源在一个项目（或整个窗口）里的 token 与会话数。 */
+export type SourceBucket = UsageTotals & { sessions: number };
+
+/**
+ * Per project label: token totals plus the sessions attributed to it.
+ *
+ * `bySource` 是同一批 token 按来源的拆分（Issue #447）——它只是注释，不是
+ * 第二个口径：各来源之和恒等于外层总量。手造 / 旧输入的桶可能没有这一项。
+ */
+export type ProjectBucket = SourceBucket & {
+  bySource?: Map<UsageSource, SourceBucket>;
+};
 
 /**
  * Mergeable aggregate. `hourly` is indexed `[getDay()][hour]` — 0 = Sunday,
@@ -56,9 +69,10 @@ export type UsageSessionInput = {
   projectLabel: string;
   /**
    * 数据来源（Issue #445）。缺省视为 `"claude"`：既有扫描输入与测试字面量
-   * 都不用改，聚合层也不据此分流；导出 / UI 需要区分来源时读它即可。
+   * 都不用改；聚合据此在项目桶里做 `bySource` 拆分（Issue #447），不改变
+   * 任何 token 口径。
    */
-  source?: "claude" | "codex";
+  source?: UsageSource;
   /**
    * The session's actual working directory, when the log carried one. Buckets
    * stay keyed by `projectLabel` (the encoded directory name); this is carried
@@ -169,6 +183,12 @@ export type RangeAggregate = UsageAggregate & {
    * 是两件事，而后者会让推演凭空多出一个「本可以省下」的分母。
    */
   hourlyTokens?: HourlyTokens[];
+  /**
+   * 窗口内按来源（Claude / Codex）的 token 与会话数（Issue #447）。与
+   * `kpi` 同一趟筛选：各来源 token 之和恒等于 `kpi.tokens`，只由
+   * `aggregateRange` 填充。
+   */
+  sourceTotals?: Map<UsageSource, SourceBucket>;
 };
 
 export const UNKNOWN_MODEL_LABEL = "未知模型";
@@ -302,10 +322,23 @@ export function aggregateSession(records: readonly SessionRecord[]): UsageAggreg
  * the session's project label, so the progressive scan hook (step 5) merges
  * these one by one.
  */
-export function aggregateSessionInput({ records, projectLabel }: UsageSessionInput): UsageAggregate {
+export function aggregateSessionInput({
+  records,
+  projectLabel,
+  source = "claude"
+}: UsageSessionInput): UsageAggregate {
   const aggregate = aggregateSession(records);
   if (projectLabel) {
-    aggregate.projects.set(projectLabel, { ...aggregate.totals, sessions: 1 });
+    // 项目总量与会话数保持原口径；`bySource` 只是把同一批 token 按来源
+    // 再登记一次（Issue #447），不参与任何求和。
+    const bySource = new Map<UsageSource, SourceBucket>([
+      [source, { ...aggregate.totals, sessions: 1 }]
+    ]);
+    aggregate.projects.set(projectLabel, {
+      ...aggregate.totals,
+      sessions: 1,
+      bySource
+    });
   }
   return aggregate;
 }
@@ -344,6 +377,19 @@ export function mergeInto(target: UsageAggregate, source: UsageAggregate): Usage
     }
     addTotals(merged, bucket);
     merged.sessions += bucket.sessions;
+
+    // 来源拆分随项目桶一起合并；外层总量与会话数始终是唯一口径。
+    if (!bucket.bySource) continue;
+    if (!merged.bySource) merged.bySource = new Map();
+    for (const [source, sourceBucket] of bucket.bySource) {
+      let mergedSource = merged.bySource.get(source);
+      if (!mergedSource) {
+        mergedSource = { ...emptyTotals(), sessions: 0 };
+        merged.bySource.set(source, mergedSource);
+      }
+      addTotals(mergedSource, sourceBucket);
+      mergedSource.sessions += sourceBucket.sessions;
+    }
   }
 
   for (let day = 0; day < 7; day += 1) {
@@ -411,6 +457,10 @@ export function aggregateRange(
 
   const aggregate = emptyAggregate();
   const cross: ProjectModelCross = new Map();
+  // 窗口级来源拆分（Issue #447）：与 KPI 同一趟筛选，各来源 token 之和
+  // 恒等于 `kpi.tokens`。没有 projectLabel 的会话也计入——它仍是窗口里的
+  // 一笔消耗，只是没有项目归属。
+  const sourceTotals = new Map<UsageSource, SourceBucket>();
   // 24 buckets, filled in the same pass as everything else so the推演 canvas
   // and the cards below it can never disagree about which records were counted.
   const hourlyTokens = new Array<number>(24).fill(0);
@@ -420,7 +470,21 @@ export function aggregateRange(
   for (const session of sessions) {
     const inWindow = session.records.filter((record) => record.timestamp >= startTs);
     if (inWindow.length === 0) continue;
-    mergeInto(aggregate, aggregateSessionInput({ records: inWindow, projectLabel: session.projectLabel }));
+    const source = session.source ?? "claude";
+    const sessionAggregate = aggregateSessionInput({
+      records: inWindow,
+      projectLabel: session.projectLabel,
+      source
+    });
+    mergeInto(aggregate, sessionAggregate);
+
+    let sourceBucket = sourceTotals.get(source);
+    if (!sourceBucket) {
+      sourceBucket = { ...emptyTotals(), sessions: 0 };
+      sourceTotals.set(source, sourceBucket);
+    }
+    addTotals(sourceBucket, sessionAggregate.totals);
+    sourceBucket.sessions += 1;
     for (const record of inWindow) {
       const usage = record.usage;
       if (!usage) continue;
@@ -460,6 +524,7 @@ export function aggregateRange(
     topProjects: topSlices(aggregate.projects, DEFAULT_TOP_N),
     topModels: topSlices(aggregate.models, DEFAULT_TOP_N),
     cross,
+    sourceTotals,
     hourlyTokens: sawUsage
       ? hourlyTokens.map((tokens, hour) => ({ hour, tokens }))
       : undefined,

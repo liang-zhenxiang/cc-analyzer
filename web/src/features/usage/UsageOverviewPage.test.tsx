@@ -488,6 +488,10 @@ describe("UsageOverviewPage", () => {
     // 标签是会话真实 cwd 的末段（夹具里没有 cwd，退回目录名本身）。
     expect(projects.textContent).toContain("-repo-alpha");
     expect(projects.textContent).toContain("-repo-beta");
+    // Issue #447：纯 Claude 窗口不出现来源标注或来源口径带，行为不变。
+    expect(projects.textContent).not.toContain("含 Codex");
+    expect(document.querySelector('[data-probe="kpi-source-basis"]')).toBeNull();
+    expect(document.querySelector('[data-probe="project-source-note"]')).toBeNull();
 
     // The stacked bar's legend prints the model family and version as readable
     // text; the raw id stays in the tooltip so nothing is lost. `span` scopes
@@ -714,6 +718,14 @@ describe("UsageOverviewPage", () => {
     expect(await screen.findByRole("region", { name: "用量总览" })).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: "按项目分布" })).toHaveTextContent("codex-page");
     expect(screen.queryByRole("alert")).toBeNull();
+
+    // Issue #447：来源可见。项目行标明「含 Codex」，KPI 下方给出窗口占比。
+    expect(screen.getByRole("img", { name: "按项目分布" })).toHaveTextContent("含 Codex 100%");
+    expect(document.querySelector('[data-probe="project-source-note"]')).toHaveTextContent(
+      "来源拆分：codex-page 全部来自 Codex。"
+    );
+    expect(document.querySelector('[data-probe="kpi-source-basis"]')).not.toBeNull();
+    expect(screen.getByText(/本窗口 100% token 来自 Codex/)).toBeInTheDocument();
   });
 
   it("报错时给出可重试的错误态，而不是把原始错误串当正文", async () => {

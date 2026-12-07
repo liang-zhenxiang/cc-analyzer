@@ -9,6 +9,10 @@ import primitives from "./charts/chartPrimitives.module.css";
 import { arenaSideOf, buildProjectDaily, mainModelOf } from "./projectArena";
 import { formatDayLabel, OTHER_LABEL } from "./usageAggregations";
 import type { UsageSessionInput, UsageSlice } from "./usageAggregations";
+import {
+  projectSourceClause,
+  type ProjectSourceSplit
+} from "./sourceProvenance";
 import styles from "./ProjectArenaPanel.module.css";
 
 const SVG_WIDTH = 720;
@@ -28,14 +32,17 @@ export function ProjectArenaPanel({
   days,
   data,
   projects,
+  projectSources,
   now
 }: {
   inputs: readonly UsageSessionInput[];
   days: number;
   /** 已格式化的按项目分布（与页面里那张 HBarChart 完全同一份数据）。 */
-  data: { label: string; value: number; hint?: string }[];
+  data: { label: string; value: number; hint?: string; note?: string }[];
   /** 原始 Top-N 切片（编码后的项目名），擂台的选项与序列都按它取数。 */
   projects: readonly UsageSlice[];
+  /** 按原始项目标签的来源拆分（Issue #447）；没有 Codex 项目时为空。 */
+  projectSources?: ReadonlyMap<string, ProjectSourceSplit>;
   /** 挂载时刻的固定时钟（测试注入；缺省取挂载那一刻，与日历面板同一取舍）。 */
   now?: number;
 }) {
@@ -94,6 +101,18 @@ export function ProjectArenaPanel({
     }
     return names;
   }, [choices, projectPaths]);
+
+  // 项目榜脚注（Issue #447）：可见文字而不是 title。行内小字只写「含 Codex
+  // N%」，这里补上 Claude / Codex 的拆分——只列榜上真的含 Codex 的项目。
+  const sourceClauses: string[] = [];
+  if (projectSources && projectSources.size > 0) {
+    for (const project of choices) {
+      const split = projectSources.get(project.label);
+      if (!split) continue;
+      const name = displayNames.get(project.label) ?? displayName(project.label);
+      sourceClauses.push(`${name} ${projectSourceClause(split)}`);
+    }
+  }
 
   const daily = useMemo(
     () => buildProjectDaily(inputs, days, labelA, labelB, stamp),
@@ -331,6 +350,11 @@ export function ProjectArenaPanel({
         ariaLabel="按项目分布"
         emptyText="所选范围内暂无项目消耗"
       />
+      {sourceClauses.length > 0 ? (
+        <p className={styles.sourceNote} data-probe="project-source-note">
+          来源拆分：{sourceClauses.join("；")}。
+        </p>
+      ) : null}
     </Panel>
   );
 }

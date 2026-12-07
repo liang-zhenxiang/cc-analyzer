@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   addLocalDays,
+  aggregateAll,
   aggregateRange,
   aggregateSession,
   aggregateSessionInput,
@@ -8,6 +9,7 @@ import {
   emptyAggregate,
   formatDayLabel,
   mergeAggregate,
+  totalsSum,
   UNKNOWN_MODEL_LABEL,
   type UsageSessionInput
 } from "./usageAggregations";
@@ -342,5 +344,81 @@ describe("usageAggregations", () => {
 
     expect(range.hourlyTokens).toBeUndefined();
     expect(range.kpi.tokens).toBe(0);
+  });
+
+  it("splits a project bucket by source without changing the project totals", () => {
+    const day = new Date(2026, 8, 28, 10, 0);
+    const aggregate = aggregateAll([
+      { ...inputOf([record(day, { usage: usage(100, 10, 1, 1000) })], "same"), source: "claude" },
+      { ...inputOf([record(day, { usage: usage(200, 20, 2, 2000) })], "same"), source: "codex" }
+    ]);
+    const bucket = aggregate.projects.get("same")!;
+
+    expect(bucket).toMatchObject({ input: 300, output: 30, sessions: 2 });
+    expect(bucket.bySource?.get("claude")).toMatchObject({ input: 100, sessions: 1 });
+    expect(bucket.bySource?.get("codex")).toMatchObject({ input: 200, sessions: 1 });
+    // 拆分只是登记：各来源四计数之和 = 项目总量。
+    expect(totalsSum(bucket.bySource!.get("claude")!)).toBe(1111);
+    expect(totalsSum(bucket.bySource!.get("codex")!)).toBe(2222);
+    expect(totalsSum(bucket)).toBe(3333);
+  });
+
+  it("defaults a project without a source to Claude", () => {
+    const day = new Date(2026, 8, 28, 10, 0);
+    const aggregate = aggregateSessionInput({
+      records: [record(day, { usage: usage(5, 0, 0, 0) })],
+      projectLabel: "legacy"
+    });
+    const bucket = aggregate.projects.get("legacy")!;
+
+    expect(bucket.bySource?.size).toBe(1);
+    expect(bucket.bySource?.get("claude")).toMatchObject({ input: 5, sessions: 1 });
+    expect(bucket.bySource?.get("codex")).toBeUndefined();
+  });
+
+  it("keeps Claude-only and Codex-only projects separate but unmerged", () => {
+    const day = new Date(2026, 8, 28, 10, 0);
+    const aggregate = aggregateAll([
+      { ...inputOf([record(day, { usage: usage(10, 0, 0, 0) })], "claude-project"), source: "claude" },
+      { ...inputOf([record(day, { usage: usage(20, 0, 0, 0) })], "codex-project"), source: "codex" }
+    ]);
+
+    expect(aggregate.projects.get("claude-project")!.bySource?.has("codex")).toBe(false);
+    expect(aggregate.projects.get("codex-project")!.bySource?.has("claude")).toBe(false);
+  });
+
+  it("window source totals sum to the KPI token total and are clipped by the window", () => {
+    const now = new Date(2026, 8, 30, 12, 0);
+    const range = aggregateRange(
+      [
+        {
+          ...inputOf([record(new Date(2026, 8, 30, 9, 0), { usage: usage(100, 20, 0, 0) })], "p1"),
+          source: "claude"
+        },
+        {
+          ...inputOf([record(new Date(2026, 8, 30, 10, 0), { usage: usage(300, 40, 0, 0) })], "p1"),
+          source: "codex"
+        },
+        {
+          // 窗外：不能进来源合计，也不能进 KPI。
+          ...inputOf([record(new Date(2026, 8, 20, 10, 0), { usage: usage(999, 0, 0, 0) })], "p1"),
+          source: "codex"
+        }
+      ],
+      7,
+      now.getTime()
+    );
+
+    expect(range.sourceTotals?.get("claude")).toMatchObject({ input: 100, sessions: 1 });
+    expect(range.sourceTotals?.get("codex")).toMatchObject({ input: 300, sessions: 1 });
+    const sourceTokens = [...(range.sourceTotals?.values() ?? [])].reduce(
+      (sum, bucket) => sum + totalsSum(bucket),
+      0
+    );
+    expect(sourceTokens).toBe(range.kpi.tokens);
+    expect(range.kpi.tokens).toBe(460);
+    // 项目桶同样带来源拆分，且项目总量不变。
+    expect(range.projects.get("p1")).toMatchObject({ input: 400, sessions: 2 });
+    expect(range.projects.get("p1")!.bySource?.get("codex")).toMatchObject({ input: 300 });
   });
 });
