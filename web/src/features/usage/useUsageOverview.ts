@@ -3,6 +3,7 @@ import { useBridges } from "../../api/bridges";
 import { useSessions } from "../sessions/useSessions";
 import { parseJsonlTextAsync } from "../sessions/parseJsonl";
 import { sharedSessionParseCache } from "../sessions/sessionParseCache";
+import { YieldBudget, yieldToMain } from "../../lib/yieldToMain";
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { ParsedSession } from "../sessions/types";
 import {
@@ -141,6 +142,9 @@ export function useUsageOverview() {
       let done = 0;
       let failed = 0;
       let published = 0;
+      // 每会话不再无条件让出：连续处理到 8ms 才停一次。缓存命中的小会话
+      // 几乎不会触发；大会话的解析内部也有同一套预算，长任务照样会被切开。
+      const budget = new YieldBudget();
 
       const publish = () => {
         published = collected.length;
@@ -209,7 +213,12 @@ export function useUsageOverview() {
           if (collected.length - published >= PUBLISH_EVERY) publish();
           // Yield between sessions: `parseJsonlTextAsync` already yields inside
           // a session, but a run of tiny sessions would otherwise hog the loop.
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+          // 旧实现每会话一次 `setTimeout(0)`，后台窗口里被 WebKit 节流成约 1 秒；
+          // `yieldToMain` 走任务队列，且只在预算用满时才让出。
+          if (budget.expired()) {
+            await yieldToMain();
+            budget.reset();
+          }
         }
         publish();
         setSkipped(failed);

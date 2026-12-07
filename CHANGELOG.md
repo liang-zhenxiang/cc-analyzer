@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **用量总览不再因为后台窗口而等 20 秒**：扫描的让出原语从 `setTimeout(0)` 换成 `scheduler.yield()` / `MessageChannel` 任务队列，WebKit 对后台窗口约 1 秒的 timer 节流不再放大每一次让出；同时改为按 8ms 时间预算让出——小会话几乎一次都不停，大会话仍保持界面响应。真机同场景（31 个会话）三次扫描由 0.6s / 20.2s / 21.3s 降到 52ms / 4ms / 2ms（Issue #443）。
+
 ## [0.56.0] - 2026-12-07
 
 本轮主题：**提前知道**——越线时主动告知，而不是等撞上限制；顺手修掉多页面并发扫描丢缓存的问题。
