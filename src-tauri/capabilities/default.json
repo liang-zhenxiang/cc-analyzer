@@ -9,6 +9,7 @@
     "core:window:default",
     "core:window:allow-start-dragging",
     "dialog:default",
+    "notification:default",
     "allow-read-dir",
     "allow-stat",
     "allow-read-text",

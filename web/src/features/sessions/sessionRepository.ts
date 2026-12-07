@@ -33,23 +33,38 @@ export type MetadataScanProgress = {
   batch: SessionMeta[];
 };
 
-export class SessionRepository {
-  private cacheOperationQueue: Promise<void> = Promise.resolve();
+/**
+ * 每个 `SessionRepository` 实例原来各有一把锁，但三个页面实例写的是**同一个**
+ * metadata 缓存文件：后写覆盖先写，另一实例的 `readCache` 会看到丢条目的旧内容。
+ * 锁按**缓存路径**共享（模块级 Map），同一文件的读改写在所有实例间串行。
+ */
+const cacheOperationQueues = new Map<string, Promise<void>>();
 
+/** 测试专用：清掉按路径共享的锁链。 */
+export function resetCacheOperationQueuesForTest(): void {
+  cacheOperationQueues.clear();
+}
+
+export class SessionRepository {
   constructor(private readonly bridges: Bridges) {}
 
   private async withCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
-    const previousOperation = this.cacheOperationQueue;
+    const path = await this.cachePath();
+    const previousOperation = cacheOperationQueues.get(path) ?? Promise.resolve();
     let releaseQueue!: () => void;
-    this.cacheOperationQueue = new Promise<void>((resolve) => {
+    const currentOperation = new Promise<void>((resolve) => {
       releaseQueue = resolve;
     });
+    cacheOperationQueues.set(path, currentOperation);
 
     await previousOperation;
     try {
       return await operation();
     } finally {
       releaseQueue();
+      if (cacheOperationQueues.get(path) === currentOperation) {
+        cacheOperationQueues.delete(path);
+      }
     }
   }
 

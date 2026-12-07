@@ -20,6 +20,7 @@ import { VersionBadge } from "./VersionBadge";
 import { loadAutoCheck, loadChannel } from "../features/settings/updateChannel";
 import { BridgesProvider, useBridges } from "../api/bridges";
 import { useTrayReadout } from "../features/usage/useTrayReadout";
+import { LimitAlertWatcher } from "./LimitAlertWatcher";
 import type { Bridges } from "../api/types";
 import { RouteFallback } from "./RouteFallback";
 import styles from "./AppShell.module.css";
@@ -490,6 +491,8 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
         <NotificationProvider>
           <StartupUpdateCheck bridges={bridges} />
           <TrayHost onNavigate={setTab} />
+          {/* 应用级官方越线提醒：不依赖当前标签页，停在会话分析 / 监控也生效。 */}
+          <LimitAlertWatcher />
           {/* 大屏容器：`data-kiosk` 的落点，也是真机探针的锚点。外壳的收起规则在
               AppShell.module.css——只有那里选得到顶栏自己的类名。 */}
           <KioskRoot>

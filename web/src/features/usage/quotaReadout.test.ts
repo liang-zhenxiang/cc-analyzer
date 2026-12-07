@@ -68,6 +68,13 @@ describe("buildTrayReadout", () => {
     expect(readout.weekly).toEqual({ usedTokens: 0, percent: null, days: 7 });
     expect(readout.computedAt).toBe(NOW);
     expect(readout.hasEstimate).toBe(false);
+    // 阈值随设置传入；缺省 80 与托盘 Issue #150 的既有行为一致。
+    expect(readout.alertThreshold).toBe(80);
+  });
+
+  it("越线阈值跟随设置传入读数", () => {
+    const readout = buildTrayReadout([], NO_PLAN, NOW, 70);
+    expect(readout.alertThreshold).toBe(70);
   });
 
   it("无预算：只给消耗，percent 是 null 而不是 0", () => {

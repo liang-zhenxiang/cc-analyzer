@@ -3,6 +3,7 @@ import type { SessionMeta } from "../sessions/metadataCache";
 import type { SessionRecord } from "../sessions/types";
 import { BILLING_WINDOW_MS, clusterBillingBlocks, currentBlock } from "./billingWindow";
 import type { PlanSelection } from "./planLimits";
+import { DEFAULT_ALERT_THRESHOLD, type AlertThreshold } from "./alertSettings";
 import { totalsSum, type UsageSessionInput } from "./usageAggregations";
 import { WEEKLY_WINDOW_MS, weeklyWindow } from "./weeklyWindow";
 
@@ -47,7 +48,8 @@ function percentOf(usedTokens: number, limitTokens: number | null): number | nul
 export function buildTrayReadout(
   inputs: readonly UsageSessionInput[],
   plan: PlanSelection,
-  now: number
+  now: number,
+  alertThreshold: AlertThreshold = DEFAULT_ALERT_THRESHOLD
 ): TrayReadout {
   // 与 BillingWindowCard 的组流顺序逐字一致：先交错，再按时间排序。
   const records: SessionRecord[] = [];
@@ -80,5 +82,5 @@ export function buildTrayReadout(
   const hasEstimate =
     (block !== null && block.percent !== null) || weekly.percent !== null;
 
-  return { block, weekly, computedAt: now, hasEstimate };
+  return { block, weekly, computedAt: now, hasEstimate, alertThreshold };
 }

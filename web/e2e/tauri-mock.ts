@@ -90,6 +90,12 @@ export type CcaE2EHooks = {
   __CCA_E2E_MTIME__(path: string): number;
   /** 每一次 `invoke` 的 `{ op, args }` 记账。调试用，行为保持不变。 */
   __CCA_E2E_LOG__: Array<{ op: string; args: unknown[] }>;
+  /**
+   * 系统通知的记账（Issue #436）。真实 Tauri 里插件会把 `window.Notification`
+   * 换成走 IPC 的实现；e2e 没有原生插件，所以桩在同一个边界上换成记事本，
+   * 断言「发了什么」而不是「系统是否真的弹了」。
+   */
+  __CCA_NOTIFICATIONS__: Array<{ title: string; body?: string }>;
 };
 
 /** 这个函数体在浏览器里运行，因此必须自包含（不能引用外部作用域） */
@@ -157,6 +163,27 @@ export function installTauriMock(scenario: MockScenario): void {
         clipboardWrites.push(text);
       }
     }
+  });
+
+  // 系统通知（Issue #436）：真实桌面宿主里 notification 插件会注入一个走 IPC 的
+  // `window.Notification`；这里换成同形状的记载器。权限恒为 granted，e2e 才能
+  // 走到「真正发送」这一支而不必等系统授权对话框。
+  const sentNotifications: Array<{ title: string; body?: string }> = [];
+  (window as unknown as Record<string, unknown>).__CCA_NOTIFICATIONS__ = sentNotifications;
+  class MockNotification {
+    static permission = "granted";
+    static requestPermission = async () => "granted";
+    constructor(title: string, options?: { body?: string }) {
+      sentNotifications.push({ title, body: options?.body });
+    }
+    close() {
+      // 桩不需要清理；保留方法与真实 Notification 同形。
+    }
+  }
+  Object.defineProperty(window, "Notification", {
+    configurable: true,
+    writable: true,
+    value: MockNotification
   });
 
   let callbackSeq = 0;

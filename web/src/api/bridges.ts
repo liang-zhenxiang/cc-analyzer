@@ -1,5 +1,5 @@
 import { createContext, createElement, useContext, type ReactNode } from "react";
-import type { ArchiveBundleBridge, Bridges, TrayBridge } from "./types";
+import type { ArchiveBundleBridge, Bridges, NotifyBridge, TrayBridge } from "./types";
 
 const BridgesContext = createContext<Bridges | null>(null);
 
@@ -34,4 +34,12 @@ export function useTrayBridge(): TrayBridge | undefined {
  */
 export function useArchiveBundleBridge(): ArchiveBundleBridge | undefined {
   return useBridges().archiveBundle;
+}
+
+/**
+ * 系统通知桥同样可能缺失。缺失时调用点退回应用内 toast——提醒本身仍有价值，
+ * 只是少了「不在前台也能看到」这一层。
+ */
+export function useNotifyBridge(): NotifyBridge | undefined {
+  return useBridges().notify;
 }

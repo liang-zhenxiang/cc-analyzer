@@ -10,7 +10,7 @@ import {
 } from "react";
 import { StatusToast, type Toast } from "../components/StatusToast";
 
-type Tone = "success" | "error";
+type Tone = "success" | "error" | "warning";
 type NotificationValue = { notify: (message: string, tone?: Tone) => void };
 
 const Context = createContext<NotificationValue | null>(null);

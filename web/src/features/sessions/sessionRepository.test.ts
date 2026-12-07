@@ -3,7 +3,10 @@ import fixture from "../../../tests/fixtures/session-metadata.jsonl?raw";
 import type { Bridges } from "../../api/types";
 import { toSessionMeta, type MetadataCacheEntry, type SessionMeta } from "./metadataCache";
 import { extractSessionMetadata, METADATA_HEAD_BYTES } from "./metadataScanner";
-import { SessionRepository } from "./sessionRepository";
+import {
+  resetCacheOperationQueuesForTest,
+  SessionRepository
+} from "./sessionRepository";
 import { CLAUDE_ROOT_STORAGE_KEY, ClaudeRootError } from "../onboarding/claudeRoot";
 
 type FsBridgeStub = Partial<Bridges["fs"]>;
@@ -392,5 +395,45 @@ describe("SessionRepository", () => {
     await expect(new SessionRepository(bridges).listSessions()).rejects.toMatchObject({
       state: "unreadable"
     });
+  });
+});
+
+
+describe("SessionRepository · 缓存并发写", () => {
+  beforeEach(() => {
+    resetCacheOperationQueuesForTest();
+  });
+
+  it("两个实例共享同一缓存路径时串行化读改写，条目不丢", async () => {
+    let cacheText = JSON.stringify({ version: 6, generatedAt: 1, entries: {} });
+    const bridges = createBridges({
+      readText: vi.fn(async () => cacheText),
+      writeText: vi.fn(async (_path: string, contents: string) => {
+        // 让两个实例有机会交错读：没有共享锁时，两边都会先读到空缓存。
+        await Promise.resolve();
+        cacheText = contents;
+      }),
+      readHead: vi.fn(async (path: string) =>
+        JSON.stringify({ sessionId: path, cwd: "/repo" })
+      )
+    });
+    const first = new SessionRepository(bridges);
+    const second = new SessionRepository(bridges);
+    const pending = (path: string): SessionMeta => ({
+      path,
+      projectLabel: "repo-demo",
+      mtimeMs: 1,
+      sizeBytes: 10,
+      hasRecords: false,
+      metadataStatus: "pending"
+    });
+
+    await Promise.all([
+      first.completeMetadata([pending("/a.jsonl")]),
+      second.completeMetadata([pending("/b.jsonl")])
+    ]);
+
+    const cache = JSON.parse(cacheText) as { entries: Record<string, unknown> };
+    expect(Object.keys(cache.entries).sort()).toEqual(["/a.jsonl", "/b.jsonl"]);
   });
 });

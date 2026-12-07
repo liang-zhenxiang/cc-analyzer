@@ -12,7 +12,13 @@ import {
   useThresholds,
   type ThresholdKey
 } from "./thresholds";
-import { PLAN_PRESETS, setPlan, usePlan, type PlanId } from "../usage/planLimits";
+import {
+  PLAN_PRESETS,
+  setPlan,
+  usePlan,
+  type PlanId,
+  type PlanSelection
+} from "../usage/planLimits";
 import { useArchiveBundleBridge, useBridges } from "../../api/bridges";
 import { DataHealthDialog } from "../usage/DataHealthDialog";
 import { useCollectHealthInput } from "../sessions/sessionHealthCollect";
@@ -58,7 +64,12 @@ import { CONTRAST_MODES, parseContrast, setContrast, useContrast } from "./contr
 import { readAccent, setAccent, type AccentId } from "./accent";
 import { AccentPicker } from "./AccentPicker";
 import { setTrayEnabled, useTrayEnabled } from "../usage/useTrayReadout";
-import { useOfficialLimits } from "../usage/useOfficialLimits";
+import { useOfficialLimits, type OfficialLimitsState } from "../usage/useOfficialLimits";
+import {
+  ALERT_THRESHOLD_OPTIONS,
+  setAlertThreshold,
+  useAlertThreshold
+} from "../usage/alertSettings";
 import {
   formatOfficialPercentage,
   freshnessOf,
@@ -775,8 +786,7 @@ function ThresholdField({ thresholdKey }: { thresholdKey: ThresholdKey }) {
  * 没有时怎么接上」。两者共用 `useOfficialLimits` 与同一套纯函数，措辞不会
  * 一边说「已过期」另一边还说「当前」。
  */
-function OfficialLimitsSection() {
-  const official = useOfficialLimits();
+function OfficialLimitsSection({ official }: { official: OfficialLimitsState }) {
   const now = Date.now();
 
   let status: ReactNode;
@@ -854,6 +864,76 @@ function OfficialLimitsSection() {
   );
 }
 
+/**
+ * 「越线提醒」小节（Issue #436）。
+ *
+ * 三档固定阈值，默认 80 保持托盘 Issue #150 的既有行为。它决定「什么时候
+ * 告诉使用者」，不改变任何数字口径；窗口重置后 key 变化，会自然再提醒一次。
+ *
+ * 没有分母时如实说明：未选计划、未填周预算、也没有官方读数 → 百分比无从
+ * 谈起，提醒永远不会触发。与其让用户以为开关坏了，不如把原因写在这里。
+ */
+function LimitAlertSection({
+  official,
+  plan
+}: {
+  official: OfficialLimitsState;
+  plan: PlanSelection;
+}) {
+  const threshold = useAlertThreshold();
+  const now = Date.now();
+  const items = ALERT_THRESHOLD_OPTIONS.map((value) => ({
+    value: String(value),
+    label: `${value}%`
+  }));
+
+  const officialHasPercent =
+    official.status === "ok" &&
+    freshnessOf(official.snapshot, now).status === "fresh" &&
+    official.snapshot.rateLimits !== null &&
+    [official.snapshot.rateLimits.fiveHour, official.snapshot.rateLimits.sevenDay].some(
+      (window) =>
+        window !== null &&
+        window.usedPercentage !== null &&
+        windowStatus(window, now) === "active"
+    );
+  const hasDenominator =
+    plan.limitTokens !== null ||
+    plan.weeklyLimitTokens !== null ||
+    officialHasPercent;
+
+  return (
+    <>
+      <h4 className={styles.sectionTitle}>越线提醒</h4>
+      <p className={styles.note}>
+        用量达到所选比例时提醒一次：应用在前台用应用内提示，切到后台用系统通知。
+        接入官方读数后，任何页面都会提醒；未接入时在「用量总览」页随读数刷新提醒。
+        应用运行时生效，窗口重置后会再提醒一次（不装后台常驻进程）。
+      </p>
+      <div className={styles.preferenceControl} data-probe="limit-alert-threshold">
+        <SegmentedControl
+          role="radiogroup"
+          ariaLabel="越线提醒阈值"
+          variant="equal"
+          items={items}
+          value={String(threshold)}
+          onChange={(next) => setAlertThreshold(Number(next))}
+        />
+      </div>
+      <span className={styles.hint}>默认 80%；只提醒 5 小时窗口与滚动 7 天两层。</span>
+      <span className={styles.hint}>
+        首次后台提醒会请求系统通知权限；拒绝后需在系统设置的「通知」中手动开启。
+      </span>
+      {hasDenominator ? null : (
+        <p className={styles.hint}>
+          没有分母，不会提醒：先选择订阅计划或填写周预算，或让 Claude Code
+          写入官方读数。
+        </p>
+      )}
+    </>
+  );
+}
+
 export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   // H9 数据体检：入口在本面板 footer，报告在独立浮层（§2-⑥ 侧栏装不下
   // 逐项明细）。取数在点开时现算（useCollectHealthInput），不做轮询。
@@ -862,6 +942,9 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   const healthInput = useCollectHealthInput(sessions, healthOpen);
   const thresholds = useThresholds();
   const plan = usePlan();
+  // 官方读数只读一次，越线提醒与「官方限额读数」小节共用同一份状态——
+  // 两处各自调用会让同一个静态文件被读两遍，状态还可能短暂不一致。
+  const officialLimits = useOfficialLimits();
   const isDefault = THRESHOLD_KEYS.every((key) => thresholds[key] === DEFAULT_THRESHOLDS[key]);
   const [customDraft, setCustomDraft] = useState(String(plan.limitTokens ?? ""));
   const [customFocused, setCustomFocused] = useState(false);
@@ -1108,9 +1191,12 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           </span>
         </label>
       </div>
+      {/* 越线提醒紧跟预算：它决定「什么时候告知」，而预算决定「有没有百分比」。
+          官方读数其后，解释这个百分比从哪来。 */}
+      <LimitAlertSection official={officialLimits} plan={plan} />
       {/* 官方读数住在计费窗口组末尾：它不改任何阈值，只解释「卡里那行数字
           从哪来」。放在这一组里，用户找「限额」时不必跨组。 */}
-      <OfficialLimitsSection />
+      <OfficialLimitsSection official={officialLimits} />
       <footer className={styles.footer}>
         <Button
           type="button"

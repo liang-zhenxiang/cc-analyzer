@@ -46,6 +46,7 @@ type TrayReadout = {
   weekly: { usedTokens: number; percent: number | null; days: number };
   computedAt: number;
   hasEstimate: boolean;
+  alertThreshold: number;
 };
 
 test.describe("常驻读数", () => {
@@ -63,6 +64,8 @@ test.describe("常驻读数", () => {
     expect(typeof readout.computedAt).toBe("number");
     expect(readout.computedAt).toBeGreaterThan(0);
     expect(typeof readout.hasEstimate).toBe("boolean");
+    // 越线阈值随读数传给 Rust；默认 80 与 Issue #150 的既有行为一致。
+    expect(readout.alertThreshold).toBe(80);
     expect(readout.weekly.days).toBe(7);
     expect(typeof readout.weekly.usedTokens).toBe("number");
     // 未设预算 → 没有分母就没有比率，percent 必须是 null 而不是 0。

@@ -1451,7 +1451,9 @@ capture_one() {
   rm -f "$shot"
 
   local waited=0
-  for _ in {1..15}; do
+  # 用量页的全量扫描在真机后台窗口可能到 ~20-22s；就绪门本身已等到 35s，
+  # 这里必须比它长，否则会把「还在等扫描」误判成「没产出 PDF」。
+  for _ in {1..45}; do
     [[ -f "$pdf" ]] && { waited=1; break; }
     sleep 1
   done
@@ -3914,7 +3916,13 @@ for arg in sys.argv[1:]:
             label_text = snapshot.get("label") or snapshot.get("text") or ""
             problems = []
             if snapshot.get("disabled") is True:
-                problems.append("按钮处于禁用态（扫描已结束，不该禁用）")
+                problems.append(
+                    "按钮处于禁用态（取探针时不该禁用；"
+                    f"pending={snapshot.get('pending')!r}，"
+                    f"scanning={snapshot.get('scanning')!r}，"
+                    f"exporting={snapshot.get('exporting')!r}，"
+                    f"progress={snapshot.get('progressText')!r}）"
+                )
             if "快照" not in label_text:
                 problems.append(f"可访问名里没有「快照」（实测 {label_text!r}）")
             width, height = rect.get("width"), rect.get("height")

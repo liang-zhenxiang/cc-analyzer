@@ -23,6 +23,11 @@ tauri-build = { version = "2.6.3", features = [] }
 # （它们是 tauri 的可选依赖，lock 记录依赖全集），开启后不新增任何供应链面。
 tauri = { version = "2.11.5", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.7.2"
+# 系统通知（Issue #436）：应用不在前台时也能收到限额越线提醒。这是本功能
+# 唯一新增的供应链面。固定 2.4.0 而不是最新的 2.x：2.5 起把 MSRV 抬到 1.90，
+# 而本项目对源码构建者承诺 1.85（见上方 rust-version）——跟随最新版会让那句
+# 承诺变成假话。
+tauri-plugin-notification = "=2.4.0"
 # 自动更新：updater 负责检查/下载/校验（minisign，公钥在 tauri.conf.json），
 tauri-plugin-updater = "2.9.0"
 serde = { version = "1", features = ["derive"] }

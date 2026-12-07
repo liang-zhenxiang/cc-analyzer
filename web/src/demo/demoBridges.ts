@@ -241,10 +241,11 @@ export function installDemoBridges(): Bridges {
       relaunch: async () => undefined
     }
 
-    // tray / custom / archiveBundle 有意留空：
+    // tray / custom / archiveBundle / notify 有意留空：
     // - tray 是原生菜单栏能力，演示没有窗口级副作用可做；
     // - custom 会改真实窗口尺寸；
-    // - archiveBundle 需要原生加密与磁盘写入。
-    // 三者都走既有可选链，缺了只会禁用入口，不会崩界面。
+    // - archiveBundle 需要原生加密与磁盘写入；
+    // - notify 会真的弹系统通知，演示不该打扰使用者的桌面。
+    // 四者都走既有可选链，缺了只会禁用入口 / 退回应用内 toast，不会崩界面。
   };
 }

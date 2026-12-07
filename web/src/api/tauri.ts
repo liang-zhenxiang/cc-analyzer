@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification
+} from "@tauri-apps/plugin-notification";
 import type {
   Bridges,
   BundleEntry,
@@ -185,6 +190,17 @@ export function installTauriBridges(): Bridges {
     monitor: {
       monitorPort: () => invoke<number>("monitor_port"),
       pingMonitor: () => invoke<boolean>("monitor_ping")
+    },
+    // 系统通知（Issue #436）：走官方插件的 JS 接口，不自己拼 invoke 命令名。
+    // 插件未注册 / 权限被拒时这里抛错，调用方会退回 toast 并停止重试。
+    notify: {
+      ensurePermission: async () => {
+        if (await isPermissionGranted()) return true;
+        return (await requestPermission()) === "granted";
+      },
+      send: async (title, body) => {
+        await sendNotification({ title, body });
+      }
     },
     updater: {
       appVersion: () => invoke<string>("app_version"),

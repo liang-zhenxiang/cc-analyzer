@@ -1352,9 +1352,17 @@ mod gui_probe {
         /* 同一行的扫描进度文本：门禁要判「按钮与它不重叠」（窄视口允许换行，
            但不能压字）。两条事实一起给，判定留给脚本。 */
         progressRect: usageProgressEl ? rectOf(usageProgressEl) : null,
+        /* 失败时要能说清禁用原因，而不是只看到 disabled=true：pending 是
+           扫描进度标记，scanning / exporting 是按钮自己声明的两个来源。 */
+        progressText: usageProgressEl
+          ? (usageProgressEl.textContent || '').replace(/\s+/g, ' ').trim()
+          : null,
+        pending: usageProgressEl ? usageProgressEl.hasAttribute('data-probe-pending') : null,
         label: snapshotEl.getAttribute('aria-label') || '',
         text: (snapshotEl.textContent || '').replace(/\s+/g, ' ').trim(),
-        disabled: snapshotEl.disabled === true
+        disabled: snapshotEl.disabled === true,
+        scanning: snapshotEl.getAttribute('data-scanning'),
+        exporting: snapshotEl.getAttribute('data-exporting')
       }
     : null;
 
@@ -3123,6 +3131,11 @@ mod gui_probe {
             assert!(PROBE_JS.contains("[data-probe=\"usage-snapshot-export\"]"));
             assert!(PROBE_JS.contains("facts.snapshot_export"));
             assert!(PROBE_JS.contains("disabled: snapshotEl.disabled === true"));
+            // 真机失败时要在探针里带上禁用原因，不能只看到一个 true。
+            assert!(PROBE_JS.contains("progressText:"));
+            assert!(PROBE_JS.contains("pending: usageProgressEl"));
+            assert!(PROBE_JS.contains("scanning: snapshotEl.getAttribute('data-scanning')"));
+            assert!(PROBE_JS.contains("exporting: snapshotEl.getAttribute('data-exporting')"));
         }
 
         #[test]
@@ -3301,11 +3314,26 @@ mod gui_capture {
     /// 没有 `[data-probe-pending]` 再取图，才不会拍到「还没算完」的那一帧。
     /// 等不到也照常取图（超时不阻断取证），只在日志里说清楚——这是取证旁路，
     /// 不是断言。
-    const READY_TIMEOUT_MS: u64 = 10_000;
+    // 用量页一次全量扫描在真机后台窗口可能到 ~20-22s（31 个会话的解析 + 渲染）；
+    // 10s 的就绪门会在扫描结束前放行，探针因此采到 scanning=true。
+    const READY_TIMEOUT_MS: u64 = 35_000;
     const READY_POLL_MS: u64 = 250;
     /// 必须以**字符串**返回：`evaluateJavaScript` 对数字回的是 NSNumber，
     /// 而回调侧按 NSString 读——照数字比会永远等不到（第一版就栽在这）。
     const READY_JS: &str = "String(document.querySelectorAll('[data-probe-pending]').length)";
+
+    /// 探针求值前的二次就绪门（Issue #436 真机回归）：用量快照入口若在场，
+    /// 必须可点再求值。取图与探针之间隔着一次异构的 `createPDF` 写盘；扫描
+    /// 可能在这段时间里开始或还没收尾。截图是门后那一帧，探针必须是同一
+    /// 稳定态——否则会出现「截图里没有扫描进度、探针却读到 disabled」。
+    /// 等不到也照常求值（脚本会判失败并带上 pending/scanning 事实）。
+    ///
+    /// 30 秒的依据：GUI 夹具 31 个会话，冷 parseCache 下实测量到 20–22 秒；
+    /// 10 秒会等满后仍把探针采在扫描中（真机复现过 26/31、31/31）。这是
+    /// **取证旁路**，正常就绪只需毫秒级，等得久不拖慢正常路径。
+    const SNAPSHOT_READY_JS: &str = r#"(function(){var b=document.querySelector('[data-probe="usage-snapshot-export"]');return b ? (b.disabled ? '0' : '1') : '1';})()"#;
+    const SNAPSHOT_READY_TIMEOUT_MS: u64 = 30_000;
+    const SNAPSHOT_READY_POLL_MS: u64 = 250;
 
     /// 取图线程：默认视图先取一张，然后按 `tabs` 依次点击、每步再取一张。
     /// 每张图都配一份几何探针（若设了 `CCA_GUI_PROBE`），供测试脚本判定布局。
@@ -3315,12 +3343,6 @@ mod gui_capture {
             std::thread::sleep(Duration::from_millis(SETTLE_MS));
             wait_until_ready(&webview, start, "默认视图");
             capture(&webview, &out, start);
-            // 默认视图的探针**不拿 PDF 当开关**：等图落盘只是为了让它和快照描述同一
-            // 视图，等到等不到都照常求值。之前这里写的是「等不到就跳过探针」，于是存在
-            // 这样一个窗口：应用这边等超时、把探针整个跳过，而脚本那边同一张图还在等、
-            // 最终算作「截图通过」——表现为「截图过、探针缺」的假红。默认视图是启动后
-            // 第一张，正赶上应用最忙的时刻，最慢、也最先撞上。默认视图之前没有任何
-            // 点击/切换，「探针读到快照前旧视图」这个风险对它并不成立。
             if wait_for_file(&out, PDF_TIMEOUT_MS) {
                 println!(
                     "gui-capture: [+{}ms] 默认视图的图已落盘",
@@ -3328,18 +3350,18 @@ mod gui_capture {
                 );
             } else {
                 eprintln!(
-                    "gui-capture: [+{}ms] 默认视图的图没有落盘（等 {}ms），探针仍照常取",
+                    "gui-capture: [+{}ms] 默认视图的图没有落盘（等 {}ms）",
                     start.elapsed().as_millis(),
                     PDF_TIMEOUT_MS
                 );
             }
+            // 探针在 PDF 落盘后求值（与快照同一视图）；`probe_at` 会再等用量
+            // 快照入口启用，避免扫描在 PDF 渲染期间开始时读到瞬时的 disabled。
             if let Some(probe) = &probe {
                 probe_at(&webview, probe, start);
             }
 
             // 每一步都要等**上一步**的 PDF 落盘再点下一个，否则截到的还是旧视图。
-            // 探针同样不拿本步 PDF 当开关：等到了就等它落盘后再求值（与快照对齐），
-            // 等不到也照常求值——宁可探针早一点，也不要「截图过、探针缺」。
             //
             // 同名目标会出现两次（「全局搜索」开与关）：文件按目标名命名的话，
             // 第二次会**覆盖**第一次的图与探针，「开着浮层」的那份证据就丢了。
@@ -3391,12 +3413,14 @@ mod gui_capture {
                 capture(&webview, &pdf, start);
                 if !wait_for_file(&pdf, PDF_TIMEOUT_MS) {
                     eprintln!(
-                        "gui-capture: [+{}ms] 「{}」的图没有落盘（等 {}ms），探针仍照常取",
+                        "gui-capture: [+{}ms] 「{}」的图没有落盘（等 {}ms）",
                         start.elapsed().as_millis(),
                         tab,
                         PDF_TIMEOUT_MS
                     );
                 }
+                // 探针在 PDF 落盘后求值，保证和快照描述同一视图；`probe_at`
+                // 求值前会再等用量快照入口启用（扫描可能在 PDF 渲染期间开始）。
                 if let Some(probe) = &probe {
                     probe_at(
                         &webview,
@@ -3477,6 +3501,7 @@ mod gui_capture {
     /// `PROBE_ATTEMPTS` 的注释）。
     fn probe_at(webview: &tauri::Webview, out: &Path, start: Instant) {
         let name = file_label(out);
+        wait_for_snapshot_ready(webview, start, &name);
         for attempt in 1..=PROBE_ATTEMPTS {
             match probe_once(webview, out) {
                 Ok(bytes) => {
@@ -3585,6 +3610,27 @@ mod gui_capture {
         }
     }
 
+    /// 探针求值前等用量快照入口启用；按钮不在场（非用量视图）立即返回。
+    fn wait_for_snapshot_ready(webview: &tauri::Webview, start: Instant, label: &str) {
+        let deadline = Instant::now() + Duration::from_millis(SNAPSHOT_READY_TIMEOUT_MS);
+        loop {
+            if let Some(value) = evaluate_string(webview, SNAPSHOT_READY_JS) {
+                if value.trim() == "1" {
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                eprintln!(
+                    "gui-probe: [+{}ms] {label} 的用量快照入口在 {}ms 内仍未启用（扫描未结束或导出中），照常求值",
+                    start.elapsed().as_millis(),
+                    SNAPSHOT_READY_TIMEOUT_MS
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(SNAPSHOT_READY_POLL_MS));
+        }
+    }
+
     /// 一次同步求值：把 JS 结果按字符串取回；超时或失败返回 `None`。
     /// `with_webview` 是异步投递，所以照旧走通道 + 上限，避免主线程不回来时卡死。
     fn evaluate_string(webview: &tauri::Webview, js: &str) -> Option<String> {
@@ -3670,6 +3716,7 @@ mod gui_capture {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(float_plugin::init())
         .manage(ProcState::default())

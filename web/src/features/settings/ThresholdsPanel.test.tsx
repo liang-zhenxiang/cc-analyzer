@@ -15,6 +15,11 @@ import { resetFontScaleForTest } from "./fontScale";
 import { applyContrast, initContrast, resetContrastForTest } from "./contrast";
 import { ACCENT_PRESETS, ACCENT_STORAGE_KEY, applyAccent } from "./accent";
 import { setSubscription, SUBSCRIPTION_STORAGE_KEY } from "./subscription";
+import {
+  ALERT_THRESHOLD_STORAGE_KEY,
+  getAlertThreshold,
+  resetAlertThresholdForTest
+} from "../usage/alertSettings";
 
 type BridgeOptions = {
   /** Source transcripts keyed by file name, as the fake ~/.claude scan sees them. */
@@ -1153,5 +1158,51 @@ describe("ThresholdsPanel · 官方限额读数", () => {
     );
 
     expect(await screen.findByText(/快照已过期.*已回退本地估算/)).toBeInTheDocument();
+  });
+});
+
+describe("计费窗口 section · 越线提醒（Issue #436）", () => {
+  beforeEach(() => {
+    resetAlertThresholdForTest();
+  });
+
+  afterEach(() => {
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+    localStorage.clear();
+  });
+
+  test("三档阈值、默认 80%；选择 90% 写入持久化", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    const group = screen.getByRole("radiogroup", { name: "越线提醒阈值" });
+    expect(within(group).getAllByRole("radio").map((radio) => radio.textContent)).toEqual([
+      "70%",
+      "80%",
+      "90%"
+    ]);
+    expect(within(group).getByRole("radio", { name: "80%" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+
+    await user.click(within(group).getByRole("radio", { name: "90%" }));
+
+    expect(getAlertThreshold()).toBe(90);
+    expect(localStorage.getItem(ALERT_THRESHOLD_STORAGE_KEY)).toBe("90");
+  });
+
+  test("没有分母时说明「不会提醒」", async () => {
+    renderPanel(createBridges().bridges);
+    expect(await screen.findByText(/没有分母，不会提醒/)).toBeInTheDocument();
+  });
+
+  test("已有周预算：不再说没有分母", async () => {
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: 100_000 });
+    renderPanel(createBridges().bridges);
+
+    // 等官方读数那一次异步读取落定，避免在 loading 状态下断言。
+    await screen.findByText(/尚未收到官方读数|正在读取本机快照/);
+    expect(screen.queryByText(/没有分母，不会提醒/)).toBeNull();
   });
 });

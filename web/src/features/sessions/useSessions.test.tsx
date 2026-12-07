@@ -2,10 +2,13 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { act } from "react";
 import type { ReactNode } from "react";
 import type { SessionMeta } from "./metadataCache";
-import { SessionRepository } from "./sessionRepository";
+import {
+  resetCacheOperationQueuesForTest,
+  SessionRepository
+} from "./sessionRepository";
 import { BridgesProvider } from "../../api/bridges";
 import type { Bridges, DirEntry } from "../../api/types";
-import { useSessions } from "./useSessions";
+import { replaceSessions, SAME_SESSION_FIELDS, useSessions } from "./useSessions";
 
 function createBridges(): Bridges {
   return {
@@ -31,6 +34,8 @@ function renderSessionsHook(bridges: Bridges) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  // 缓存锁按路径是模块级的；挂起的测试读不能留给下一个用例。
+  resetCacheOperationQueuesForTest();
 });
 
 function pendingSession(path: string, mtimeMs: number): SessionMeta {
@@ -314,4 +319,68 @@ test("facts 索引是懒加载的：列表先出现，展开筛选才读全量�
     await result.current.indexFacts();
   });
   expect(vi.mocked(bridges.fs.readText).mock.calls.length).toBe(reads);
+});
+
+test("replaceSessions: 内容等价的更新保留原数组引用", () => {
+  const current = [completeSession("/a.jsonl", 1, "a"), completeSession("/b.jsonl", 2, "b")];
+  const sameContent = current.map((session) => ({ ...session }));
+  expect(replaceSessions(current, sameContent)).toBe(current);
+
+  const changed = current.map((session) =>
+    session.path === "/a.jsonl" ? { ...session, sessionId: "a2" } : { ...session }
+  );
+  const next = replaceSessions(current, changed);
+  expect(next).not.toBe(current);
+  expect(next[0].sessionId).toBe("a2");
+  // 未变化的元素仍复用原对象。
+  expect(next[1]).toBe(current[1]);
+});
+
+test("sameSession 覆盖 SessionMeta 的每个字段（加字段忘了同步会编译失败）", () => {
+  // TypeScript 的类型在运行时不存在，这份显式清单是运行时兜底：若有人用
+  // `as any` 绕过 `satisfies` 并删掉 / 改名某个字段，这里会变红。
+  expect(Object.keys(SAME_SESSION_FIELDS).sort()).toEqual([
+    "agentName",
+    "aiTitle",
+    "archived",
+    "customTitle",
+    "cwd",
+    "facts",
+    "gitBranch",
+    "hasRecords",
+    "metadataStatus",
+    "mtimeMs",
+    "path",
+    "projectLabel",
+    "sessionId",
+    "sizeBytes",
+    "userPrompt"
+  ]);
+});
+
+test("replaceSessions: 任一被比较字段变化都会更新该会话", () => {
+  // path 是匹配键：改 path 意味着换了一个会话，不属于「同一会话的更新」，
+  // 因此这里逐一验证其余 14 个字段——漏比任何一个都会让更新静默丢失。
+  const base = completeSession("/a.jsonl", 1, "a");
+  const changedValues: Partial<SessionMeta>[] = [
+    { projectLabel: "other" },
+    { mtimeMs: 2 },
+    { sizeBytes: 11 },
+    { hasRecords: true },
+    { metadataStatus: "failed" },
+    { sessionId: "a2" },
+    { cwd: "/other" },
+    { gitBranch: "main" },
+    { customTitle: "标题" },
+    { agentName: "agent" },
+    { aiTitle: "AI 标题" },
+    { userPrompt: "提示" },
+    { facts: { models: [], tools: [], ctxPeak: 0, errors: 0, durationMs: 0, messages: 0 } },
+    { archived: true }
+  ];
+
+  for (const change of changedValues) {
+    const next = replaceSessions([base], [{ ...base, ...change }]);
+    expect(next[0]).not.toBe(base);
+  }
 });
