@@ -15,6 +15,7 @@ import { extractStructuredToolResult } from "./structuredToolResult";
 import { measureRequestShape, type RequestFact, type ShapeMeasure } from "./requestShape";
 import { parseCostState, type CostStateRecord } from "./costState";
 import { safeStringify } from "../../lib/json";
+import { YieldBudget, yieldToMain } from "../../lib/yieldToMain";
 import { getThresholds } from "../settings/thresholds";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -615,6 +616,10 @@ export function parseJsonlText(text: string, path: string, options: ParseJsonlOp
 /**
  * Same result as `parseJsonlText`, but yields to the event loop between line
  * chunks so a multi-megabyte session does not freeze the UI thread.
+ *
+ * 让出按**时间预算**而不是固定频率：小会话（默认 2000 行一档的进度点之前
+ * 就跑完）一次都不停；大会话每累计占用主线程 8ms 才让出一次。旧实现每
+ * `parseChunkLines` 行无条件 `setTimeout(0)`，后台窗口里每次被节流约 1 秒。
  */
 export async function parseJsonlTextAsync(
   text: string,
@@ -625,12 +630,20 @@ export async function parseJsonlTextAsync(
   const state = createParserState();
   const lines = text.split(/\r?\n/);
   const chunkLines = getThresholds().parseChunkLines;
+  // 预算采样步长：每 64 行看一次时钟。行解析是微秒级，64 行远小于 8ms；
+  // 再密就等于拿 `performance.now()` 本身当开销。
+  const budgetStride = 64;
+  const budget = new YieldBudget();
 
   for (let index = 0; index < lines.length; index += 1) {
     consumeLine(state, lines[index], index);
-    if ((index + 1) % chunkLines !== 0 || index + 1 >= lines.length) continue;
-    onProgress?.((index + 1) / lines.length);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const processed = index + 1;
+    if (processed >= lines.length) continue;
+    if (processed % chunkLines === 0) onProgress?.(processed / lines.length);
+    if (processed % budgetStride === 0 && budget.expired()) {
+      await yieldToMain();
+      budget.reset();
+    }
   }
 
   onProgress?.(1);

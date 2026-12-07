@@ -1,6 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseJsonlText, parseJsonlTextAsync } from "./parseJsonl";
+import { yieldToMain } from "../../lib/yieldToMain";
 import { aggregateSession } from "../usage/usageAggregations";
+
+// 把让出原语换成可观察的 spy：预算判定的测试只关心「有没有让出、让出几次」，
+// 不关心 MessageChannel 在 jsdom 里怎么投递。
+vi.mock("../../lib/yieldToMain", async () => {
+  const actual =
+    await vi.importActual<typeof import("../../lib/yieldToMain")>("../../lib/yieldToMain");
+  return { ...actual, yieldToMain: vi.fn(async () => undefined) };
+});
 
 import fixture from "../../../tests/fixtures/session-basic.jsonl?raw";
 import enhancedFixture from "../../../tests/fixtures/session-parser-enhanced.jsonl?raw";
@@ -9,6 +18,10 @@ import compactFixture from "../../../tests/fixtures/compact-session.jsonl?raw";
 import changedFilesFixture from "../../../tests/fixtures/changed-files-session.jsonl?raw";
 
 describe("parseJsonlText", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(yieldToMain).mockClear();
+  });
   it("produces the same session as the chunked async parser", async () => {
     const sync = parseJsonlText(enhancedFixture, "/tmp/session.jsonl");
     const progress: number[] = [];
@@ -41,6 +54,44 @@ describe("parseJsonlText", () => {
     expect(parsed.records).toHaveLength(4500);
     // Two chunk boundaries (2000/4000) plus the final 1.
     expect(progress.filter((fraction) => fraction < 1)).toHaveLength(2);
+  });
+
+  it("小会话在 8ms 预算内一次都不让出", async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    vi.mocked(yieldToMain).mockClear();
+    const line = JSON.stringify({
+      type: "user",
+      sessionId: "small",
+      timestamp: "1970-01-01T00:00:01.000Z",
+      uuid: "small-user",
+      message: { role: "user", content: "hi" }
+    });
+    const text = Array.from({ length: 100 }, () => line).join("\n");
+
+    await parseJsonlTextAsync(text, "/tmp/small.jsonl");
+
+    expect(now).toHaveBeenCalled();
+    expect(yieldToMain).not.toHaveBeenCalled();
+  });
+
+  it("大会话按时间预算让出，而不是每块无条件让出", async () => {
+    let tick = 0;
+    // 每次读时钟推进 20ms：第一次 64 行采样就已经用满 8ms 预算。
+    vi.spyOn(performance, "now").mockImplementation(() => (tick += 20));
+    vi.mocked(yieldToMain).mockClear();
+    const line = JSON.stringify({
+      type: "user",
+      sessionId: "big",
+      timestamp: "1970-01-01T00:00:01.000Z",
+      uuid: "big-user",
+      message: { role: "user", content: "hello" }
+    });
+    const text = Array.from({ length: 300 }, () => line).join("\n");
+
+    const parsed = await parseJsonlTextAsync(text, "/tmp/big-budget.jsonl");
+
+    expect(parsed.records).toHaveLength(300);
+    expect(yieldToMain).toHaveBeenCalled();
   });
 
   it("pairs tool_use with tool_result from message content", () => {
