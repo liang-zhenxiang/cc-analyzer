@@ -92,6 +92,7 @@ import { StoryLogPanel } from "./StoryLogPanel";
 import { storyLog } from "./storyLog";
 import { todayReadingOf } from "./todayReading";
 import { WeeklyDigestPanel } from "./WeeklyDigestPanel";
+import { CrossSourcePanel } from "./CrossSourcePanel";
 import { SessionComparePanel } from "./SessionComparePanel";
 import { CostAttributionPanel } from "./CostAttributionPanel";
 import { EquivalentsToggle } from "./EquivalentsToggle";
@@ -1710,6 +1711,11 @@ export function UsageOverviewPage({
               先量级后方向。自然周口径（周一起始）与下方计费卡的滚动 7 天
               是两个问题，面板脚注各自声明。 */}
           <WeeklyDigestPanel inputs={inputs} now={readouts.now} />
+
+          {/* 跨来源对比（Issue #463）：周战报回答「本周比上周」，这张面板回答
+              「这些量落在哪个工具」——它是全宽面板（双轨与双栏在半宽下会挤），
+              纯 Claude 用户看不到它（组件内部整块返回 null）。 */}
+          <CrossSourcePanel inputs={inputs} days={days} now={readouts.now} />
 
           {/* D1 会话对比（Round DD）：token 前两名的并排读数。整行、在周战报之后
               ——它是「两段会话」的粒度，跟下面按天/按项目的网格不是同一层。 */}

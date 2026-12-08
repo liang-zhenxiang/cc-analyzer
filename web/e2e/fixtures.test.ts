@@ -22,6 +22,7 @@ import {
   roundIIScenario,
   checkupScenario,
   costAttributionScenario,
+  crossSourceScenario,
   withOfficialLimits
 } from "./fixtures";
 import { milestonesScenario } from "../tests/fixtures/milestones-scenario";
@@ -79,6 +80,7 @@ const SCENARIO_FACTORIES: Record<string, () => { updater?: { currentVersion?: st
   handoffScenario,
   checkupScenario,
   costAttributionScenario,
+  crossSourceScenario,
   // 包装器本身要一个基础场景；截图里与 roundCCScenario 搭配，版本号来自它。
   withOfficialLimits: () => withOfficialLimits(roundCCScenario())
 };

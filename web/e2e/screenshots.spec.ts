@@ -25,6 +25,7 @@ import {
   checkupScenario,
   handoffScenario,
   costAttributionScenario,
+  crossSourceScenario,
   withOfficialLimits,
   MONITOR_CONSOLE_NOW
 } from "./fixtures";
@@ -154,6 +155,8 @@ const V_CAPSULE = declareView("capsule");
 const V_USAGE_BELOW = declareView("usage-below");
 // 成本归因（Issue #429）：用量档内一张独立的元素截图，见下方「截图归档 · 成本归因」。
 const V_USAGE_COST_WHY = declareView("usage-cost-why");
+// 跨来源对比（Issue #463）：用量档内一张独立的元素截图，见下方「截图归档 · 跨来源对比」。
+const V_CROSS_SOURCE = declareView("cross-source");
 const V_USAGE_COMPARE = declareView("usage-compare");
 const V_USAGE_COMPARE_BELOW = declareView("usage-compare-below");
 // 工作流体检（Issue #391）：一张独立的元素截图，见下方「截图归档 · 工作流体检」。
@@ -463,6 +466,45 @@ test.describe("截图归档 · 成本归因", () => {
       await settleImages(page);
       await card.screenshot({
         path: path.join(OUT_DIR, `${V_USAGE_COST_WHY}-${theme}${suffix}.png`)
+      });
+    });
+  }
+});
+
+// 跨来源对比（Issue #463）。
+//
+// `roundCCScenario()` 是纯 Claude，面板会整块不渲染——这张视图必须用两侧都在
+// 的 `crossSourceScenario()`：Claude 61,600 token / Codex 30,800 token（67% /
+// 33%），Claude 可定价、Codex「未定价」，双轨与双栏都能进同一张图。
+//
+// 取景是一张**元素截图**：面板高度随趋势与模型行数走，整页截图会把它夹在
+// 周战报与会话对比之间；单独截图才能验收份额带、两栏基线、双轨纵轴与脚注。
+test.describe("截图归档 · 跨来源对比", () => {
+  test.skip(!process.env.SCREENSHOTS, "设置 SCREENSHOTS=1 才生成，CI 不跑");
+
+  test.use({ scenario: crossSourceScenario() });
+
+  test.beforeAll(() => {
+    mkdirSync(OUT_DIR, { recursive: true });
+  });
+
+  for (const theme of ["light", "dark"] as const) {
+    test(`跨来源对比 · ${theme}`, async ({ page }) => {
+      await useTheme(page, theme);
+      const engine = test.info().project.name;
+      const suffix = engine === "chromium" ? "" : `-${engine}`;
+
+      await page.goto("/");
+      await page.getByRole("tab", { name: "用量总览", exact: true }).click();
+      // 等扫描收口成统计口径，避免截到「已分析 3 / 7」的中间帧。
+      await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: 15_000 });
+      const panel = page.locator('[data-probe="cross-source-panel"]');
+      await expect(panel).toBeVisible({ timeout: 15_000 });
+      await panel.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await page.waitForTimeout(300);
+      await settleImages(page);
+      await panel.screenshot({
+        path: path.join(OUT_DIR, `${V_CROSS_SOURCE}-${theme}${suffix}.png`)
       });
     });
   }
