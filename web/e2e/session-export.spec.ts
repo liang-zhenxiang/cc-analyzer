@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { test, expect, recentActivityScenario, staleActivityScenario } from "./fixtures";
 
 /**
- * 「用量总览 → 导出会话数据（JSON / NDJSON）」的端到端闭环（Issue #425）。
+ * 「用量总览 → 导出会话数据（JSON / NDJSON / CSV）」的端到端闭环（Issue #425、#451）。
  *
  * 走的是生产里同一条 `plugin:dialog|save` → `write_text` 链路：系统保存
  * 对话框在 `tauri-mock.ts` 的边界上被换成确定的返回值，所以这里断言的是
@@ -14,8 +14,9 @@ import { test, expect, recentActivityScenario, staleActivityScenario } from "./f
 
 const SAVED_JSON = "/Users/e2e/session-export-out.json";
 const SAVED_NDJSON = "/Users/e2e/session-export-out.ndjson";
+const SAVED_CSV = "/Users/e2e/session-export-out.csv";
 const DASHBOARD = "用量总览";
-const EXPORT_BUTTON = "导出会话数据（JSON / NDJSON）";
+const EXPORT_BUTTON = "导出会话数据（JSON / NDJSON / CSV）";
 
 function writtenFiles(page: Page) {
   return page.evaluate(() => {
@@ -64,6 +65,25 @@ const SESSION_FIELDS = [
   "durationMs",
   "models",
   "tokens",
+  "costUsd",
+  "pricingAsOf",
+  "messages",
+  "toolCalls",
+  "source"
+];
+
+/** 与 `SESSION_EXPORT_CSV_COLUMNS` 同序；同样写死。 */
+const SESSION_CSV_COLUMNS = [
+  "sessionId",
+  "project",
+  "startedAt",
+  "endedAt",
+  "durationMs",
+  "models",
+  "tokens.input",
+  "tokens.output",
+  "tokens.cacheCreation",
+  "tokens.cacheRead",
   "costUsd",
   "pricingAsOf",
   "messages",
@@ -168,6 +188,47 @@ test.describe("会话数据导出 · NDJSON", () => {
     expect(text).not.toContain('"schema"');
     expect(text).not.toContain("/Users/");
     expect(text).not.toContain(".jsonl");
+  });
+});
+
+test.describe("会话数据导出 · CSV", () => {
+  test.use({ scenario: recentActivityScenario({ savePath: SAVED_CSV }) });
+
+  test("保存后落盘一份带 BOM、固定表头与 source 列的 CSV", async ({ page }) => {
+    await openUsageView(page);
+    await openExportDialog(page);
+
+    await page.getByRole("tab", { name: "CSV" }).click();
+    await page.getByRole("button", { name: "保存…" }).click();
+    await expect(page.getByText("已导出会话数据（CSV）")).toBeVisible();
+
+    const saved = (await writtenFiles(page)).at(-1);
+    expect(saved?.path).toBe(SAVED_CSV);
+    const text = saved?.contents ?? "";
+
+    expect((await saveDialogNames(page)).at(-1)).toMatch(
+      /^cc-analyzer-sessions-\d{4}-\d{2}-\d{2}\.csv$/
+    );
+
+    // BOM 必须在最前面：Windows Excel 靠它认 UTF-8。
+    expect(text.startsWith("\uFEFF")).toBe(true);
+    // 没有 schema/version 元数据行；第一行就是表头，最后一行也带 CRLF。
+    expect(text.endsWith("\r\n")).toBe(true);
+    const lines = text.slice(1).split("\r\n").filter((line) => line.length > 0);
+    expect(lines[0]).toBe(SESSION_CSV_COLUMNS.join(","));
+    expect(lines.length).toBeGreaterThan(1);
+
+    for (const line of lines.slice(1)) {
+      // 列数不漂移，且来源只允许 claude / codex。
+      expect(line.split(",")).toHaveLength(SESSION_CSV_COLUMNS.length);
+      expect(line).toMatch(/,(claude|codex)$/);
+    }
+
+    // 隐私：与实际来源无关，绝对路径与日志文件名一个都不许出现。
+    expect(text).not.toContain("/Users/");
+    expect(text).not.toContain("/home/");
+    expect(text).not.toContain(".jsonl");
+    expect(text).not.toContain(".claude/projects");
   });
 });
 
