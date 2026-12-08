@@ -141,6 +141,23 @@ export type UsageSessionInput = {
   session?: SessionMeta;
 };
 
+/**
+ * 只保留 Claude 来源的输入（Issue #466）。
+ *
+ * 5 小时窗口、滚动 7 天、计划限额与越线提醒都是 **Claude 套餐** 的口径：分母
+ * 来自 Claude 订阅计划，衡量的是 Claude Code 在本机烧掉的 token。Codex 有自己的
+ * 额度体系，混进这条流会把 Claude 套餐的用量抬高（限额虚高、越线提醒误触发）。
+ * 缺省 `source` 一律视为 `"claude"`（见 `UsageSessionInput.source`）。
+ *
+ * **只在 Claude 套餐语义的路径上调用**。总量口径——KPI、项目/模型分布、日历、
+ * 跨来源对比、导出——仍然包含两个来源，不要在那里过滤。
+ */
+export function claudeInputsOf(
+  inputs: readonly UsageSessionInput[]
+): UsageSessionInput[] {
+  return inputs.filter((input) => (input.source ?? "claude") === "claude");
+}
+
 /** A day series point, zero-filled when nothing happened that day. */
 export type DailyPoint = DayBucket & { dayStart: number };
 

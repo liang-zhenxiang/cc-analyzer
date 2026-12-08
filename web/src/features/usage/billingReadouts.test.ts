@@ -6,7 +6,7 @@ import type { SessionRecord } from "../sessions/types";
 import { BILLING_WINDOW_MS } from "./billingWindow";
 import { CLOCK_TICK_MS, billingReadoutsOf, useBillingReadouts } from "./billingReadouts";
 import { setPlan } from "./planLimits";
-import { totalsSum, type UsageSessionInput } from "./usageAggregations";
+import { aggregateRange, totalsSum, type UsageSessionInput } from "./usageAggregations";
 import { weeklyWindow } from "./weeklyWindow";
 
 const T0 = new Date(2026, 9, 2, 9, 0, 0).getTime();
@@ -26,6 +26,14 @@ function record(at: number, input = 10_000, model?: string): SessionRecord {
 
 function inputsOf(...streams: SessionRecord[][]): UsageSessionInput[] {
   return streams.map((records, index) => ({ records, projectLabel: `-repo-${index}` }));
+}
+
+function sourced(
+  records: SessionRecord[],
+  source: "claude" | "codex",
+  projectLabel = `-repo-${source}`
+): UsageSessionInput {
+  return { records, projectLabel, source };
 }
 
 describe("billingReadoutsOf", () => {
@@ -102,6 +110,54 @@ describe("billingReadoutsOf", () => {
       windowTokens: 3_200_000,
       share: 1_200_000 / 3_200_000
     });
+  });
+});
+
+describe("Claude 套餐口径只算 Claude（Issue #466）", () => {
+  const claudeInputs = (): UsageSessionInput[] => [
+    sourced([record(T0, 1_000), record(T0 + HOUR, 3_000)], "claude"),
+    // 缺省 source 的旧输入仍按 Claude 计。
+    inputsOf([record(T0 - DAY, 2_000)])[0]
+  ];
+  const codexInput = (): UsageSessionInput =>
+    // 同一窗口里放一份压倒性的 Codex 消耗：混进来百分比会立刻爆表。
+    sourced([record(T0, 50_000), record(T0 + HOUR, 60_000)], "codex");
+
+  it("混入 Codex 后，消耗 / 百分比 / 周窗口与仅 Claude 逐位相同", () => {
+    const only = billingReadoutsOf(claudeInputs(), T0 + HOUR, 20_000);
+    const mixed = billingReadoutsOf([...claudeInputs(), codexInput()], T0 + HOUR, 20_000);
+
+    expect(totalsSum(mixed.active!.totals)).toBe(4_000);
+    expect(totalsSum(mixed.active!.totals)).toBe(totalsSum(only.active!.totals));
+    expect(mixed.week).toEqual(only.week);
+    expect(mixed.fable).toEqual(only.fable);
+    expect(mixed.records.map((item) => item.timestamp)).toEqual(
+      only.records.map((item) => item.timestamp)
+    );
+  });
+
+  it("Top 会话归因只收 Claude 会话：Codex 不上榜，分母也不含 Codex", () => {
+    const codex = sourced([record(T0, 99_000)], "codex", "-repo-codex");
+    const readouts = billingReadoutsOf([...claudeInputs(), codex], T0 + HOUR, null);
+
+    expect(readouts.attribution!.windowTokens).toBe(4_000);
+    expect(readouts.attribution!.rows.map((row) => row.projectLabel)).not.toContain(
+      "-repo-codex"
+    );
+    expect(readouts.attribution!.rows.every((row) => row.tokens <= 4_000)).toBe(true);
+  });
+
+  it("总量口径不过滤：KPI、项目与来源拆分仍包含 Codex", () => {
+    const range = aggregateRange(
+      [...claudeInputs(), codexInput()],
+      7,
+      T0 + HOUR
+    );
+
+    expect(range.kpi.tokens).toBe(4_000 + 110_000 + 2_000);
+    expect(range.sourceTotals?.get("claude")?.sessions).toBe(2);
+    expect(range.sourceTotals?.get("codex")?.sessions).toBe(1);
+    expect(range.projects.get("-repo-codex")).toMatchObject({ input: 110_000, sessions: 1 });
   });
 });
 
