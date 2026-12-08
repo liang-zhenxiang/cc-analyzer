@@ -47,6 +47,42 @@ describe("toCsv", () => {
     expect(toCsv([], [])).toBe("");
   });
 
+  describe("公式注入防护（CWE-1236）", () => {
+    test("= + @ 与控制字符开头的字符串前置单引号", () => {
+      expect(toCsv(["a"], [["=cmd()"]])).toBe(`a${CSV_EOL}'=cmd()${CSV_EOL}`);
+      expect(toCsv(["a"], [["+1"]])).toBe(`a${CSV_EOL}'+1${CSV_EOL}`);
+      expect(toCsv(["a"], [["@SUM(A1)"]])).toBe(`a${CSV_EOL}'@SUM(A1)${CSV_EOL}`);
+      expect(toCsv(["a"], [["\tcmd"]])).toBe(`a${CSV_EOL}'\tcmd${CSV_EOL}`);
+    });
+
+    test("- 后接数字或公式符号时防护，-repo-demo 与单独的 - 不改写", () => {
+      expect(toCsv(["a"], [["-2+3"]])).toBe(`a${CSV_EOL}'-2+3${CSV_EOL}`);
+      expect(toCsv(["a"], [["-.5"]])).toBe(`a${CSV_EOL}'-.5${CSV_EOL}`);
+      expect(toCsv(["a"], [["-=1"]])).toBe(`a${CSV_EOL}'-=1${CSV_EOL}`);
+      // Claude 的项目目录名总是以 `-` 开头：这里必须原样输出，否则脚本读到的是
+      // `'-repo-demo`。
+      expect(toCsv(["a"], [["-repo-demo"]])).toBe(`a${CSV_EOL}-repo-demo${CSV_EOL}`);
+      expect(toCsv(["a"], [["-"]])).toBe(`a${CSV_EOL}-${CSV_EOL}`);
+    });
+
+    test("防护先于 RFC 4180 引号，两者叠加时顺序正确", () => {
+      expect(toCsv(["a"], [["=a,b"]])).toBe(`a${CSV_EOL}"'=a,b"${CSV_EOL}`);
+    });
+
+    test("数字与 null 分支不受影响", () => {
+      expect(toCsv(["a"], [[-3.5]])).toBe(`a${CSV_EOL}-3.5${CSV_EOL}`);
+      expect(toCsv(["a"], [[null]])).toBe(`a${CSV_EOL}${CSV_EOL}`);
+    });
+
+    test("表头也走同一规则", () => {
+      expect(toCsv(["=h", "ok"], [])).toBe(`'=h,ok${CSV_EOL}`);
+    });
+
+    test("普通文本原样输出", () => {
+      expect(toCsv(["a"], [["正常文本"]])).toBe(`a${CSV_EOL}正常文本${CSV_EOL}`);
+    });
+  });
+
   test("BOM 常量是 U+FEFF，拼接后位于首字节", () => {
     expect(CSV_BOM).toBe("\uFEFF");
     expect(CSV_BOM.charCodeAt(0)).toBe(0xfeff);

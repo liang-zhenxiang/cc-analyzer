@@ -10,7 +10,15 @@
  *
  * 非有限数（`NaN` / `Infinity`）→ 空串：它们不是数值，原样写出去会让整列
  * 被表格软件当成文本，比留空更难收拾。
+ *
+ * 字符串字段额外过一道公式注入防护（CWE-1236）：以 `=`、`+`、`@`、制表符
+ * 或回车开头的值会被表格软件求值，需要前置 `'` 降级为纯文本。判据在
+ * `lib/csvFormula.ts`，与记录级 CSV 共用——`-` 只在后接数字或公式符号时
+ * 才防护，项目目录名 `-repo-demo` 不会被改写。数字与 `null` 分支不经过它：
+ * 负数读数（`-3.5`）本来就是数字，不该变成文本。
  */
+
+import { guardFormula } from "../../lib/csvFormula";
 
 /** UTF-8 BOM：Excel 打开中文 CSV 不乱码的唯一开关。由调用方拼在内容最前面。 */
 export const CSV_BOM = "\uFEFF";
@@ -23,7 +31,8 @@ const NEEDS_QUOTE = /[",\r\n]/u;
 function escapeField(value: string | number | null): string {
   if (value === null) return "";
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
-  return NEEDS_QUOTE.test(value) ? `"${value.replace(/"/gu, '""')}"` : value;
+  const guarded = guardFormula(value);
+  return NEEDS_QUOTE.test(guarded) ? `"${guarded.replace(/"/gu, '""')}"` : guarded;
 }
 
 /**

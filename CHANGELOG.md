@@ -13,6 +13,10 @@ All notable changes to this project will be documented in this file.
 
 - **重启不再全量重解析 Codex 会话**：Codex rollout 无正文，解析结果整份落盘为 `codex-parse-cache-v1.json`，按文件 `mtime + size` 校验、版本不符整体丢弃、坏 JSON 当空缓存、超过 64 MB 按 LRU 淘汰最旧条目，并通过新增的 `write_text_atomic`（同目录 tmp + rename）原子写入，避免进程中断留下半截文件。本机 475 个文件 / 877 MB 原始日志（Rust 预筛后 41 MB）的解析结果缓存为 4.5 MB：脚本侧同一份数据的冷解析约 7.8 秒，命中缓存约 48 毫秒。Claude 侧本轮**不落盘**——`ParsedSession` 含消息正文，整份缓存等于在应用数据目录里再复制一份对话内容；其冷启动仍需完整解析（本机 173 个会话 / 1.11 GiB 实测约 11.8 秒），两段式加载（先出数字、后台补载正文）另见 #455。通用缓存层在 `persistedParseCache.ts`（Issue #454）。
 
+### Security
+
+- **所有 CSV 导出统一防公式注入（CWE-1236）**：会话记录 CSV 与用量页的会话数据 / 项目 / 模型 CSV 现在共用同一判据——以 `=`、`+`、`@`、制表符或回车开头的字段前置 `'`，Excel / Sheets 会当纯文本读取，不再求值。`-` 只在后接数字或公式符号时防护（`-2+3`、`-.5`），因此以 `-` 开头的 Claude 项目目录名（如 `-repo-demo`）保持原值，脚本消费不会被多出来的引号破坏；数字与 `null` 分支不受影响。规则写入 `docs/SESSION_EXPORT.md` 与 `docs/USAGE.md`（Issue #453）。
+
 ## [0.57.0] - 2026-12-08
 
 本轮主题：**第二个数据源**——用量不再只看得见 Claude Code；顺带把后台窗口里等 20 秒的扫描修到毫秒级。

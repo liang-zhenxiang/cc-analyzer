@@ -212,6 +212,21 @@ test("CSV：含逗号与双引号的项目名按 RFC 4180 转义", () => {
   expect(row![1]).toBe('we,ird"proj');
 });
 
+test("CSV：以 - 开头的项目名不会被公式防护改写（CWE-1236 的例外）", () => {
+  // Claude 的项目目录名编码后总是以 `-` 开头；如果照搬 /^[=+\-@\t\r]/，
+  // 脚本读到的会是 `'-repo-demo`，这是数据损坏而不是安全。
+  const data = buildSessionExport(
+    [input({ projectLabel: "-repo-demo", projectPath: "/Users/tester/-repo-demo" })],
+    30,
+    NOW
+  );
+
+  const csv = sessionExportCsvText(data);
+  const [header, row] = csvRows(csv);
+  expect(row![header!.indexOf("project")]).toBe("-repo-demo");
+  expect(csv).not.toContain("'-repo-demo");
+});
+
 test("CSV：空窗口只有表头（仍是合法 CSV）", () => {
   const data = buildSessionExport([], 30, NOW);
   const rows = csvRows(sessionExportCsvText(data));
