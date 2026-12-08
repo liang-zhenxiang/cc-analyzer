@@ -16,6 +16,7 @@
     "allow-read-head",
     "allow-read-codex-token-lines",
     "allow-write-text",
+    "allow-write-text-atomic",
     "allow-write-binary",
     "allow-run-lines",
     "allow-cancel-lines",

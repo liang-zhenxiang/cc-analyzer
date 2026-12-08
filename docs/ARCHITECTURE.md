@@ -45,14 +45,20 @@ web/ (React 19 + TypeScript + Vite)
   质量硬约束 / 待分析数据）+ 截断预算；`run_lines` 流式生成，可取消。
 - **`metadataScanner.ts` / `metadataCache.ts`**：从 JSONL 头部增量扫描标题，
   缓存在 `meta-cache-v6.json`（按 mtime + size 复用条目）。
+- **`persistedParseCache.ts`**：解析结果的磁盘缓存骨架（版本号、坏 JSON 当空、
+  mtime + size 校验、64 MB LRU 上限、tmp + rename 原子写）。目前只用于
+  `codex-parse-cache-v1.json`：Codex rollout 不含消息正文，可以整份落盘。
+  Claude 的 `ParsedSession` 含正文，**不入盘**；其冷启动两段式加载（先读纯
+  数字投影、后台补载正文）见 Issue #455。
 
 ## 后端：`src-tauri/src/lib.rs`
 
 命令层刻意保持「小而显式」：
 
 - **文件系统**：`read_dir` / `stat` / `read_text` / `read_head` / `write_text` /
-  `home_dir` / `app_data_dir`——只做薄封装与错误归一（io_error），路径校验
-  在前端调用侧负责。
+  `write_text_atomic` / `home_dir` / `app_data_dir`——只做薄封装与错误归一
+  （io_error），路径校验在前端调用侧负责。`write_text_atomic` 走同目录
+  `.tmp` + `rename`，专供解析缓存这类「写坏一次就得整份丢弃」的大文件。
 - **进程**：`run_lines`（流式跑子进程，供报告生成；`stdin_text` 可注入，
   `timeout_ms` 可超时）、`cancel_lines`（用户点「停止分析」时杀掉运行中的
   子进程）、`exec_text`、`spawn_detached`（打开文件/终端）。

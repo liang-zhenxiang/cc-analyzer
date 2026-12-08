@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
 import { useUsageOverview } from "./useUsageOverview";
+import { sharedSessionParseCache } from "../sessions/sessionParseCache";
+import { CODEX_PARSE_CACHE_FILE } from "./codexParseCache";
 
 /**
  * The hook sits on top of the real `useSessions` flow, so the fakes here serve
@@ -103,6 +105,11 @@ function createUsageBridges(
       // Persisting keeps the metadata cache realistic across mounts; only the
       // .jsonl reads are counted in the cache test, so this stays invisible.
       writeText: vi.fn(async (path: string, contents: string) => {
+        files[path] = contents;
+      }),
+      // 解析缓存走原子写（Issue #454）；假桥把它也落进同一份 files，
+      // 「重启后命中磁盘缓存」才能用新 bridge 指向同一块盘来模拟。
+      writeTextAtomic: vi.fn(async (path: string, contents: string) => {
         files[path] = contents;
       }),
       stat: vi.fn(async (path: string) => {
@@ -521,5 +528,160 @@ describe("useUsageOverview", () => {
     expect(result.current.progress).toEqual({ done: 2, total: 2 });
     expect(result.current.aggregate.messages).toBe(4);
     expect(result.current.inputs).toHaveLength(2);
+  });
+
+  it("persists the Codex cache and serves a restart without re-reading rollouts", async () => {
+    const SENTINEL = "CODEX-CACHE-PRIVACY-SENTINEL";
+    const claudePath = `${PROJECTS_ROOT}/-repo-disk-cache/aaa.jsonl`;
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-disk-cache.jsonl";
+    const codex = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: "2026-11-03T01:30:47.332Z",
+        payload: { session_id: "codex-disk-cache", cwd: "/Users/tester/repo/disk" }
+      }),
+      // 消息正文：解析层在落缓存前就丢掉，缓存文件里不应出现它。
+      JSON.stringify({
+        type: "response_item",
+        timestamp: "2026-11-03T01:30:48.000Z",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: SENTINEL }] }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: "2026-11-03T01:30:48.632Z",
+        payload: { model: "gpt-5-codex" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: "2026-11-03T01:30:54.616Z",
+        payload: {
+          usage: {
+            input_tokens: 1_000,
+            cached_input_tokens: 200,
+            output_tokens: 50,
+            total_tokens: 1_050
+          }
+        }
+      })
+    ].join("\n");
+
+    const files: Record<string, string> = {
+      [claudePath]:
+        userLine("d1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("d2", "2026-05-01T10:00:05.000Z"),
+      [codexPath]: codex
+    };
+
+    const firstBridges = createUsageBridges(files);
+    const firstCodexReads = vi.fn(async (path: string) => files[path]);
+    firstBridges.fs.readCodexTokenLines = firstCodexReads;
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    const firstTotals = first.result.current.aggregate.totals;
+    const firstHealth = first.result.current.healthStats;
+
+    const codexCachePath = `/app-data/${CODEX_PARSE_CACHE_FILE}`;
+    await waitFor(() => expect(files[codexCachePath]).toBeDefined());
+    expect(firstCodexReads).toHaveBeenCalledWith(codexPath);
+    expect(JSON.parse(files[codexCachePath]!).entries[codexPath]).toBeDefined();
+    expect(files[codexCachePath]).not.toContain(SENTINEL);
+    expect(firstBridges.fs.writeTextAtomic).toHaveBeenCalledWith(
+      codexCachePath,
+      expect.any(String)
+    );
+    // Claude 侧不落盘：没有第二份对话内容被复制到应用数据目录。
+    expect(files[`/app-data/claude-usage-cache-v1.json`]).toBeUndefined();
+
+    first.unmount();
+    sharedSessionParseCache.clear();
+
+    const secondBridges = createUsageBridges(files);
+    const secondCodexReads = vi.fn(async (path: string) => files[path]);
+    secondBridges.fs.readCodexTokenLines = secondCodexReads;
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+
+    // Codex 直接命中磁盘缓存；Claude 没有磁盘缓存，按原行为重新读文件解析。
+    expect(secondCodexReads).not.toHaveBeenCalled();
+    expect(
+      vi.mocked(secondBridges.fs.readText).mock.calls.filter(([path]) => path === claudePath)
+    ).not.toHaveLength(0);
+    expect(second.result.current.aggregate.totals).toEqual(firstTotals);
+    expect(second.result.current.healthStats).toEqual(firstHealth);
+    expect(second.result.current.inputs).toHaveLength(2);
+  });
+
+  it("re-parses Codex when the cached rollout size no longer matches", async () => {
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-stale.jsonl";
+    const files: Record<string, string> = {
+      [codexPath]: [
+        JSON.stringify({
+          type: "session_meta",
+          timestamp: "2026-11-03T01:30:47.332Z",
+          payload: { session_id: "codex-stale", cwd: "/Users/tester/repo/stale" }
+        }),
+        JSON.stringify({
+          type: "token_usage_record",
+          timestamp: "2026-11-03T01:30:54.616Z",
+          payload: { usage: { input_tokens: 1_000, cached_input_tokens: 0, output_tokens: 50 } }
+        })
+      ].join("\n")
+    };
+
+    const firstBridges = createUsageBridges(files);
+    firstBridges.fs.readCodexTokenLines = vi.fn(async (path: string) => files[path]);
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    const codexCachePath = `/app-data/${CODEX_PARSE_CACHE_FILE}`;
+    await waitFor(() => expect(files[codexCachePath]).toBeDefined());
+    first.unmount();
+
+    // 文件变了（size 不同），缓存条目必须失效。
+    files[codexPath] += "\n";
+
+    const secondBridges = createUsageBridges(files);
+    const secondCodexReads = vi.fn(async (path: string) => files[path]);
+    secondBridges.fs.readCodexTokenLines = secondCodexReads;
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+
+    expect(secondCodexReads).toHaveBeenCalledWith(codexPath);
+    expect(second.result.current.inputs).toHaveLength(1);
+  });
+
+  it("treats a corrupt Codex cache file as empty and still scans", async () => {
+    const claudePath = `${PROJECTS_ROOT}/-repo-codex-corrupt/aaa.jsonl`;
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-corrupt.jsonl";
+    const files: Record<string, string> = {
+      [`/app-data/${CODEX_PARSE_CACHE_FILE}`]: "{definitely not json",
+      [claudePath]:
+        userLine("c1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("c2", "2026-05-01T10:00:05.000Z"),
+      [codexPath]: [
+        JSON.stringify({
+          type: "session_meta",
+          timestamp: "2026-11-03T01:30:47.332Z",
+          payload: { session_id: "codex-corrupt", cwd: "/Users/tester/repo/corrupt" }
+        }),
+        JSON.stringify({
+          type: "token_usage_record",
+          timestamp: "2026-11-03T01:30:54.616Z",
+          payload: { usage: { input_tokens: 1_000, cached_input_tokens: 0, output_tokens: 50 } }
+        })
+      ].join("\n")
+    };
+
+    const bridges = createUsageBridges(files);
+    const codexReads = vi.fn(async (path: string) => files[path]);
+    bridges.fs.readCodexTokenLines = codexReads;
+    const { result } = renderUsageHook(bridges);
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+
+    expect(result.current.error).toBeNull();
+    expect(codexReads).toHaveBeenCalledWith(codexPath);
+    expect(result.current.inputs).toHaveLength(2);
+    expect(result.current.aggregate.totals.input).toBe(2_000);
   });
 });

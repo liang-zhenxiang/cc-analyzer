@@ -8,6 +8,7 @@ fn main() {
                 "read_head",
                 "read_codex_token_lines",
                 "write_text",
+                "write_text_atomic",
                 "write_binary",
                 "run_lines",
                 "cancel_lines",
