@@ -131,3 +131,37 @@ test.describe("纯 Claude 场景 · 来源标注不出现", () => {
     await expect(page.getByText(/token 来自 Codex/)).toHaveCount(0);
   });
 });
+
+test.describe("数据体检按来源分区（Issue #457）", () => {
+  test.use({ scenario: codexScenario() });
+
+  test("Codex 夹具：Claude 与 Codex 两区都在，Codex 区单独判定", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "设置" }).click();
+    await page.locator("[data-probe='health-check-open']").click();
+
+    const dialog = page.locator("[data-probe='health-dialog']");
+    await expect(dialog).toBeVisible();
+
+    // 两区标题都在；Codex 场景没有 Claude 会话，Claude 区如实说未检测到。
+    await expect(page.locator("[data-probe='health-claude-section']")).toBeVisible();
+    await expect(page.locator("[data-probe='health-codex-section']")).toBeVisible();
+    await expect(page.locator("[data-probe='health-empty']")).toBeVisible();
+    await expect(page.locator("[data-probe='health-codex-empty']")).toHaveCount(0);
+
+    // Codex 区：三条判定 + 一条定价信息项，评级独立于 Claude。
+    const rows = page.locator("[data-probe='health-codex-check-row']");
+    await expect(rows).toHaveCount(4, { timeout: READY });
+    await expect(page.locator("[data-probe='health-codex-grade']")).toHaveText("优", {
+      timeout: READY
+    });
+    const info = rows.filter({ hasText: "未收录定价" });
+    await expect(info).toContainText("gpt-5-codex");
+    await expect(info).toHaveAttribute("data-info", "true");
+    // 缓存说明如实写「本次扫描命中」的数量（首次打开是 0）。
+    await expect(page.locator("[data-probe='health-codex-cache']")).toContainText(
+      "命中 0 个解析缓存文件",
+      { timeout: READY }
+    );
+  });
+});

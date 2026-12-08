@@ -1,19 +1,30 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Button, IconButton } from "../../components/Button";
 import { Icon } from "../../components/Icon";
-import { dataHealthReport, type HealthInput } from "../sessions/dataHealth";
+import {
+  codexHealthReport,
+  dataHealthReport,
+  type HealthCheck,
+  type HealthReport,
+  type HealthSnapshot
+} from "../sessions/dataHealth";
 import styles from "./DataHealthDialog.module.css";
 
 /**
- * H9 数据体检浮层（Round HH §4.9）：把 HealthReport 端出来。
+ * H9 数据体检浮层（Round HH §4.9；来源分区见 Issue #457）：把两份
+ * HealthReport 端出来。
  *
  * 分工：评级/评分/检查项全由 dataHealth 模型层算，界面只有三件事——
- * 按顺序渲染、未通过项给建议、通过项也照样说数（「1 条 · 占 0.01%」
+ * 按来源分区渲染、未通过项给建议、通过项也照样说数（「1 条 · 占 0.01%」
  * 比一个 ✓ 更能让人相信）。
+ *
+ * **两区不合并**：Claude 与 Codex 各有自己的分母（记录数 / token 事件数）
+ * 与自己的结论。某一区没有数据时说「未检测到该来源」，绝不把另一区的
+ * 评级套过去，也不给一个跨来源的总分。
  *
  * 浮层语言与「对比快照」同一套：居中卡 + Esc 捕获阶段消化 + Tab 回绕
  * + 关闭后焦点还给入口。三种「没问题」分开说：没扫过（不出报告）、
- * 五项全过（一行「五项全过」）、有小瑕疵但占比极小（advice 由模型层给）。
+ * 全部通过（一行「N 项全过」）、有小瑕疵但占比极小（advice 由模型层给）。
  */
 
 function focusables(root: HTMLElement): HTMLElement[] {
@@ -24,17 +35,84 @@ function focusables(root: HTMLElement): HTMLElement[] {
   );
 }
 
+/** 一区的评级行：grade 大字 + score + 全过徽标。 */
+function Verdict({
+  report,
+  allPassLabel,
+  gradeProbe
+}: {
+  report: HealthReport;
+  allPassLabel: string;
+  gradeProbe: string;
+}) {
+  const allPass = report.checks.filter((check) => !check.info).every((check) => check.pass);
+  return (
+    <div className={styles.verdict}>
+      <span
+        className={styles.grade}
+        data-probe={gradeProbe}
+        data-grade={report.grade}
+      >
+        {report.grade}
+      </span>
+      <span className={styles.score}>{report.score} 分</span>
+      {allPass ? <span className={styles.allPass}>{allPassLabel}</span> : null}
+    </div>
+  );
+}
+
+/** 一区的检查清单。信息项用「i」记号，不参与通过/未通过的颜色语义。 */
+function CheckList({
+  checks,
+  listProbe,
+  rowProbe
+}: {
+  checks: HealthCheck[];
+  listProbe: string;
+  rowProbe: string;
+}) {
+  return (
+    <ul className={styles.checks} data-probe={listProbe}>
+      {checks.map((check) => (
+        <li
+          key={check.id}
+          data-probe={rowProbe}
+          data-check={check.id}
+          data-pass={check.pass}
+          data-info={check.info ? "true" : undefined}
+        >
+          <span className={styles.mark} aria-hidden="true">
+            {check.info ? "i" : check.pass ? "✓" : "!"}
+          </span>
+          <span className={styles.checkText}>
+            <span className={styles.checkLabel}>{check.label}</span>
+            <span className={styles.checkActual}>{check.actual}</span>
+            {check.pass || check.info ? null : (
+              <span className={styles.checkAdvice}>{check.advice}</span>
+            )}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function DataHealthDialog({
-  input,
+  health,
+  codexLoading = false,
   onClose
 }: {
-  /** 扫描层既有统计拼出的六数字（拼装口径见调用方）。 */
-  input: HealthInput;
+  /** 两区各自的扫描读数（来源分区，互不混算）。 */
+  health: HealthSnapshot;
+  /** Codex 区仍在列文件 / 查缓存。 */
+  codexLoading?: boolean;
   onClose: () => void;
 }) {
   const panelRef = useRef<HTMLElement>(null);
 
-  const report = useMemo(() => dataHealthReport(input), [input]);
+  const claudeReport = useMemo(() => dataHealthReport(health.claude), [health.claude]);
+  const codexReport = useMemo(() => codexHealthReport(health.codex), [health.codex]);
+  const codexUnreadable = health.codex.unreadableFiles;
 
   useEffect(() => {
     const returnTo = document.activeElement as HTMLElement | null;
@@ -74,8 +152,6 @@ export function DataHealthDialog({
     return () => document.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  const allPass = report.checks.every((check) => check.pass);
-
   return (
     <div
       className={styles.backdrop}
@@ -99,50 +175,83 @@ export function DataHealthDialog({
         </header>
 
         <div className={styles.body}>
-          {/* 三种「没问题」里最实的一种：没扫过就不出报告——空数据
-              没有体检可言，亮一个「优」是说谎。 */}
-          {input.sessions === 0 ? (
-            <p className={styles.noScan} data-probe="health-empty">
-              还没有扫描过任何会话，体检无从谈起。
-            </p>
-          ) : (
-            <>
-              <div className={styles.verdict}>
-                <span
-                  className={styles.grade}
-                  data-probe="health-grade"
-                  data-grade={report.grade}
-                >
-                  {report.grade}
-                </span>
-                <span className={styles.score}>{report.score} 分</span>
-                {allPass ? <span className={styles.allPass}>五项全过</span> : null}
-              </div>
-              <ul className={styles.checks} data-probe="health-checks">
-                {report.checks.map((check) => (
-                  <li
-                    key={check.id}
-                    data-probe="health-check-row"
-                    data-check={check.id}
-                    data-pass={check.pass}
-                  >
-                    <span className={styles.mark} aria-hidden="true">
-                      {check.pass ? "✓" : "!"}
-                    </span>
-                    <span className={styles.checkText}>
-                      <span className={styles.checkLabel}>{check.label}</span>
-                      <span className={styles.checkActual}>{check.actual}</span>
-                      {check.pass ? null : (
-                        <span className={styles.checkAdvice}>{check.advice}</span>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+          <div className={styles.sources}>
+            <section
+              className={styles.sourceSection}
+              data-probe="health-claude-section"
+              aria-labelledby="health-claude-heading"
+            >
+              <header className={styles.sourceHeader}>
+                <h3 id="health-claude-heading">Claude</h3>
+                <span className={styles.sourceMeta}>按会话记录数判定</span>
+              </header>
+              {/* 没扫过就不出报告——空数据没有体检可言，亮一个「优」是说谎。 */}
+              {health.claude.sessions === 0 ? (
+                <p className={styles.noScan} data-probe="health-empty">
+                  未检测到该来源：还没有扫描过任何 Claude 会话。
+                </p>
+              ) : (
+                <>
+                  <Verdict report={claudeReport} allPassLabel="五项全过" gradeProbe="health-grade" />
+                  <CheckList
+                    checks={claudeReport.checks}
+                    listProbe="health-checks"
+                    rowProbe="health-check-row"
+                  />
+                </>
+              )}
+            </section>
+
+            <section
+              className={styles.sourceSection}
+              data-probe="health-codex-section"
+              aria-labelledby="health-codex-heading"
+            >
+              <header className={styles.sourceHeader}>
+                <h3 id="health-codex-heading">Codex</h3>
+                <span className={styles.sourceMeta}>按 token 事件数判定</span>
+              </header>
+              {codexLoading ? (
+                <p className={styles.noScan} data-probe="health-codex-loading">
+                  正在清点 Codex 会话…
+                </p>
+              ) : health.codex.files === 0 ? (
+                <p className={styles.noScan} data-probe="health-codex-empty">
+                  未检测到该来源：本机没有 Codex 会话文件。
+                </p>
+              ) : health.codex.inspectedFiles === 0 && health.codex.unreadableFiles > 0 ? (
+                <p className={styles.noScan} data-probe="health-codex-unreadable">
+                  检测到 {health.codex.files} 个 Codex 会话文件，但都读不动（权限不足或文件被占用），没有可判定的读数。
+                </p>
+              ) : health.codex.inspectedFiles === 0 ? (
+                <p className={styles.noScan} data-probe="health-codex-unscanned">
+                  检测到 {health.codex.files} 个 Codex 会话文件，但本次还没有解析读数；先打开一次「用量总览」完成扫描。
+                </p>
+              ) : (
+                <>
+                  <Verdict
+                    report={codexReport}
+                    allPassLabel="三项全过"
+                    gradeProbe="health-codex-grade"
+                  />
+                  <CheckList
+                    checks={codexReport.checks}
+                    listProbe="health-codex-checks"
+                    rowProbe="health-codex-check-row"
+                  />
+                  <p className={styles.sourceMeta} data-probe="health-codex-cache">
+                    本次扫描命中 {health.codex.cacheHits} 个解析缓存文件
+                    {codexUnreadable > 0
+                      ? `；另有 ${codexUnreadable} 个文件读不动，未计入结论`
+                      : ""}
+                    。
+                  </p>
+                </>
+              )}
+            </section>
+          </div>
           <p className={styles.note}>
-            五项检查按「截断 → 未配对 → 警告 → 缺 usage → 会话数」顺序；未通过项给出建议，不自动修数据。
+            Claude 区按会话记录数、Codex 区按 token 事件数各自计算分母，两区不合并成单一评分；未通过项给出建议，不自动修数据。
           </p>
         </div>
 

@@ -20,7 +20,14 @@ import {
   type UsageAggregate,
   type UsageSessionInput
 } from "./usageAggregations";
-import type { HealthInput } from "../sessions/dataHealth";
+import {
+  addCodexRolloutToHealth,
+  emptyCodexHealthInput,
+  emptyHealthSnapshot,
+  type CodexHealthInput,
+  type HealthInput,
+  type HealthSnapshot
+} from "../sessions/dataHealth";
 import { checkClaudeRoot, type RootCheck } from "../onboarding/claudeRoot";
 import {
   usageInputFromParsed,
@@ -75,17 +82,11 @@ export function useUsageOverview() {
   // E9：最后一次**完成**扫描的本地时刻。新鲜度徽章要区分「记录旧」与
   // 「刚扫过、目录没变」，没有这个时刻就只能猜。
   const [scannedAt, setScannedAt] = useState<number | null>(null);
-  // H9 数据体检：扫描趟里顺手数的六个数字（口径见 dataHealth.ts）。
-  // 与 inputs 同一趟产出——体检单读的就是「这次扫描实际读到的东西」，
-  // 单独再扫一遍等于给两份数据两次说谎的机会。
-  const [healthStats, setHealthStats] = useState<HealthInput>({
-    sessions: 0,
-    totalRecords: 0,
-    unmatchedRecords: 0,
-    truncatedLines: 0,
-    parseWarnings: 0,
-    missingUsage: 0
-  });
+  // H9 数据体检：扫描趟里顺手数的两组数字（口径见 dataHealth.ts）：
+  // Claude 六项 + Codex 区（Issue #457）。与 inputs 同一趟产出——体检单
+  // 读的就是「这次扫描实际读到的东西」，单独再扫一遍等于给两份数据两次
+  // 说谎的机会。两组分母各自独立，绝不在这里合并成一个比率。
+  const [healthStats, setHealthStats] = useState<HealthSnapshot>(emptyHealthSnapshot);
   const scanIdRef = useRef(0);
 
   // 自检独立于扫描：它只回答「目录在不在、是不是空的」，不做解析。
@@ -163,20 +164,14 @@ export function useUsageOverview() {
     setProgress({ done: 0, total: scanTarget.length });
     setInputs([]);
     setAggregate(emptyAggregate());
-    setHealthStats({
-      sessions: 0,
-      totalRecords: 0,
-      unmatchedRecords: 0,
-      truncatedLines: 0,
-      parseWarnings: 0,
-      missingUsage: 0
-    });
+    setHealthStats(emptyHealthSnapshot());
 
     const scan = async () => {
       const collected: UsageSessionInput[] = [];
       const accumulated = emptyAggregate();
-      // H9 体检的累计器：六数字在扫描趟里逐会话累加（见上方 healthStats 注释）。
-      const health: HealthInput = {
+      // H9 体检的累计器：Claude 六数字 + Codex 区在扫描趟里逐项累加
+      // （见上方 healthStats 注释）。两区分母各自独立。
+      const healthClaude: HealthInput = {
         sessions: 0,
         totalRecords: 0,
         unmatchedRecords: 0,
@@ -184,6 +179,7 @@ export function useUsageOverview() {
         parseWarnings: 0,
         missingUsage: 0
       };
+      const healthCodex: CodexHealthInput = emptyCodexHealthInput();
       let done = 0;
       let failed = 0;
       let published = 0;
@@ -224,12 +220,12 @@ export function useUsageOverview() {
             if (scanIdRef.current !== scanId) return;
             // H9 六数字：全会话级口径（不筛 records.length>0——空会话
             // 也是「读到了的会话」，它的截断/警告同样是事实）。
-            health.sessions += 1;
-            health.totalRecords += sessionHealth.records;
-            health.unmatchedRecords += sessionHealth.unmatchedToolUses;
-            health.parseWarnings += sessionHealth.warnings;
-            health.truncatedLines += sessionHealth.unparsableLines;
-            health.missingUsage += sessionHealth.missingUsage;
+            healthClaude.sessions += 1;
+            healthClaude.totalRecords += sessionHealth.records;
+            healthClaude.unmatchedRecords += sessionHealth.unmatchedToolUses;
+            healthClaude.parseWarnings += sessionHealth.warnings;
+            healthClaude.truncatedLines += sessionHealth.unparsableLines;
+            healthClaude.missingUsage += sessionHealth.missingUsage;
             if (input) {
               collected.push(input);
               mergeInto(accumulated, aggregateSessionInput(input));
@@ -253,11 +249,14 @@ export function useUsageOverview() {
 
         // Codex 用量（Issue #445）：每条 token_usage_record 是一条增量读数，
         // 适配成 assistant 记录后并入同一套聚合——没有第二套求和逻辑。
-        // 体检（health）仍只统计 Claude 会话：它的六个数字是 Claude 日志的
-        // 口径（工具配对、截断行），把 Codex 掺进去会得到没有意义的读数。
+        //
+        // 体检按来源分区（Issue #457）：Claude 的六项不掺 Codex（工具配对、
+        // 截断行是 Claude 日志口径），Codex 另累加自己的坏行 / 跳过记录 /
+        // 不可读文件 / 模型与解析缓存命中；两区分母各自独立。
         //
         // 读取按 `CODEX_READ_CONCURRENCY` 成批并发，解析与聚合仍逐个进行：
         // 进度与顺序不变，只是把 IPC 往返的等待重叠起来。
+        healthCodex.files = codexFiles.length;
         type Prefetched =
           | { file: CodexSessionFile; rollout: CodexRollout }
           | { file: CodexSessionFile; text: string }
@@ -294,7 +293,11 @@ export function useUsageOverview() {
             if ("error" in item) {
               // 单个 Codex 文件读不动不拖垮整个仪表盘，也不影响 Claude 数据。
               failed += 1;
+              healthCodex.unreadableFiles += 1;
             } else if ("rollout" in item) {
+              healthCodex.inspectedFiles += 1;
+              healthCodex.cacheHits += 1;
+              addCodexRolloutToHealth(healthCodex, item.rollout);
               const input = codexRolloutToUsageInput(item.rollout);
               if (input) {
                 collected.push(input);
@@ -303,6 +306,8 @@ export function useUsageOverview() {
             } else {
               const rollout = await parseCodexRolloutAsync(item.text);
               if (scanIdRef.current !== scanId) return;
+              healthCodex.inspectedFiles += 1;
+              addCodexRolloutToHealth(healthCodex, rollout);
               codexCache.set(
                 item.file.path,
                 item.file.mtimeMs,
@@ -331,7 +336,11 @@ export function useUsageOverview() {
         publish();
 
         setSkipped(failed);
-        setHealthStats({ ...health });
+        setHealthStats({
+          claude: { ...healthClaude },
+          // models 是可变数组：对外发布时复制一份，状态不随后续累加而变。
+          codex: { ...healthCodex, models: [...healthCodex.models] }
+        });
       } finally {
         if (scanIdRef.current === scanId) {
           setScanning(false);

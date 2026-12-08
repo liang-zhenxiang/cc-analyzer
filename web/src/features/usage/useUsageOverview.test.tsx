@@ -418,6 +418,80 @@ describe("useUsageOverview", () => {
     // Claude 的 user + assistant 两条，加上 Codex 的一条 assistant。
     expect(result.current.aggregate.messages).toBe(3);
     expect(result.current.aggregate.sessionCount).toBe(2);
+
+    // 体检按来源分区（Issue #457）：Claude 六项只数 Claude 会话，
+    // Codex 的坏行 / 跳过记录 / 模型另立一份，两边不互相掺分母。
+    expect(result.current.healthStats.claude).toEqual({
+      sessions: 1,
+      totalRecords: 2,
+      unmatchedRecords: 0,
+      truncatedLines: 0,
+      parseWarnings: 0,
+      missingUsage: 0
+    });
+    expect(result.current.healthStats.codex).toEqual({
+      files: 1,
+      inspectedFiles: 1,
+      cacheHits: 0,
+      tokenEvents: 1,
+      invalidLines: 0,
+      skippedUsageRecords: 0,
+      unreadableFiles: 0,
+      models: ["gpt-5-codex"]
+    });
+  });
+
+  it("counts Codex bad lines, skipped records and unreadable files in the Codex bucket only", async () => {
+    const codexPath = "/home/tester/.codex/sessions/2026/11/03/rollout-bad.jsonl";
+    const unreadablePath = "/home/tester/.codex/sessions/2026/11/03/rollout-unreadable.jsonl";
+    const codex = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: "2026-11-03T01:30:47.332Z",
+        payload: { session_id: "codex-bad-1", cwd: "/Users/tester/repo/bad" }
+      }),
+      // 带关注类型的标记但不是合法 JSON：计入 invalidLines。
+      '{"type":"token_usage_record", broken}',
+      // 缺 usage 字段：计入 skippedUsageRecords。
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: "2026-11-03T01:30:55.000Z",
+        payload: {}
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: "2026-11-03T01:30:56.000Z",
+        payload: { usage: { input_tokens: 1_000, output_tokens: 10 } }
+      })
+    ].join("\n");
+
+    const bridges = createUsageBridges({
+      [codexPath]: codex,
+      [unreadablePath]: codex
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === unreadablePath) throw new Error("文件被占用");
+      return codex;
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    // Claude 区没有任何会话：Codex 的坏行不会被算进 Claude 的错误项。
+    expect(result.current.healthStats.claude.sessions).toBe(0);
+    expect(result.current.healthStats.claude.parseWarnings).toBe(0);
+    expect(result.current.healthStats.codex).toEqual({
+      files: 2,
+      inspectedFiles: 1,
+      cacheHits: 0,
+      tokenEvents: 1,
+      invalidLines: 1,
+      skippedUsageRecords: 1,
+      unreadableFiles: 1,
+      models: []
+    });
+    // 读不动的文件仍进既有的 skipped 计数（页脚用它提示扫描瑕疵）。
+    expect(result.current.skipped).toBe(1);
   });
 
   it("prefers the Rust line prefilter and never reads the whole Codex file", async () => {
@@ -608,7 +682,12 @@ describe("useUsageOverview", () => {
       vi.mocked(secondBridges.fs.readText).mock.calls.filter(([path]) => path === claudePath)
     ).not.toHaveLength(0);
     expect(second.result.current.aggregate.totals).toEqual(firstTotals);
-    expect(second.result.current.healthStats).toEqual(firstHealth);
+    // Claude 区与扫描缓存无关，两次读数必须一致；Codex 区的 cacheHits
+    // 只描述「本次命中了几份缓存」，第二次因此是 1 而第一次是 0。
+    expect(second.result.current.healthStats.claude).toEqual(firstHealth.claude);
+    expect(second.result.current.healthStats.codex.files).toBe(1);
+    expect(second.result.current.healthStats.codex.inspectedFiles).toBe(1);
+    expect(second.result.current.healthStats.codex.cacheHits).toBe(1);
     expect(second.result.current.inputs).toHaveLength(2);
   });
 
