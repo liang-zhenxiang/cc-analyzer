@@ -46,7 +46,7 @@ function assistantLine(id: string, timestamp: string, model = "claude-sonnet-4-5
 
 function createUsageBridges(
   files: Record<string, string>,
-  opts: { failReads?: readonly string[] } = {}
+  opts: { failReads?: readonly string[]; mtimes?: Record<string, number> } = {}
 ): Bridges {
   const fail = new Set(opts.failReads ?? []);
 
@@ -118,7 +118,7 @@ function createUsageBridges(
         return {
           is_file: true,
           size: content.length,
-          mtime_ms: 1_700_000_000_000
+          mtime_ms: opts.mtimes?.[path] ?? 1_700_000_000_000
         };
       })
     },
@@ -439,6 +439,113 @@ describe("useUsageOverview", () => {
       unreadableFiles: 0,
       models: ["gpt-5-codex"]
     });
+  });
+
+  it("scans Codex rollouts newest first (mtime desc) without dropping any file", async () => {
+    // Issue #462：扫描顺序按 mtime 降序，最近的先解析；全历史仍全部扫描，
+    // 不按时间裁剪（年报 / 里程碑需要）。
+    const root = "/home/tester/.codex/sessions";
+    const at = (day: string) => `2026-11-${day}T10:00:00.000Z`;
+    const rollout = (id: string, cwd: string, timestamp: string) =>
+      [
+        JSON.stringify({
+          type: "session_meta",
+          timestamp,
+          payload: { session_id: id, cwd }
+        }),
+        JSON.stringify({
+          type: "token_usage_record",
+          timestamp,
+          payload: { usage: { input_tokens: 1_000, output_tokens: 10 } }
+        })
+      ].join("\n");
+
+    const oldPath = `${root}/2026/11/01/rollout-old.jsonl`;
+    const midPath = `${root}/2026/11/02/rollout-mid.jsonl`;
+    const newPath = `${root}/2026/11/03/rollout-new.jsonl`;
+    const bridges = createUsageBridges(
+      {
+        [`${PROJECTS_ROOT}/-repo-codex-order/ooo.jsonl`]:
+          userLine("o1", "2026-05-01T10:00:00.000Z") +
+          "\n" +
+          assistantLine("o2", "2026-05-01T10:00:05.000Z"),
+        [oldPath]: rollout("codex-order-old", "/repo/old", at("01")),
+        [midPath]: rollout("codex-order-mid", "/repo/mid", at("02")),
+        [newPath]: rollout("codex-order-new", "/repo/new", at("03"))
+      },
+      { mtimes: { [oldPath]: 1_000, [midPath]: 2_000, [newPath]: 3_000 } }
+    );
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    // 总数仍是全部文件（1 Claude + 3 Codex），排序不改变分母。
+    expect(result.current.progress).toEqual({ done: 4, total: 4 });
+    const codexLabels = result.current.inputs
+      .filter((input) => input.source === "codex")
+      .map((input) => input.projectLabel);
+    // mtime 降序：最新（03）最先进入 collected / 发布批次。
+    expect(codexLabels).toEqual(["new", "mid", "old"]);
+  });
+
+  it("publishes the newest Codex batch before the rest of the scan finishes", async () => {
+    // Issue #462：Codex 段的第一批（前 8 个文件）先发布一次，排序又是 mtime
+    // 降序，因此第一次 publish 只应包含最新的 8 个文件。第 9 个（最旧）文件的
+    // 读取被闸住，让扫描停在第一次发布之后——这是「首屏先出近期数据」的
+    // 可观测断言。
+    const root = "/home/tester/.codex/sessions";
+    const rollout = (id: string, cwd: string, day: string) =>
+      [
+        JSON.stringify({
+          type: "session_meta",
+          timestamp: `2026-12-${day}T10:00:00.000Z`,
+          payload: { session_id: id, cwd }
+        }),
+        JSON.stringify({
+          type: "token_usage_record",
+          timestamp: `2026-12-${day}T10:00:00.000Z`,
+          payload: { usage: { input_tokens: 1_000, output_tokens: 10 } }
+        })
+      ].join("\n");
+
+    const files: Record<string, string> = {};
+    const mtimes: Record<string, number> = {};
+    // 目录名与 mtime 同向递增，排序结果是 09 → 01；第一批是 09..02。
+    for (let day = 1; day <= 9; day += 1) {
+      const dd = String(day).padStart(2, "0");
+      const path = `${root}/2026/12/${dd}/rollout-${dd}.jsonl`;
+      files[path] = rollout(`codex-batch-${dd}`, `/repo/codex-${dd}`, dd);
+      mtimes[path] = day * 1_000;
+    }
+    const oldestPath = `${root}/2026/12/01/rollout-01.jsonl`;
+
+    let releaseOldest!: () => void;
+    const gated = new Promise<void>((resolve) => {
+      releaseOldest = resolve;
+    });
+    const bridges = createUsageBridges(files, { mtimes });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === oldestPath) await gated;
+      return files[path];
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.inputs).toHaveLength(8));
+    // 扫描还没结束：最旧的文件仍被闸着。
+    expect(result.current.scanning).toBe(true);
+    expect(result.current.inputs.map((input) => input.projectLabel)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `codex-${String(9 - index).padStart(2, "0")}`)
+    );
+    expect(result.current.inputs.some((input) => input.projectLabel === "codex-01")).toBe(false);
+
+    await act(async () => {
+      releaseOldest();
+    });
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    // 闸放开后最旧的一份也被扫描：不裁剪，总数仍是全部文件。
+    expect(result.current.progress).toEqual({ done: 9, total: 9 });
+    expect(result.current.inputs).toHaveLength(9);
   });
 
   it("counts Codex bad lines, skipped records and unreadable files in the Codex bucket only", async () => {
