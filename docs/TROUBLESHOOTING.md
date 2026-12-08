@@ -191,7 +191,7 @@ vite.config.ts(28,3): error TS2769: No overload matches this call.
 
 ### 会话列表里缺少某些会话
 
-**原因**：列表数据来自标题缓存 `meta-cache-v2.json`（按 mtime + size
+**原因**：列表数据来自标题缓存 `meta-cache-v6.json`（按 mtime + size
 复用条目）。刚产生的会话会在下一次扫描时出现；手工改过会话文件会让
 缓存失效并触发重扫。
 
