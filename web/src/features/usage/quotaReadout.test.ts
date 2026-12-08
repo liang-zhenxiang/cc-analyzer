@@ -34,6 +34,10 @@ function input(records: SessionRecord[]): UsageSessionInput {
   return { records, projectLabel: "repo-demo" };
 }
 
+function sourced(records: SessionRecord[], source: "claude" | "codex"): UsageSessionInput {
+  return { records, projectLabel: `repo-${source}`, source };
+}
+
 describe("recentSessionsFor", () => {
   it("收窄窗口是 5h 与 14d 的并集（5h 是子集）", () => {
     expect(TRAY_LOOKBACK_MS).toBeGreaterThan(BILLING_WINDOW_MS);
@@ -144,5 +148,37 @@ describe("buildTrayReadout", () => {
       endsAt: active!.end
     });
     expect(readout.weekly.usedTokens).toBe(totalsSum(week.consumed));
+  });
+
+  it("Codex 不参与 Claude 套餐读数：混入后与仅 Claude 逐位相同", () => {
+    const claude = [sourced([rec(NOW - 2 * HOUR, 2_500)], "claude")];
+    const codex = [sourced([rec(NOW - HOUR, 97_500)], "codex")];
+    const plan = { id: "custom" as const, limitTokens: 10_000, weeklyLimitTokens: 10_000 };
+
+    const only = buildTrayReadout(claude, plan, NOW);
+    const mixed = buildTrayReadout([...claude, ...codex], plan, NOW);
+
+    expect(mixed.block).toEqual(only.block);
+    expect(mixed.weekly).toEqual(only.weekly);
+    expect(mixed.block?.usedTokens).toBe(2_500);
+    expect(mixed.block?.percent).toBe(25);
+    // 缺省 source 的旧输入仍按 Claude 计。
+    const legacy = buildTrayReadout([input([rec(NOW - 2 * HOUR, 2_500)])], plan, NOW);
+    expect(legacy.block).toEqual(only.block);
+  });
+
+  it("Codex 单独越线不会触发 Claude 限额提醒（读数的百分比不跟着涨）", () => {
+    const plan = { id: "custom" as const, limitTokens: 2_000, weeklyLimitTokens: null };
+    const readout = buildTrayReadout(
+      [sourced([rec(NOW - HOUR, 500)], "claude"), sourced([rec(NOW - HOUR, 99_500)], "codex")],
+      plan,
+      NOW,
+      80
+    );
+
+    // Claude 只用了 500 / 2,000 = 25%，远低于 80 的提醒线；Codex 的 99,500 不能算进来。
+    expect(readout.block?.percent).toBe(25);
+    expect(readout.alertThreshold).toBe(80);
+    expect((readout.block?.percent ?? 0) >= readout.alertThreshold).toBe(false);
   });
 });

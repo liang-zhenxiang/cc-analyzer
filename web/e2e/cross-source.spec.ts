@@ -1,4 +1,11 @@
-import { expect, test, codexScenario, recentActivityScenario, crossSourceScenario } from "./fixtures";
+import {
+  expect,
+  test,
+  codexScenario,
+  crossSourceActiveScenario,
+  crossSourceScenario,
+  recentActivityScenario
+} from "./fixtures";
 
 /**
  * 跨来源对比面板（Issue #463）的端到端：双来源 / 纯 Claude / 只有 Codex
@@ -15,6 +22,19 @@ async function openUsage(page: import("@playwright/test").Page) {
   await page.goto("/");
   await page.getByRole("tab", { name: DASHBOARD }).click();
   await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+}
+
+type LogEntry = { op: string; args: unknown[] };
+
+/** 桩把推给 Rust 的托盘读数记在 `__CCA_E2E_LOG__`，这里取最后一条。 */
+function trayReadouts(page: import("@playwright/test").Page): Promise<unknown[]> {
+  return page.evaluate(() =>
+    (
+      (window as unknown as { __CCA_E2E_LOG__?: LogEntry[] }).__CCA_E2E_LOG__ ?? []
+    )
+      .filter((entry) => entry.op === "update_tray_readout")
+      .map((entry) => (entry.args[0] as { readout: unknown }).readout)
+  );
 }
 
 test.describe("双来源", () => {
@@ -180,5 +200,56 @@ test.describe("只有 Codex", () => {
     const details = panel.locator('[data-probe="cross-source-day-table"]');
     await details.locator("summary").click();
     await expect(details.locator("thead th")).toHaveText(["日期", "Codex"]);
+  });
+});
+
+/**
+ * Issue #466：Claude 套餐窗口只算 Claude。夹具把一份 500,000 token 的 Codex
+ * 用量放进当前 5 小时窗口——过滤失效时表盘会是 547%、周层会是 654,000，两条
+ * 断言都会红。跨来源面板本身仍显示两个来源（总量口径不过滤）。
+ */
+test.describe("Claude 套餐窗口只算 Claude", () => {
+  test.use({ scenario: crossSourceActiveScenario({ statMtimeMs: Date.now() }) });
+
+  test("表盘与滚动 7 天按 Claude-only 计算；托盘读数与页面同源", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "cca-billing-plan",
+        JSON.stringify({
+          id: "custom",
+          customLimitTokens: 100_000,
+          customWeeklyLimitTokens: 100_000
+        })
+      );
+    });
+    await openUsage(page);
+
+    // 5 小时窗口内 Claude 只有 30,000 + 16,600 = 46,600 → 47%。
+    // Codex 的 500,000 若混进来，这里会是 547%。
+    await expect(
+      page.getByRole("img", { name: "当前窗口已用 47%（估算限额）" })
+    ).toBeVisible();
+
+    const weekly = page.getByLabel("周用量（滚动 7 天）");
+    await expect(weekly.getByText("61,600", { exact: true })).toBeVisible();
+    await expect(weekly.getByText("周预算已用 62%")).toBeVisible();
+    // 92,400 是 Claude + Codex 的合计；套餐口径里它不该出现。
+    await expect(weekly.getByText("92,400", { exact: true })).toHaveCount(0);
+
+    // 跨来源面板仍是两个来源、合计 592,400：过滤只发生在套餐读数，不在总量口径。
+    // 61,600 / 592,400 ≈ 10.4% → 最大余数法给出 Claude 10% / Codex 90%。
+    const panel = page.locator('[data-probe="cross-source-panel"]');
+    await expect(panel).toBeVisible({ timeout: READY });
+    await expect(panel.getByText("Claude 10%", { exact: true })).toBeVisible();
+    await expect(panel.getByText("90% Codex", { exact: true })).toBeVisible();
+
+    // 托盘读数走同一批纯函数：周层也是 Claude-only 的 61,600。
+    await expect
+      .poll(async () => (await trayReadouts(page)).length, { timeout: 15_000 })
+      .toBeGreaterThan(0);
+    const readout = (await trayReadouts(page)).at(-1) as {
+      weekly: { usedTokens: number };
+    };
+    expect(readout.weekly.usedTokens).toBe(61_600);
   });
 });

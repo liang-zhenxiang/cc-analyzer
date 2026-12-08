@@ -4,7 +4,7 @@ import type { SessionRecord } from "../sessions/types";
 import { BILLING_WINDOW_MS, clusterBillingBlocks, currentBlock } from "./billingWindow";
 import type { PlanSelection } from "./planLimits";
 import { DEFAULT_ALERT_THRESHOLD, type AlertThreshold } from "./alertSettings";
-import { totalsSum, type UsageSessionInput } from "./usageAggregations";
+import { totalsSum, claudeInputsOf, type UsageSessionInput } from "./usageAggregations";
 import { WEEKLY_WINDOW_MS, weeklyWindow } from "./weeklyWindow";
 
 /**
@@ -42,7 +42,8 @@ function percentOf(usedTokens: number, limitTokens: number | null): number | nul
 
 /**
  * 把一批会话输入折成托盘的读数。口径**必须**与用量页一致：records 交错后按
- * timestamp 排序（计费窗口是全机器共享的，不是逐会话的），再交给同一批纯函数
+ * timestamp 排序（Claude 套餐窗口是 Claude Code 全机的，不是单会话的；Codex
+ * 有自己的额度体系，不参与这条流——Issue #466），再交给同一批纯函数
  * `clusterBillingBlocks` / `currentBlock` / `weeklyWindow`——这里不新写窗口数学。
  */
 export function buildTrayReadout(
@@ -51,9 +52,11 @@ export function buildTrayReadout(
   now: number,
   alertThreshold: AlertThreshold = DEFAULT_ALERT_THRESHOLD
 ): TrayReadout {
-  // 与 BillingWindowCard 的组流顺序逐字一致：先交错，再按时间排序。
+  // 与 BillingWindowCard 的组流顺序逐字一致：先按来源收窄到 Claude，再交错、
+  // 再按时间排序。
+  const claudeInputs = claudeInputsOf(inputs);
   const records: SessionRecord[] = [];
-  for (const input of inputs) records.push(...input.records);
+  for (const input of claudeInputs) records.push(...input.records);
   records.sort((a, b) => a.timestamp - b.timestamp);
 
   const active = currentBlock(clusterBillingBlocks(records), now);

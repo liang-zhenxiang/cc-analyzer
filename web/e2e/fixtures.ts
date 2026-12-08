@@ -361,6 +361,80 @@ export function crossSourceScenario(overrides: Partial<MockScenario> = {}): Mock
 }
 
 /**
+ * Claude 套餐窗口只算 Claude（Issue #466）。
+ *
+ * 在 `crossSourceScenario` 上再放一份「刚刚」的 Codex rollout，让它落进当前
+ * 5 小时窗口，且用量（500,000）远大于 Claude 在这个窗口里的合计（46,600）。
+ * 若套餐读数没按来源过滤，表盘会是 547% 而不是 47%、滚动 7 天会是 654,000
+ * 而不是 61,600——两条断言都会立刻炸。
+ */
+export function crossSourceActiveScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const base = crossSourceScenario(overrides);
+  const at = new Date(Date.now() - 30 * 60_000).toISOString();
+  const sessionId = "codex-e2e-limit-0002";
+  const content = [
+    JSON.stringify({
+      type: "session_meta",
+      timestamp: at,
+      payload: {
+        id: sessionId,
+        session_id: sessionId,
+        timestamp: at,
+        cwd: "/repo/codex-demo",
+        model_provider: "custom",
+        git: { branch: "main", commit_hash: "e2e0000000000000" }
+      }
+    }),
+    JSON.stringify({
+      type: "turn_context",
+      timestamp: at,
+      payload: { model: "gpt-5-codex", effort: "medium", cwd: "/repo/codex-demo" }
+    }),
+    JSON.stringify({
+      type: "token_usage_record",
+      timestamp: at,
+      payload: {
+        usage: {
+          input_tokens: 500_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 500_000
+        },
+        turn_token_usage: {
+          input_tokens: 500_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 500_000
+        },
+        thread_token_usage: {
+          input_tokens: 500_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 500_000
+        }
+      }
+    })
+  ].join("\n");
+
+  return {
+    ...base,
+    files: {
+      ...base.files,
+      [`${HOME}/.codex/sessions/2026/12/09/rollout-2026-12-09T10-00-00-${sessionId}.jsonl`]:
+        content
+    }
+  };
+}
+
+/**
  * 默认场景 + 错误夹具会话（/repo/error-demo，两个自然日：API 错误 3 +
  * 工具错误 4 + 一次被排除的 AskUserQuestion 拒绝 + 一条 sidechain 失败）。
  *

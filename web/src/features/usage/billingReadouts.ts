@@ -4,7 +4,7 @@ import { clusterBillingBlocks, currentBlock, type BillingBlock } from "./billing
 import { fableShareOfWeek, type FableShare } from "./fableShare";
 import { usePlan, type PlanSelection } from "./planLimits";
 import { attributeQuota, type QuotaAttribution } from "./quotaAttribution";
-import type { UsageSessionInput } from "./usageAggregations";
+import { claudeInputsOf, type UsageSessionInput } from "./usageAggregations";
 import { weeklyWindow, type WeeklyWindow } from "./weeklyWindow";
 
 /**
@@ -21,7 +21,10 @@ export const CLOCK_TICK_MS = 30_000;
  * 只由 `(inputs, now, weeklyLimitTokens)` 决定。
  */
 export type BillingWindowReadouts = {
-  /** 所有会话记录按时间交错排序后的同一条流。 */
+  /**
+   * **Claude 来源**会话记录按时间交错排序后的同一条流（Issue #466 起不再含
+   * Codex——套餐窗口只属于 Claude）。
+   */
   records: SessionRecord[];
   /** `clusterBillingBlocks(records)` 的结果。 */
   blocks: BillingBlock[];
@@ -54,10 +57,12 @@ export function billingReadoutsOf(
   now: number,
   weeklyLimitTokens: number | null
 ): BillingWindowReadouts {
-  // Interleave every session's records into one time-ordered stream:
-  // billing windows are machine-wide, not per-session.
+  // 套餐窗口是 Claude 套餐口径：只交错 Claude 来源的记录（Issue #466）。
+  // Claude 套餐窗口是 Claude Code 全机的，不是单会话的；Codex 有自己的额度体系，
+  // 混进来会把 Claude 的用量抬高（限额虚高、越线提醒误触发）。
+  const claudeInputs = claudeInputsOf(inputs);
   const records: SessionRecord[] = [];
-  for (const input of inputs) records.push(...input.records);
+  for (const input of claudeInputs) records.push(...input.records);
   records.sort((a, b) => a.timestamp - b.timestamp);
 
   const blocks = clusterBillingBlocks(records);
@@ -71,8 +76,9 @@ export function billingReadoutsOf(
     // （测试用 `fable.windowTokens === totalsSum(week.consumed)` 交叉锁定）。
     fable: fableShareOfWeek(records, now),
     // 归因也在这条序列里收口（Issue #174）：面板与快照导出吃同一份 `attribution`，
-    // 同屏与文件里的 Top 会话不可能各算一遍。
-    attribution: active ? attributeQuota(inputs, active) : null
+    // 同屏与文件里的 Top 会话不可能各算一遍。归因只可能是 Claude 会话——它解释的是
+    // Claude 套餐窗口是谁在烧，Codex 不该出现在这份榜单里（Issue #466）。
+    attribution: active ? attributeQuota(claudeInputs, active) : null
   };
 }
 
