@@ -1533,6 +1533,13 @@ BUNDLE_DIALOG_LABEL = "导出归档包…"
 BUNDLE_DIALOG_PASSWORD_FIELDS = 2
 BUNDLE_DIALOG_WARNING = "口令无法找回"
 BUNDLE_CANCEL_LABEL = "取消"
+# 数据体检浮层（Issue #457）：入口在设置面板 footer，浮层宽度是
+# `min(640px, 100%)`（见 DataHealthDialog.module.css）。它的可访问名来自
+# aria-labelledby（指向标题 id「data-health-title」），同样是 position: fixed，
+# 不进 PDF——几何探针是它渲染成功的证据。
+HEALTH_CLICK_LABEL = "点选=[data-probe='health-check-open']"
+HEALTH_DIALOG_TAG = "data-health-title"
+HEALTH_DIALOG_MAX_WIDTH = 640
 # 按会话的配额归因（Round R / #151）。面板挂在 5 小时窗口卡里，「视图=用量」
 # 那一步判定它；`点选=[data-probe='attribution-row']` 那一步判定「点行真的打开
 # 了那个会话」——拿点击前记住的标题与会话分析页当前标题逐字比。行高期望值随
@@ -2003,6 +2010,7 @@ for arg in sys.argv[1:]:
     export_seen = 0
     search_seen = 0
     bundle_seen = 0
+    health_seen = 0
     stray_dialog_seen = 0
     viewport = data.get("viewport") or {}
     for el in data.get("elements") or []:
@@ -2054,6 +2062,12 @@ for arg in sys.argv[1:]:
                     f"OK|{label}：归档包口令浮层完整在窗口内（{width:.0f}×{height:.0f}px），"
                     "两份口令输入与「口令无法找回」警告都在"
                 )
+        elif dialog_label == HEALTH_DIALOG_TAG:
+            health_seen += 1
+            if width <= HEALTH_DIALOG_MAX_WIDTH + 1 and inside:
+                print(f"OK|{label}：数据体检浮层有界且完整在窗口内（{width:.0f}×{height:.0f}px ≤ {HEALTH_DIALOG_MAX_WIDTH}px）")
+            else:
+                print(f"BAD|{label}：数据体检浮层失界（宽 {width:.0f}px，上限 {HEALTH_DIALOG_MAX_WIDTH}px，在窗口内={inside}）")
         else:
             stray_dialog_seen += 1
             print(f"NOTE|{label}：出现未识别的浮层（label={dialog_label}），只记录几何")
@@ -2069,6 +2083,9 @@ for arg in sys.argv[1:]:
     # 或点击没接上（那正是本功能的真机证据）。
     if label == BUNDLE_DIALOG_LABEL and bundle_seen == 0:
         print(f"BAD|{label}：探针里没有归档包口令浮层——设置面板的入口没渲染出来，或点击没打开它")
+    # 点「数据体检」的这一步：浮层没出现说明入口没渲染或点击没接上。
+    if label == HEALTH_CLICK_LABEL and health_seen == 0:
+        print(f"BAD|{label}：探针里没有数据体检浮层——设置面板的入口没渲染出来，或点击没打开它")
     # 下一步「取消」必须把它关掉：关不掉的话浮层的遮罩会盖住后面所有视图。
     if label == BUNDLE_CANCEL_LABEL and stray_dialog_seen > 0:
         print(f"BAD|{label}：点「取消」后仍有浮层在场——口令浮层没关掉")
@@ -2640,7 +2657,7 @@ for arg in sys.argv[1:]:
     #   改动档由 prev_label 分流（见上面改动档），工具普查由选择器里的 tool-census
     #   分流，配额归因由 ATTRIBUTION_CLICK_LABEL、浮窗退出由 PULSE_FLOAT_EXIT_LABEL
     #   分流（见各自段落）。这一条是兜底，所以每加一个「点选=」目标都要在这里点一次名。）
-    if label.startswith("点选=") and "tool-census" not in label and prev_label != CHANGES_TAB_LABEL and label != ATTRIBUTION_CLICK_LABEL and label != CALENDAR_CLICK_LABEL and label != PULSE_FLOAT_EXIT_LABEL and label not in (REPLAY_SEEK_LABEL, REPLAY_SETTINGS_CLOSE_LABEL, COST_TOP_CLICK_LABEL, ROUNDDD_CLICK_LABEL, GG_STORY_LABEL, GG_CARDS_LABEL, GG_QUERY_LABEL):
+    if label.startswith("点选=") and "tool-census" not in label and prev_label != CHANGES_TAB_LABEL and label != ATTRIBUTION_CLICK_LABEL and label != CALENDAR_CLICK_LABEL and label != PULSE_FLOAT_EXIT_LABEL and label not in (REPLAY_SEEK_LABEL, REPLAY_SETTINGS_CLOSE_LABEL, COST_TOP_CLICK_LABEL, ROUNDDD_CLICK_LABEL, GG_STORY_LABEL, GG_CARDS_LABEL, GG_QUERY_LABEL, HEALTH_CLICK_LABEL):
         ctx = data.get("context") or {}
         viewport = data.get("viewport") or {}
         card = ctx.get("forensicCard")

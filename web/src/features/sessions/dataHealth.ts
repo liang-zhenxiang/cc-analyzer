@@ -6,7 +6,7 @@
  * 调用方从扫描与解析层拿来。这里回答的唯一问题是：这些数字合在一起，
  * 应该给用户亮绿灯（优）、黄灯（良）还是红灯（关注）。
  *
- * 检查项（五项，各占 20 分）：
+ * Claude 检查项（五项，各占 20 分）：
  * ① 截断行 = 0 —— 文件被外接截断（进程被杀、磁盘满）会丢尾部记录，
  *    数量非零时后面的比率都建立在残缺数据上，所以它是硬门槛。
  * ② 未配对 tool_result 占比 < 1% —— 少量未配对是正常磨损（会话续写、
@@ -31,7 +31,16 @@
  *
  * advice 只给未通过项，中文一句话、不带命令行——用户是 GUI 使用者，
  * 让他「去终端跑 xxx」等于没说。
+ *
+ * 来源分区（Issue #457）：本模块同时给出两套**互不混算**的口径——
+ * `dataHealthReport` 判 Claude 日志（六项，分母是记录数），
+ * `codexHealthReport` 判 Codex rollout（三项，分母是 token 事件数）。
+ * Codex 的模型清单是信息项，不参与评分。两区各自给结论，绝不合并成
+ * 一个比率或一个总分。
  */
+
+import type { CodexRollout } from "./parseCodexRollout";
+import { pricingFamilyFor } from "../usage/pricingSnapshot";
 
 export type HealthInput = {
   /** 扫描到的会话数（>0 才有「体检」可言）。 */
@@ -59,6 +68,12 @@ export type HealthCheck = {
   actual: string;
   /** 未通过时的建议（中文一句话，不带命令行）。 */
   advice?: string;
+  /**
+   * 信息项：只展示、不参与评分，也不因读数非零判挂。
+   * Codex 的「未收录定价模型」就是这一类——第三方模型本来未必在定价表里，
+   * 把它算成失败会让体检单对正常用法报警。
+   */
+  info?: boolean;
 };
 
 export type HealthReport = {
@@ -66,9 +81,86 @@ export type HealthReport = {
   grade: "优" | "良" | "关注";
   /** 0–100 整十分数。 */
   score: number;
-  /** 五项检查（顺序固定：截断 → 未配对 → 警告 → 缺 usage → 会话数）。 */
+  /** 该来源的检查项（Claude 五项判定；Codex 三项判定 + 一项信息）。 */
   checks: HealthCheck[];
 };
+
+/**
+ * Codex rollout 的体检输入（Issue #457）。口径与 Claude 的六项**不可互换**：
+ * 这里的分母是 token 事件数，不是会话记录数；文件可读性与坏行也各有含义。
+ *
+ * 数据来源是扫描趟（或体检浮层打开时从解析缓存现算）；缓存未命中的
+ * 文件会补读一次 token 记录行，但体检单描述的仍是「这次实际读到的东西」。
+ */
+export type CodexHealthInput = {
+  /** 列到的 Codex rollout 文件数（`~/.codex/sessions` 下的 `.jsonl`）。 */
+  files: number;
+  /** 本次有解析读数的文件数（缓存命中 + 本次解析）。 */
+  inspectedFiles: number;
+  /** 本次扫描命中解析缓存的文件数。 */
+  cacheHits: number;
+  /** 解析出的 token 事件数（Codex 区比率的唯一分母）。 */
+  tokenEvents: number;
+  /** JSON 解析失败 / 不是对象的事件行数。 */
+  invalidLines: number;
+  /** 因缺 usage 字段或时间戳不可用被丢弃的用量记录数。 */
+  skippedUsageRecords: number;
+  /** 读不动的文件数（权限、文件被占用等）。 */
+  unreadableFiles: number;
+  /** 出现过的模型名，去重保序。 */
+  models: string[];
+};
+
+/** 两区体检输入的完整快照；两区各自判定，不合并。 */
+export type HealthSnapshot = {
+  claude: HealthInput;
+  codex: CodexHealthInput;
+};
+
+export function emptyCodexHealthInput(): CodexHealthInput {
+  return {
+    files: 0,
+    inspectedFiles: 0,
+    cacheHits: 0,
+    tokenEvents: 0,
+    invalidLines: 0,
+    skippedUsageRecords: 0,
+    unreadableFiles: 0,
+    models: []
+  };
+}
+
+export function emptyHealthSnapshot(): HealthSnapshot {
+  return {
+    claude: {
+      sessions: 0,
+      totalRecords: 0,
+      unmatchedRecords: 0,
+      truncatedLines: 0,
+      parseWarnings: 0,
+      missingUsage: 0
+    },
+    codex: emptyCodexHealthInput()
+  };
+}
+
+/**
+ * 把一份已解析的 rollout 计入 Codex 体检累计器。
+ *
+ * 扫描与「打开体检浮层时从缓存现算」共用这一处，避免两条路径对
+ * invalidLines / skippedUsageRecords 的口径漂移。
+ */
+export function addCodexRolloutToHealth(
+  input: CodexHealthInput,
+  rollout: CodexRollout
+): void {
+  input.tokenEvents += rollout.events.length;
+  input.invalidLines += rollout.invalidLines;
+  input.skippedUsageRecords += rollout.skippedUsageRecords;
+  for (const model of rollout.models) {
+    if (!input.models.includes(model)) input.models.push(model);
+  }
+}
 
 /** 占比阈值（判挂口径：**≥ 阈值即挂**，见文件头说明）。 */
 const UNMATCHED_LIMIT = 0.01;
@@ -150,10 +242,99 @@ export function dataHealthReport(input: HealthInput): HealthReport {
     }
   ];
 
-  const passed = checks.filter((check) => check.pass).length;
+  return reportOf(checks);
+}
+
+/**
+ * 从检查项算出评级。信息项（`info`）不参与分母——否则「未收录定价的模型」
+ * 会把一个正常用法的 Codex 区拖成「关注」。
+ */
+function reportOf(checks: HealthCheck[]): HealthReport {
+  const scored = checks.filter((check) => !check.info);
+  const passed = scored.filter((check) => check.pass).length;
   // 去尾到整十：79 分不进位到 80——「差一分就优」不构成放宽理由。
-  const score = Math.floor((passed / checks.length) * 100 / 10) * 10;
+  const score = Math.floor((passed / scored.length) * 100 / 10) * 10;
   const grade: HealthReport["grade"] = score >= 80 ? "优" : score >= 60 ? "良" : "关注";
 
   return { grade, score, checks };
+}
+
+/**
+ * Codex 区体检（Issue #457）：三项判定 + 一项信息。
+ *
+ * 判定口径（全部零容忍，与 Claude 的截断行 / 解析警告同一条立场：
+ * 坏数据不该因为「占比小」就当作正常）：
+ * ① 文件全部可读 —— 读不动的文件其内容不会进入任何结论；
+ * ② 无无效行 —— JSON 解析失败的行等于数据缺口；
+ * ③ 无跳过的用量记录 —— 缺字段 / 时间戳的用量读数被丢弃，成本会偏小。
+ *
+ * 信息项：模型定价覆盖。Codex 的第三方模型本来未必在定价表里，所以只
+ * 展示「哪些模型没有价格」，不判挂、不算分。
+ *
+ * 分母各自独立：Codex 区的跳过率分母是「token 事件 + 跳过记录」，
+ * 与 Claude 区的记录数没有任何关系；本函数也不产出跨来源的合并比率。
+ */
+export function codexHealthReport(input: CodexHealthInput): HealthReport {
+  const attemptedUsageRecords = input.tokenEvents + input.skippedUsageRecords;
+  const unpriced = input.models.filter((model) => pricingFamilyFor(model) === null);
+
+  const checks: HealthCheck[] = [
+    {
+      id: "codex-readable-files",
+      label: "Codex 文件全部可读",
+      pass: input.unreadableFiles === 0,
+      actual:
+        input.unreadableFiles === 0
+          ? `${input.files} 个文件全部可读`
+          : `${input.unreadableFiles} / ${input.files} 个文件不可读`,
+      advice:
+        input.unreadableFiles === 0
+          ? undefined
+          : "有 Codex 会话文件读取失败（权限不足或文件被占用）；这些文件的内容没有计入体检，用量读数也可能偏小。"
+    },
+    {
+      id: "codex-invalid-lines",
+      label: "无无效行",
+      pass: input.invalidLines === 0,
+      actual:
+        input.invalidLines === 0
+          ? "无无效行"
+          : `${input.invalidLines} 行无法解析`,
+      advice:
+        input.invalidLines === 0
+          ? undefined
+          : "有 Codex 日志行不是合法 JSON（多见于写入中途被截断）；坏行已跳过，对应时间段的用量不会进入统计。"
+    },
+    {
+      id: "codex-skipped-usage",
+      label: "用量记录没有被跳过",
+      pass: input.skippedUsageRecords === 0,
+      actual:
+        input.skippedUsageRecords === 0
+          ? `${input.tokenEvents} 条用量记录全部可用`
+          : `${input.skippedUsageRecords} 条被跳过 · 占 ${
+              attemptedUsageRecords > 0
+                ? pctText(input.skippedUsageRecords / attemptedUsageRecords)
+                : "0%"
+            }（分母 ${attemptedUsageRecords} 条）`,
+      advice:
+        input.skippedUsageRecords === 0
+          ? undefined
+          : "有 Codex 用量记录缺少 usage 字段或可用时间戳而被丢弃；少量可忽略，持续出现说明日志格式与解析器预期不符。"
+    },
+    {
+      id: "codex-model-pricing",
+      label: "模型定价覆盖",
+      pass: true,
+      info: true,
+      actual:
+        input.models.length === 0
+          ? "未读到模型名"
+          : `${input.models.length} 个模型 · ${unpriced.length} 个未收录定价${
+              unpriced.length > 0 ? `（${unpriced.join("、")}）` : ""
+            }`
+    }
+  ];
+
+  return reportOf(checks);
 }

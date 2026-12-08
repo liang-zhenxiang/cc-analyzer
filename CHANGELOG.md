@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **数据体检按来源分区（Claude / Codex）**：设置底部的「数据体检」不再只覆盖一半数据。Claude 区保留原有六项与判定不变；新增 Codex 区，按 `~/.codex/sessions` 的 rollout 单独清点文件可读性、无效行、被跳过的用量记录与模型清单——未收录定价的模型作为信息项展示，不判失败。两区各有自己的分母（Claude 按会话记录数、Codex 按 token 事件数）与评级，**不合并成单一评分**；某一区没有数据时明说「未检测到该来源」，不套用另一区的结论。Codex 区优先复用扫描落盘的解析缓存，未命中的文件才补读一次 token 记录行（不含消息正文）（Issue #457）。
 - **会话数据导出新增 CSV 格式**：用量页的「导出会话数据」现在可选 `CSV`，与 JSON / NDJSON 导出同一批会话——固定表头、一行一个会话，`source`（`"claude"` / `"codex"`）在最后一列，Windows Excel 打开中文不乱码。`tokens` 拆成四列、`models` 用分号连接；`durationMs` / `costUsd` 的 `null` 写成空单元格而不是 `0`。列序与 `null` 语义写进 `docs/SESSION_EXPORT.md`，并由字段/列守卫测试钉住（Issue #451）。
 
 ### Changed

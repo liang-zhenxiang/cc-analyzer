@@ -21,7 +21,7 @@ import {
 } from "../usage/planLimits";
 import { useArchiveBundleBridge, useBridges } from "../../api/bridges";
 import { DataHealthDialog } from "../usage/DataHealthDialog";
-import { useCollectHealthInput } from "../sessions/sessionHealthCollect";
+import { useCollectHealthSnapshot } from "../sessions/sessionHealthCollect";
 import { useSessions } from "../sessions/useSessions";
 import { setKiosk, useKiosk } from "../../app/KioskMode";
 import {
@@ -936,10 +936,14 @@ function LimitAlertSection({
 
 export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   // H9 数据体检：入口在本面板 footer，报告在独立浮层（§2-⑥ 侧栏装不下
-  // 逐项明细）。取数在点开时现算（useCollectHealthInput），不做轮询。
+  // 逐项明细）。取数在点开时现算（useCollectHealthSnapshot），不做轮询；
+  // Claude 与 Codex 两区各自取数、各自判定（Issue #457）。
   const { sessions } = useSessions();
   const [healthOpen, setHealthOpen] = useState(false);
-  const healthInput = useCollectHealthInput(sessions, healthOpen);
+  const { snapshot: healthSnapshot, codexLoading } = useCollectHealthSnapshot(
+    sessions,
+    healthOpen
+  );
   const thresholds = useThresholds();
   const plan = usePlan();
   // 官方读数只读一次，越线提醒与「官方限额读数」小节共用同一份状态——
@@ -1216,7 +1220,11 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
         </Button>
       </footer>
       {healthOpen ? (
-        <DataHealthDialog input={healthInput} onClose={() => setHealthOpen(false)} />
+        <DataHealthDialog
+          health={healthSnapshot}
+          codexLoading={codexLoading}
+          onClose={() => setHealthOpen(false)}
+        />
       ) : null}
     </section>
   );
