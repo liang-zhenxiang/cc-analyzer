@@ -4,14 +4,17 @@ import type { SessionRecord, SessionUsage } from "../sessions/types";
 import type { ToolCallFact } from "./toolCensus";
 import type { UsageSessionInput } from "./usageAggregations";
 import {
+  SESSION_EXPORT_CSV_COLUMNS,
   SESSION_EXPORT_FIELDS_V1,
   SESSION_EXPORT_SCHEMA,
   SESSION_EXPORT_VERSION,
   buildSessionExport,
+  sessionExportCsvText,
   sessionExportFileName,
   sessionExportJsonText,
   toNdjson
 } from "./sessionExport";
+import { CSV_BOM, CSV_EOL } from "./csvExport";
 
 /**
  * 契约测试：这里钉的是 Issue #425 的**字段表本身**。
@@ -76,6 +79,144 @@ function input(overrides: Partial<UsageSessionInput> = {}): UsageSessionInput {
     ...overrides
   };
 }
+
+/** 最小 RFC 4180 读取器：证明引号里的逗号不会被当成列分隔。 */
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted) {
+      if (char === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += char;
+      }
+      continue;
+    }
+    if (char === '"') {
+      quoted = true;
+    } else if (char === ",") {
+      row.push(field);
+      field = "";
+    } else if (char === "\r" && text[i + 1] === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+      i += 1;
+    } else {
+      field += char;
+    }
+  }
+  return rows;
+}
+
+/** 去掉文件头的 BOM 后按行切开（最后一个 CRLF 之后没有空行）。 */
+function csvRows(text: string): string[][] {
+  expect(text.startsWith(CSV_BOM)).toBe(true);
+  return parseCsvRows(text.slice(CSV_BOM.length));
+}
+
+test("CSV：表头即列白名单，source 落在最后一列，文件带 BOM 与 CRLF", () => {
+  const data = buildSessionExport([input()], 30, NOW);
+  const csv = sessionExportCsvText(data);
+
+  expect(csv.startsWith(CSV_BOM)).toBe(true);
+  // 与 JSON 的字段表一样，没有 schema/version 这样的元数据行。
+  const [header, first] = csvRows(csv);
+  expect(header).toEqual([...SESSION_EXPORT_CSV_COLUMNS]);
+  expect(header!.at(-1)).toBe("source");
+  expect(first!.at(-1)).toBe("claude");
+  expect(first![0]).toBe("session-1");
+  expect(first![1]).toBe("project");
+  // 四类 token 拆开、顺序与 JSON 的 tokens 对象一致。
+  expect(first!.slice(6, 10)).toEqual(["1000", "200", "300", "4000"]);
+  // 行尾统一 CRLF，且最后一行也带。
+  expect(csv.endsWith(CSV_EOL)).toBe(true);
+  expect(csv.replaceAll(CSV_EOL, "")).not.toContain("\n");
+});
+
+test("CSV：Codex 行写出 codex，旧输入缺省 claude", () => {
+  const data = buildSessionExport(
+    [
+      input(),
+      input({
+        projectLabel: "-repo-codex",
+        projectPath: "/Users/tester/repo-codex",
+        source: "codex"
+      })
+    ],
+    30,
+    NOW
+  );
+
+  const rows = csvRows(sessionExportCsvText(data));
+  expect(rows).toHaveLength(3);
+  expect(rows[1]!.at(-1)).toBe("claude");
+  expect(rows[2]!.at(-1)).toBe("codex");
+});
+
+test("CSV：null 写成空单元格，models 用分号连接", () => {
+  const data = buildSessionExport(
+    [
+      input({
+        records: [
+          record({ kind: "user", timestamp: NOW - 60_000 }),
+          record({
+            kind: "assistant",
+            timestamp: NOW - 30_000,
+            model: "model-a",
+            usage: usage(1, 2)
+          }),
+          record({
+            kind: "assistant",
+            timestamp: NOW - 20_000,
+            model: "model-b",
+            usage: usage(3, 4)
+          })
+        ]
+      })
+    ],
+    30,
+    NOW
+  );
+
+  const [header, row] = csvRows(sessionExportCsvText(data));
+  const at = (name: string) => row![header!.indexOf(name)];
+  // 多模型按首次出现顺序，用分号连接。
+  expect(at("models")).toBe("model-a;model-b");
+  // 两个模型都不在定价快照里 → costUsd 的 null 必须是空单元格，不是 0 或 "null"。
+  expect(at("costUsd")).toBe("");
+});
+
+test("CSV：含逗号与双引号的项目名按 RFC 4180 转义", () => {
+  const data = buildSessionExport(
+    [input({ projectLabel: "-tmp-x", projectPath: '/Users/tester/tmp/we,ird"proj' })],
+    30,
+    NOW
+  );
+
+  const csv = sessionExportCsvText(data);
+  expect(csv).toContain('"we,ird""proj"');
+  const [, row] = csvRows(csv);
+  // 转义往返后仍是一个字段，列数不漂移。
+  expect(row).toHaveLength(SESSION_EXPORT_CSV_COLUMNS.length);
+  expect(row![1]).toBe('we,ird"proj');
+});
+
+test("CSV：空窗口只有表头（仍是合法 CSV）", () => {
+  const data = buildSessionExport([], 30, NOW);
+  const rows = csvRows(sessionExportCsvText(data));
+  expect(rows).toEqual([[...SESSION_EXPORT_CSV_COLUMNS]]);
+});
 
 test("顶层结构：schema、version、generatedAt、range 与会话数组", () => {
   const data = buildSessionExport([input()], 30, NOW);
@@ -352,6 +493,7 @@ test("文件名按导出当天，扩展名跟随格式，不含空格", () => {
   const at = new Date(2026, 0, 2, 3, 4, 5).getTime();
   expect(sessionExportFileName("json", at)).toBe("cc-analyzer-sessions-2026-01-02.json");
   expect(sessionExportFileName("ndjson", at)).toBe("cc-analyzer-sessions-2026-01-02.ndjson");
+  expect(sessionExportFileName("csv", at)).toBe("cc-analyzer-sessions-2026-01-02.csv");
 });
 
 test("兼容承诺落在文档里：schema、字段表与 null 语义都写了", () => {
@@ -365,6 +507,11 @@ test("兼容承诺落在文档里：schema、字段表与 null 语义都写了",
   for (const field of SESSION_EXPORT_FIELDS_V1) {
     expect(doc).toContain(`\`${field}\``);
   }
+  // CSV 的列名同样写进文档（含拆开后的四个 token 列）。
+  for (const column of SESSION_EXPORT_CSV_COLUMNS) {
+    expect(doc).toContain(column);
+  }
+  expect(doc).toContain("空单元格");
   expect(doc).toContain("null");
   expect(doc).toContain("不是 0");
 });

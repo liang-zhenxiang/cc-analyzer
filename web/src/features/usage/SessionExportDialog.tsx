@@ -6,6 +6,7 @@ import { SegmentedControl, type SegmentedItem } from "../../components/Segmented
 import type { UsageSessionInput } from "./usageAggregations";
 import {
   buildSessionExport,
+  sessionExportCsvText,
   sessionExportFileName,
   sessionExportJsonText,
   toNdjson,
@@ -15,8 +16,15 @@ import styles from "./SessionExportDialog.module.css";
 
 const FORMAT_ITEMS: SegmentedItem<SessionExportFormat>[] = [
   { value: "json", label: "JSON" },
-  { value: "ndjson", label: "NDJSON" }
+  { value: "ndjson", label: "NDJSON" },
+  { value: "csv", label: "CSV" }
 ];
+
+const FORMAT_LABELS: Record<SessionExportFormat, string> = {
+  json: "JSON",
+  ndjson: "NDJSON",
+  csv: "CSV"
+};
 
 function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(
@@ -108,13 +116,18 @@ export function SessionExportDialog({
       const generatedAt = Date.now();
       const data = buildSessionExport(inputs, days, generatedAt);
       const contents =
-        format === "json" ? sessionExportJsonText(data) : toNdjson(data);
+        format === "json"
+          ? sessionExportJsonText(data)
+          : format === "ndjson"
+            ? toNdjson(data)
+            : sessionExportCsvText(data);
+      const label = FORMAT_LABELS[format];
       const path = await bridges.dialog.saveText(
         sessionExportFileName(format, generatedAt),
         contents,
         {
-          title: format === "json" ? "导出会话数据（JSON）" : "导出会话数据（NDJSON）",
-          filterName: format === "json" ? "JSON" : "NDJSON",
+          title: `导出会话数据（${label}）`,
+          filterName: label,
           extensions: [format]
         }
       );
@@ -166,7 +179,9 @@ export function SessionExportDialog({
             <span className={styles.hint} data-probe="session-export-format-hint">
               {format === "json"
                 ? "一次性结构：schema、version、区间与 sessions 数组。"
-                : "一行一个会话，无表头；可直接交给 jq / awk 流式处理。"}
+                : format === "ndjson"
+                  ? "一行一个会话，无表头；可直接交给 jq / awk 流式处理。"
+                  : "一行一个会话的扁平表，source 在最后一列；可直接用 Excel 打开。"}
             </span>
           </div>
 

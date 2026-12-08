@@ -389,7 +389,7 @@ export function UsageOverviewPage({
   // G10：对比浮层是纯前端产物，开关状态住页面（浮层本身无状态可存）。
   const [compareOpen, setCompareOpen] = useState(false);
   // Issue #425：会话数据导出浮层。与「导出快照」并列的第二个出口——前者给
-  // 人看（HTML），这里给脚本（JSON / NDJSON 契约）。
+  // 人看（HTML），这里给脚本（JSON / NDJSON / CSV 契约）。
   const [sessionExportOpen, setSessionExportOpen] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   // 里程碑 → 日历的下钻请求（Round Y #214）：与 `AppShell` 的 `revealRequest`
@@ -1171,7 +1171,8 @@ export function UsageOverviewPage({
    */
   function handleSessionExportSaved(format: SessionExportFormat) {
     setSessionExportOpen(false);
-    notify(format === "json" ? "已导出会话数据（JSON）" : "已导出会话数据（NDJSON）", "success");
+    const label = format === "json" ? "JSON" : format === "ndjson" ? "NDJSON" : "CSV";
+    notify(`已导出会话数据（${label}）`, "success");
   }
 
   // 加载 / 空 / 出错共用同一块舞台（`stage` 把内容压在主区中线上）：
@@ -1332,11 +1333,11 @@ export function UsageOverviewPage({
               type="button"
               variant="secondary"
               data-probe="session-data-export"
-              aria-label="导出会话数据（JSON / NDJSON）"
+              aria-label="导出会话数据（JSON / NDJSON / CSV）"
               title={
                 scanning
                   ? "正在扫描会话，扫描完成后可导出"
-                  : "把区间内每个会话导成 JSON 或 NDJSON（给脚本的稳定契约）"
+                  : "把区间内每个会话导成 JSON、NDJSON 或 CSV（给脚本的稳定契约）"
               }
               disabled={scanning || exporting}
               onClick={() => setSessionExportOpen(true)}

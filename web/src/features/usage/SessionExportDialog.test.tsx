@@ -74,6 +74,34 @@ describe("SessionExportDialog（会话数据导出浮层）", () => {
     expect(onSaved).toHaveBeenCalledWith("ndjson");
   });
 
+  it("切到 CSV：说明、文件名与保存参数一起变，内容带 BOM 与表头", async () => {
+    const user = userEvent.setup();
+    const saveText = vi.fn(async () => "/tmp/sessions.csv");
+    const { onSaved } = renderDialog(createBridges(saveText));
+
+    await user.click(screen.getByRole("tab", { name: "CSV" }));
+
+    expect(screen.getByText(/source 在最后一列/)).toBeInTheDocument();
+    expect(screen.getByText(/cc-analyzer-sessions-\d{4}-\d{2}-\d{2}\.csv/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "保存…" }));
+
+    await waitFor(() => expect(saveText).toHaveBeenCalledTimes(1));
+    const [fileName, contents, options] = saveText.mock.calls[0] as unknown as [
+      string,
+      string,
+      { filterName: string; extensions: string[] }
+    ];
+    expect(fileName).toMatch(/^cc-analyzer-sessions-\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(options).toMatchObject({ filterName: "CSV", extensions: ["csv"] });
+    // 空窗口：只有表头，没有元数据行；BOM 让 Excel 认 UTF-8。
+    expect(contents.startsWith("\uFEFF")).toBe(true);
+    const lines = contents.slice(1).split("\r\n").filter((line) => line.length > 0);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.endsWith(",source")).toBe(true);
+    expect(onSaved).toHaveBeenCalledWith("csv");
+  });
+
   it("JSON 保存走 saveText，内容是可解析的契约文档", async () => {
     const user = userEvent.setup();
     const saveText = vi.fn(async () => "/tmp/sessions.json");

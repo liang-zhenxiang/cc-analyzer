@@ -9,9 +9,10 @@ import {
   type UsageSource
 } from "./usageAggregations";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
+import { CSV_BOM, toCsv } from "./csvExport";
 
 /**
- * 会话级 JSON / NDJSON 导出（Issue #425）——给脚本的**稳定契约**。
+ * 会话级 JSON / NDJSON / CSV 导出（Issue #425、#451）——给脚本的**稳定契约**。
  *
  * 与另外三种出口的分工：
  *   - 会话报告（HTML）给人看，排版会变；
@@ -60,6 +61,33 @@ export const SESSION_EXPORT_FIELDS_V1 = [
 ] as const;
 
 export type SessionExportField = (typeof SESSION_EXPORT_FIELDS_V1)[number];
+
+/**
+ * CSV 的扁平列（Issue #451）。与 `SESSION_EXPORT_FIELDS_V1` 一一对应，只把两个
+ * 嵌套字段拆开：`tokens` 拆成四列，`models` 用 `;` 连接成一行。`source` 仍然
+ * 是**最后一列**，与 JSON 里位于字段表尾部保持一致。
+ *
+ * 列序就是文件里的列序：脚本按下标取列，因此它和 JSON 字段表一样是契约，
+ * 发布后只允许在尾部追加。`sessionExport.test.ts` 与 `docs/SESSION_EXPORT.md`
+ * 一起守住它。
+ */
+export const SESSION_EXPORT_CSV_COLUMNS = [
+  "sessionId",
+  "project",
+  "startedAt",
+  "endedAt",
+  "durationMs",
+  "models",
+  "tokens.input",
+  "tokens.output",
+  "tokens.cacheCreation",
+  "tokens.cacheRead",
+  "costUsd",
+  "pricingAsOf",
+  "messages",
+  "toolCalls",
+  "source"
+] as const;
 
 /** 四类 token 计数，与 `UsageTotals` 同口径，但只出这四个字段。 */
 export type SessionExportTokens = {
@@ -115,8 +143,8 @@ export type SessionExport = {
   sessions: SessionExportSession[];
 };
 
-/** 导出格式：一次性 JSON 文档，或一行一个会话的 NDJSON。 */
-export type SessionExportFormat = "json" | "ndjson";
+/** 导出格式：一次性 JSON 文档、一行一个会话的 NDJSON，或扁平表 CSV。 */
+export type SessionExportFormat = "json" | "ndjson" | "csv";
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
@@ -316,7 +344,41 @@ export function toNdjson(data: SessionExport): string {
   return `${data.sessions.map((session) => JSON.stringify(session)).join("\n")}\n`;
 }
 
-/** 文件名：`cc-analyzer-sessions-YYYY-MM-DD.<json|ndjson>`（本地日历日）。 */
+/**
+ * CSV 形状（Issue #451）：BOM + 一行表头 + 一行一个会话。
+ *
+ * 四条口径：
+ * ① 与 NDJSON 一样**不含** `schema` / `version` / `range` 元数据行——脚本读了
+ *    第一行就当数据会错位，元数据只属于 JSON 形式；
+ * ② `durationMs` / `costUsd` 的 `null` 写成**空单元格**（不是 0，也不是字面量
+ *    `"null"`）：CSV 没有 null 类型，空是唯一不撒谎的写法；
+ * ③ `models` 用 `;` 连接——模型 id 不含分号，逗号留给字段分隔；
+ * ④ 所有字段都过 `toCsv` 的 RFC 4180 转义（含中文与换行的字段会被引号包住）。
+ *
+ * BOM 只在文件里，调用方若把内容放进剪贴板应自行去掉（与记录 CSV 同一约定）。
+ */
+export function sessionExportCsvText(data: SessionExport): string {
+  const rows = data.sessions.map((session) => [
+    session.sessionId,
+    session.project,
+    session.startedAt,
+    session.endedAt,
+    session.durationMs,
+    session.models.join(";"),
+    session.tokens.input,
+    session.tokens.output,
+    session.tokens.cacheCreation,
+    session.tokens.cacheRead,
+    session.costUsd,
+    session.pricingAsOf,
+    session.messages,
+    session.toolCalls,
+    session.source
+  ]);
+  return CSV_BOM + toCsv(SESSION_EXPORT_CSV_COLUMNS, rows);
+}
+
+/** 文件名：`cc-analyzer-sessions-YYYY-MM-DD.<json|ndjson|csv>`（本地日历日）。 */
 export function sessionExportFileName(format: SessionExportFormat, now: number): string {
   return `cc-analyzer-sessions-${localDayString(now)}.${format}`;
 }

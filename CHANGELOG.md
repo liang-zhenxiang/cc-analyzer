@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **会话数据导出新增 CSV 格式**：用量页的「导出会话数据」现在可选 `CSV`，与 JSON / NDJSON 导出同一批会话——固定表头、一行一个会话，`source`（`"claude"` / `"codex"`）在最后一列，Windows Excel 打开中文不乱码。`tokens` 拆成四列、`models` 用分号连接；`durationMs` / `costUsd` 的 `null` 写成空单元格而不是 `0`。列序与 `null` 语义写进 `docs/SESSION_EXPORT.md`，并由字段/列守卫测试钉住（Issue #451）。
+
 ## [0.57.0] - 2026-12-08
 
 本轮主题：**第二个数据源**——用量不再只看得见 Claude Code；顺带把后台窗口里等 20 秒的扫描修到毫秒级。

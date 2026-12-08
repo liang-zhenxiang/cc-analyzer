@@ -1,4 +1,4 @@
-# 会话数据导出（JSON / NDJSON）
+# 会话数据导出（JSON / NDJSON / CSV）
 
 给脚本用的**稳定契约**。用量总览页头部的「导出会话数据」把当前时间窗内的
 每个会话导成一条结构化记录，供 `jq`、`awk`、Python 或自己的数据流水线消费。
@@ -7,15 +7,17 @@
 - 不含消息原文、工具输入输出、日志路径或任何文件绝对路径。
 - 不含任何可还原对话内容的东西。
 
-## 两种格式
+## 三种格式
 
 | 格式 | 形状 | 适合 |
 | --- | --- | --- |
 | **JSON** | 一个对象：`schema` / `version` / `generatedAt` / `range` / `sessions[]` | 一次读入整份数据；需要知道区间与版本 |
 | **NDJSON** | 一行一个会话对象，无表头、无元数据行 | `jq` / `awk` 流式处理；大窗口不必一次读进内存 |
+| **CSV** | UTF-8 BOM + 一行表头 + 一行一个会话（扁平列） | Excel / Numbers / pandas；不需要写解析器 |
 
-两种格式的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON 里 `sessions[N]`，
-逐字段一致。
+JSON 与 NDJSON 的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON 里
+`sessions[N]`，逐字段一致。CSV 是同一批会话的扁平表——字段集合相同，
+只把 `tokens` 对象与 `models` 数组按下面的规则摊平成列。
 
 ## JSON 顶层结构
 
@@ -71,6 +73,33 @@
 计数；同一项目的 Claude 会话与 Codex 会话仍是两条独立记录。旧输入没有来源
 信息时按 `"claude"` 写出——字段永远存在，读方不必处理缺省值。
 
+## CSV 形状
+
+CSV 是同一批会话的**扁平表**：一行一个会话，列序固定，`source` 在最后一列。
+它没有 JSON 那样的顶层元数据行——第一行就是表头，读了第一行当数据会错位。
+
+| 列 | 对应 JSON 字段 | 说明 |
+| --- | --- | --- |
+| `sessionId` | `sessionId` | 会话 ID |
+| `project` | `project` | 项目目录名（不会出现绝对路径） |
+| `startedAt` / `endedAt` | 同名字段 | ISO 时刻 |
+| `durationMs` | `durationMs` | 空单元格 = `null`（量不出跨度），不是 `0` |
+| `models` | `models` | 多个模型用 `;` 连接，顺序与 JSON 数组一致 |
+| `tokens.input` / `tokens.output` / `tokens.cacheCreation` / `tokens.cacheRead` | `tokens` 对象 | 四类计数拆成四列 |
+| `costUsd` | `costUsd` | 空单元格 = 无法定价，**不是 `0`** |
+| `pricingAsOf` | `pricingAsOf` | 定价快照日期 |
+| `messages` | `messages` | 用户 + 助手消息数 |
+| `toolCalls` | `toolCalls` | 工具调用总数 |
+| `source` | `source` | `"claude"` 或 `"codex"`，最后一列 |
+
+其它口径：
+
+- 文件带 UTF-8 BOM、行尾一律 CRLF，Windows Excel 打开中文不会乱码；
+- 字段按 RFC 4180 转义：含逗号、双引号或换行的值会被引号包住；
+- `null` 一律写成**空单元格**。CSV 没有 `null` 类型，空是唯一不撒谎的写法
+  ——读方应把 `durationMs` / `costUsd` 的空单元格理解为「不知道」；
+- 列序是契约的一部分。脚本可以按表头名取列，也可以按下标取列。
+
 ## `null` 语义
 
 `null` 表示**不知道**，不是数值上的零。两类字段各自说明：
@@ -86,13 +115,16 @@
 2. **新增字段不升版本。** 读方应忽略不认识的字段；未来版本可能在会话对象或
    顶层追加字段。
 3. **删除字段、重命名字段或改变字段语义才升版本。**
-4. **字段名一旦发布不再改。**
+4. **字段名一旦发布不再改。** CSV 的列名与列序同样如此；新增列只允许追加在
+   `source` 之后（若未来出现新的末列，`source` 之前的位置也不得挪动）。
 5. **永远不把「无法定价」写成 `0`。** `costUsd: null` 与 `costUsd: 0` 是两件事。
+   CSV 里无法定价写成空单元格，读方不得把空单元格当成 `0`。
 
 实现侧的守卫：`web/src/features/usage/sessionExport.ts` 的
-`SESSION_EXPORT_FIELDS_V1` 是字段顺序白名单；`sessionExport.test.ts` 逐键比对
-实际输出、并检查本文档覆盖了每个字段。加字段会同时触发这两处与文档检查——
-兼容承诺不可能被悄悄改掉。
+`SESSION_EXPORT_FIELDS_V1` 是 JSON / NDJSON 的字段顺序白名单，
+`SESSION_EXPORT_CSV_COLUMNS` 是 CSV 的列顺序白名单；`sessionExport.test.ts`
+逐键比对实际输出、并检查本文档覆盖了每个字段与列。加字段或列会同时触发
+这两处与文档检查——兼容承诺不可能被悄悄改掉。
 
 ## 例子
 
@@ -119,6 +151,19 @@ jq -s '[.[] | select(.costUsd != null)] | group_by(.project)
 
 ```bash
 jq -r '[.startedAt[0:10], .tokens.input, .tokens.output] | @tsv' sessions.ndjson
+```
+
+按来源统计会话数（CSV，直接读表头）：
+
+```bash
+python3 - <<'PY'
+import csv
+from collections import Counter
+
+with open("sessions.csv", newline="", encoding="utf-8-sig") as f:
+    rows = list(csv.DictReader(f))
+print(Counter(row["source"] for row in rows))
+PY
 ```
 
 ## 不包含什么
