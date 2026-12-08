@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-08
+
+本轮主题：**交得出去，也起得来**——会话数据能导出成 CSV 且免疫表格公式；重启不再重扫 Codex，体检也覆盖两个来源。
+
 ### Added
 
 - **数据体检按来源分区（Claude / Codex）**：设置底部的「数据体检」不再只覆盖一半数据。Claude 区保留原有六项与判定不变；新增 Codex 区，按 `~/.codex/sessions` 的 rollout 单独清点文件可读性、无效行、被跳过的用量记录与模型清单——未收录定价的模型作为信息项展示，不判失败。两区各有自己的分母（Claude 按会话记录数、Codex 按 token 事件数）与评级，**不合并成单一评分**；某一区没有数据时明说「未检测到该来源」，不套用另一区的结论。Codex 区优先复用扫描落盘的解析缓存，未命中的文件才补读一次 token 记录行（不含消息正文）（Issue #457）。
