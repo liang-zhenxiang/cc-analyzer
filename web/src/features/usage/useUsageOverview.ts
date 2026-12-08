@@ -257,6 +257,13 @@ export function useUsageOverview() {
         // 读取按 `CODEX_READ_CONCURRENCY` 成批并发，解析与聚合仍逐个进行：
         // 进度与顺序不变，只是把 IPC 往返的等待重叠起来。
         healthCodex.files = codexFiles.length;
+        // Codex 段的分批发布（Issue #462）：只发**第一批 + 结尾**，不每 8 个
+        // 文件发一次。本机 475 个文件实测：每 8 个发一次会多花约 1.16 秒
+        // （60 次窗口聚合、单次最长 33.6ms 的长任务），而首屏真正需要的只是
+        // 「最近的一批」尽早出现；之后的全量结果在结尾一次交付。
+        // 排序是 mtime 降序，所以这第一批就是最新的 8 个文件。
+        let codexDone = 0;
+        let firstCodexPublished = false;
         type Prefetched =
           | { file: CodexSessionFile; rollout: CodexRollout }
           | { file: CodexSessionFile; text: string }
@@ -321,11 +328,18 @@ export function useUsageOverview() {
               }
             }
             done += 1;
+            codexDone += 1;
             setProgress({ done, total });
-            // Codex 逐条发布会让页面在扫描期间反复重算整个区间（30k 条记录
-            // × 数十次 publish）。Claude 侧每 8 个会话发布一次是合理的，
-            // Codex 因为有几百个文件、上万条记录，只在整段扫描结束后发布一次；
-            // 中间的进度仍由 setProgress 逐条更新。
+            // 结尾还有一次 publish；文件总数不超过一批时直接留给结尾，
+            // 避免同一批数据被发布两次。
+            if (
+              codexDone >= PUBLISH_EVERY &&
+              codexDone < codexFiles.length &&
+              !firstCodexPublished
+            ) {
+              publish();
+              firstCodexPublished = true;
+            }
           }
           if (budget.expired()) {
             await yieldToMain();

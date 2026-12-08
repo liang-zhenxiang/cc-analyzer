@@ -29,8 +29,13 @@ export async function codexSessionsRoot(fs: FsBridge): Promise<string> {
 /**
  * 递归列出 `root` 下的 `*.jsonl`。读不动的目录 / 文件直接跳过，不向上抛。
  *
- * 返回按路径排序，保证同一份目录在不同扫描之间产出稳定顺序（进度计数与
- * 发布批次不因 readDir 的返回次序而抖动）。
+ * 返回按 `mtimeMs` 降序（Issue #462）：最近的会话先解析，发布批次里也排在
+ * 最前；全历史仍会被扫描（年报 / 里程碑需要），不按时间裁剪。
+ *
+ * 同一 mtime 用路径码点升序做 tie-break：`readDir` 的返回次序由文件系统
+ * 决定，不稳定；没有这个兜底，相同 mtime 的文件在不同扫描之间会换位
+ * （进度计数与发布批次因此会抖）。用码点比较而不是 `localeCompare`：后者
+ * 随运行环境的 locale 变化，同一份目录在不同机器上可能给出不同顺序。
  */
 export async function listCodexSessionFiles(
   fs: FsBridge,
@@ -68,7 +73,10 @@ export async function listCodexSessionFiles(
   }
 
   await visit(root, 0);
-  // 排序用码点比较而不是 `localeCompare`：后者随运行环境的 locale 变化，
-  // 同一份目录在不同机器上可能给出不同顺序（进度批次因此会抖）。
-  return files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return files.sort((a, b) => {
+    // 最近的先出；mtime 相同（同一批写入 / 粗粒度文件系统）时退回路径排序，
+    // 保证同一份目录每次扫描都产出同一顺序。
+    if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  });
 }
