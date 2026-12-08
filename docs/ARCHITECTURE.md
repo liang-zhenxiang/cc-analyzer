@@ -44,7 +44,7 @@ web/ (React 19 + TypeScript + Vite)
 - **`reportPrompt.ts` / `report.ts`**：报告提示词骨架（角色 / 口径 / 输出格式 /
   质量硬约束 / 待分析数据）+ 截断预算；`run_lines` 流式生成，可取消。
 - **`metadataScanner.ts` / `metadataCache.ts`**：从 JSONL 头部增量扫描标题，
-  缓存在 `meta-cache-v2.json`（按 mtime + size 复用条目）。
+  缓存在 `meta-cache-v6.json`（按 mtime + size 复用条目）。
 
 ## 后端：`src-tauri/src/lib.rs`
 
@@ -74,14 +74,14 @@ web/ (React 19 + TypeScript + Vite)
 parseJsonl ──▶ 会话图（子会话递归）──▶ 时长聚合 ──▶ 日志行 / 耗时树 / 筛选
         │                                    │
         ▼                                    ▼
-meta-cache-v2.json（标题缓存）        run_lines(claude CLI) ──▶ Markdown 报告
+meta-cache-v6.json（标题缓存）        run_lines(claude CLI) ──▶ Markdown 报告
 ```
 
 「脉搏」复用同一条链路，不新写窗口数学：`usePulseFeed` 每拍调 `listSessions()`，
 对 mtime/size 变过的文件重解析（命中 `sharedSessionParseCache` 则零成本），再交给
 `billingReadoutsOf` / `burnRateOf` / `predictLimitReach` / `contextSeriesOf` ——
 与用量总览和菜单栏读数**同一批纯函数**（所以脉搏的 5 小时消耗与用量表盘逐位相等）。
-一个陷阱值得记住：正在被写的会话每次写入都让 `meta-cache-v2.json` 失配，
+一个陷阱值得记住：正在被写的会话每次写入都让 `meta-cache-v6.json` 失配，
 `listSessions` 一律把它们标成 `pending`、拿不到缓存标题；活跃会话的标题必须自己
 `readHead` 现取（细节见 `.trellis/spec/frontend/hook-guidelines.md`）。
 
@@ -113,9 +113,9 @@ meta-cache-v2.json（标题缓存）        run_lines(claude CLI) ──▶ Mark
   装依赖（根 `npm install` + `web` 的 `npm ci`）再调 `npx tauri build`。此前
   手工组装 `.app` 的做法让 macOS 产物游离在这份配置之外——实测后果是 identifier
   与 copyright 只改了配置却进不了产物，DMG 里也缺少 `Applications` 快捷方式。
-- **meta-cache-v2 不迁移 v1。** v1 缺字段且结构不同，写迁移代码的复杂度
-  高于「首启动重扫一次」。v2 独立文件，按 mtime + size 复用条目，重扫成本
-  只发生在文件变化时。
+- **缓存版本不迁移。** 旧版本缓存缺字段且结构不同，写迁移代码的复杂度
+  高于「首启动重扫一次」。当前版本 `meta-cache-v6.json` 独立成文件，按
+  mtime + size 复用条目，重扫成本只发生在文件变化时。
 - **报告生成走本机 `claude` CLI，而不是内置 API 调用。** 使用者已经配置好
   自己信任的 CLI 与模型；内置 API 意味着应用要持有凭证、要面对供应商差异，
   都是不该由本项目承担的信任与维护成本。GUI 的 PATH 可能收窄，所以先
