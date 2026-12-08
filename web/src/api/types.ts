@@ -45,6 +45,13 @@ export interface FsBridge {
   readCodexTokenLines?(path: string): Promise<string>;
   writeText(path: string, contents: string): Promise<void>;
   /**
+   * 同目录 tmp + rename 的原子写（Issue #454）。用于解析缓存这种「写坏一次
+   * 就得整份丢弃」的大文件；普通导出继续走 `writeText`。
+   *
+   * 可选：老宿主 / 演示模式 / 测试假桥没有它，缓存层必须回退 `writeText`。
+   */
+  writeTextAtomic?(path: string, contents: string): Promise<void>;
+  /**
    * Writes base64-decoded bytes. Optional: the poster's PNG export is the only
    * caller, and a bridge without it (older host, tests) must degrade to an SVG
    * export instead of failing at call time.

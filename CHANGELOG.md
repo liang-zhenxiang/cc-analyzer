@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - **会话数据导出新增 CSV 格式**：用量页的「导出会话数据」现在可选 `CSV`，与 JSON / NDJSON 导出同一批会话——固定表头、一行一个会话，`source`（`"claude"` / `"codex"`）在最后一列，Windows Excel 打开中文不乱码。`tokens` 拆成四列、`models` 用分号连接；`durationMs` / `costUsd` 的 `null` 写成空单元格而不是 `0`。列序与 `null` 语义写进 `docs/SESSION_EXPORT.md`，并由字段/列守卫测试钉住（Issue #451）。
 
+### Changed
+
+- **重启不再全量重解析 Codex 会话**：Codex rollout 无正文，解析结果整份落盘为 `codex-parse-cache-v1.json`，按文件 `mtime + size` 校验、版本不符整体丢弃、坏 JSON 当空缓存、超过 64 MB 按 LRU 淘汰最旧条目，并通过新增的 `write_text_atomic`（同目录 tmp + rename）原子写入，避免进程中断留下半截文件。本机 475 个文件 / 877 MB 原始日志（Rust 预筛后 41 MB）的解析结果缓存为 4.5 MB：脚本侧同一份数据的冷解析约 7.8 秒，命中缓存约 48 毫秒。Claude 侧本轮**不落盘**——`ParsedSession` 含消息正文，整份缓存等于在应用数据目录里再复制一份对话内容；其冷启动仍需完整解析（本机 173 个会话 / 1.11 GiB 实测约 11.8 秒），两段式加载（先出数字、后台补载正文）另见 #455。通用缓存层在 `persistedParseCache.ts`（Issue #454）。
+
 ## [0.57.0] - 2026-12-08
 
 本轮主题：**第二个数据源**——用量不再只看得见 Claude Code；顺带把后台窗口里等 20 秒的扫描修到毫秒级。

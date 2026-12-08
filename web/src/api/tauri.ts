@@ -62,6 +62,9 @@ export function installTauriBridges(): Bridges {
       writeText: async (path, contents) => {
         await invoke<void>("write_text", { path, contents });
       },
+      writeTextAtomic: async (path, contents) => {
+        await invoke<void>("write_text_atomic", { path, contents });
+      },
       writeBinary: async (path, contentsBase64) => {
         await invoke<void>("write_binary", { path, contentsBase64 });
       },

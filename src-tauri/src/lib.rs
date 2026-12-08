@@ -243,6 +243,33 @@ fn write_text(path: String, contents: String) -> Result<(), String> {
     std::fs::write(&path, contents).map_err(|e| io_error("写入文件失败", e))
 }
 
+/// 原子写：同目录先写 `<path>.tmp` 再 `rename`，读者永远看不到半截文件。
+///
+/// 解析缓存（Issue #454）用它落盘：缓存文件动辄几十 MB，进程中断时
+/// `std::fs::write` 会留下一个不完整的 JSON，下次启动只能整份丢弃。
+/// 与 `statusline::write_snapshot` 同一套写法——Windows 的 `rename` 覆盖
+/// 语义不总是可靠，失败时退一步「先删目标再改名」。
+#[tauri::command]
+fn write_text_atomic(path: String, contents: String) -> Result<(), String> {
+    let dest = Path::new(&path);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io_error("创建目录失败", e))?;
+    }
+    let tmp = PathBuf::from(format!("{path}.tmp"));
+    std::fs::write(&tmp, contents).map_err(|e| io_error("写入文件失败", e))?;
+
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let renamed = std::fs::remove_file(dest).and_then(|()| std::fs::rename(&tmp, dest));
+        if renamed.is_err() {
+            // 失败时尽量不留下 `.tmp` 垃圾；删不掉也没关系，下一次写入会覆盖它。
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io_error("写入文件失败", err));
+        }
+    }
+
+    Ok(())
+}
+
 /// Writes `contents_base64` decoded to bytes. The poster export is the only
 /// caller: a PNG cannot travel as a `String`, so the frontend hands over the
 /// base64 half of a data URL and Rust owns the decode + the write.
@@ -3820,6 +3847,7 @@ pub fn run() {
             read_head,
             read_codex_token_lines,
             write_text,
+            write_text_atomic,
             write_binary,
             run_lines,
             cancel_lines,
@@ -3878,7 +3906,7 @@ pub fn run() {
 mod tests {
     use super::{
         codex_token_lines_from_reader, home_dir_from, io_error, read_codex_token_lines,
-        string_from_head, write_binary,
+        string_from_head, write_binary, write_text_atomic,
     };
     use std::collections::BTreeSet;
     use std::ffi::OsString;
@@ -4222,6 +4250,44 @@ mod tests {
 
         assert!(error.starts_with("解码 base64 失败"), "unexpected: {error}");
         assert!(!path.exists(), "a failed decode must not leave a file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- 解析缓存：write_text_atomic ---
+
+    #[test]
+    fn write_text_atomic_writes_content_and_leaves_no_tmp() {
+        let dir = scratch_dir("atomic-plain");
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        let path = dir.join("cache.json");
+        let tmp = dir.join("cache.json.tmp");
+
+        write_text_atomic(
+            path.to_string_lossy().into_owned(),
+            "{\"version\":1}".to_string(),
+        )
+        .expect("atomic write should succeed");
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back"),
+            "{\"version\":1}"
+        );
+        assert!(!tmp.exists(), "成功后不应留下 .tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_text_atomic_overwrites_and_creates_parents() {
+        let dir = scratch_dir("atomic-nested");
+        let path = dir.join("a").join("b").join("cache.json");
+
+        write_text_atomic(path.to_string_lossy().into_owned(), "first".to_string())
+            .expect("first write");
+        write_text_atomic(path.to_string_lossy().into_owned(), "second".to_string())
+            .expect("overwrite");
+
+        assert_eq!(std::fs::read_to_string(&path).expect("read back"), "second");
+        assert!(!dir.join("a").join("b").join("cache.json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12,7 +12,6 @@ import { parseCodexRolloutAsync, type CodexRollout } from "../sessions/parseCode
 import { codexRolloutToUsageInput } from "./codexInput";
 import { YieldBudget, yieldToMain } from "../../lib/yieldToMain";
 import type { SessionMeta } from "../sessions/metadataCache";
-import type { ParsedSession } from "../sessions/types";
 import {
   aggregateSessionInput,
   emptyAggregate,
@@ -22,24 +21,17 @@ import {
   type UsageSessionInput
 } from "./usageAggregations";
 import type { HealthInput } from "../sessions/dataHealth";
-import { extractErrorEvents } from "./errorStats";
-import { extractToolCalls } from "./toolCensus";
-import { extractFileFacts } from "./projectFootprint";
 import { checkClaudeRoot, type RootCheck } from "../onboarding/claudeRoot";
+import {
+  usageInputFromParsed,
+  sessionUsageHealthOf,
+  type SessionUsageHealth
+} from "./usageInput";
+import { codexParseCacheFor } from "./codexParseCache";
 
 // 解析缓存与全局搜索共享同一单例（见 sessionParseCache.ts 的注释）：
 // 一个文件只解析一次，消费方再多也不重复付费。
 const parseCache = sharedSessionParseCache;
-
-/**
- * Codex rollout 的解析缓存（Issue #445）。与 Claude 的缓存互不相干：两者
- * 产出类型不同，混进同一个单例只会让「一个文件解析一次」的契约变得含混。
- * 键是文件路径，mtime / size 变化即失效。
- */
-const codexParseCache = new Map<
-  string,
-  { mtimeMs: number; sizeBytes: number; rollout: CodexRollout }
->();
 
 /**
  * Intermediate results reach the page in batches: every `setInputs` changes the
@@ -118,12 +110,33 @@ export function useUsageOverview() {
   // legitimately restart the scan (with warm parse cache).
   const scanTarget = useMemo(() => (loading ? null : sessions), [loading, sessions]);
 
-  const readSession = useCallback(
-    async (session: SessionMeta): Promise<ParsedSession> => {
+  // Codex 磁盘缓存的实例身份跟着 bridges.fs 走（见 codexParseCache.ts）：
+  // 同一宿主多次挂载共享内存条目，测试里各用各的假桥。
+  const codexCache = useMemo(() => codexParseCacheFor(bridges.fs), [bridges.fs]);
+
+  type SessionRead = {
+    input: UsageSessionInput | null;
+    health: SessionUsageHealth;
+  };
+
+  /**
+   * 一个 Claude 会话的用量输入：进程内完整解析缓存命中就复用，否则读文件
+   * 并完整解析。Claude 侧**不落盘**——`ParsedSession` 含消息正文，落盘等于
+   * 在应用数据目录里再复制一份对话内容。
+   */
+  const readSessionUsage = useCallback(
+    async (session: SessionMeta): Promise<SessionRead> => {
       const cached = parseCache.get(session.path);
       if (cached && cached.mtimeMs === session.mtimeMs && cached.sizeBytes === session.sizeBytes) {
-        return cached.session;
+        return {
+          input:
+            cached.session.records.length > 0
+              ? usageInputFromParsed(cached.session, session)
+              : null,
+          health: sessionUsageHealthOf(cached.session)
+        };
       }
+
       const text = await bridges.fs.readText(session.path);
       const parsed = await parseJsonlTextAsync(text, session.path);
       parseCache.set(session.path, {
@@ -131,7 +144,10 @@ export function useUsageOverview() {
         sizeBytes: session.sizeBytes,
         session: parsed
       });
-      return parsed;
+      return {
+        input: parsed.records.length > 0 ? usageInputFromParsed(parsed, session) : null,
+        health: sessionUsageHealthOf(parsed)
+      };
     },
     [bridges]
   );
@@ -175,6 +191,11 @@ export function useUsageOverview() {
       // 几乎不会触发；大会话的解析内部也有同一套预算，长任务照样会被切开。
       const budget = new YieldBudget();
 
+      // Codex 磁盘缓存只读一次。首次运行没有文件、坏 JSON、权限不足都按
+      // 空缓存继续——缓存是可再生数据，绝不能挡住扫描本身。
+      await codexCache.load();
+      if (scanIdRef.current !== scanId) return;
+
       const publish = () => {
         published = collected.length;
         setInputs([...collected]);
@@ -199,49 +220,17 @@ export function useUsageOverview() {
         for (const session of scanTarget) {
           if (scanIdRef.current !== scanId) return;
           try {
-            const parsed = await readSession(session);
+            const { input, health: sessionHealth } = await readSessionUsage(session);
             if (scanIdRef.current !== scanId) return;
             // H9 六数字：全会话级口径（不筛 records.length>0——空会话
             // 也是「读到了的会话」，它的截断/警告同样是事实）。
             health.sessions += 1;
-            health.totalRecords += parsed.records.length;
-            health.unmatchedRecords += parsed.unmatchedToolUses.length;
-            health.parseWarnings += parsed.warnings.length;
-            // 截断行的既有口径：parseCoverage.unparsableLines（读不进来
-            // 的行 = 文件被外接截断/写坏的那部分）。coverage 缺省（旧缓存）
-            // 时按 0——拿不到证据不给读者定罪。
-            health.truncatedLines += parsed.parseCoverage?.unparsableLines ?? 0;
-            health.missingUsage += parsed.records.filter(
-              (record) =>
-                record.kind === "assistant" && record.usage === undefined
-            ).length;
-            if (parsed.records.length > 0) {
-              const input: UsageSessionInput = {
-                records: parsed.records,
-                projectLabel: session.projectLabel,
-                projectPath: session.cwd,
-                // 压缩面板（J3）逐会话读事件；SessionMeta 让 top3 行能重开会话。
-                compactEvents: parsed.compactEvents ?? [],
-                // 错误聚合（N1）同趟提取：事件 + 逐日分母，纯函数无 IO；
-                // 在这里产出（而不是解析层），缓存命中的会话同样携带。
-                errorExtract: extractErrorEvents(parsed, session),
-                // 工具普查（N3）同趟提取（含 sidechain 行），同上不进解析缓存。
-                toolCalls: extractToolCalls(parsed),
-                // 文件足迹（F7）复用「改动文件」的提取口径，同样在扫描里做，
-                // 缓存命中的会话也照样携带。
-                fileFacts: extractFileFacts(parsed),
-                // 分支与 PR 成本归因（Issue #415）：pr-link 在解析层消费，
-                // 这里只把结果带进扫描输入；既有聚合不读它。
-                prLinks: parsed.prLinks ?? [],
-                // 请求固定开销（Issue #420）：解析层已把形状原文量完丢弃，
-                // 这里只带走计数、分类、工具名与 hash。
-                setupTax: parsed.setupTax,
-                // 成本口径分层（Issue #422）：解析层取文件顺序里最后一条有效
-                // 快照，既有聚合不读它；窗口级聚合单独消费。
-                costState: parsed.costState,
-                costStateUnreadable: parsed.costStateUnreadable,
-                session
-              };
+            health.totalRecords += sessionHealth.records;
+            health.unmatchedRecords += sessionHealth.unmatchedToolUses;
+            health.parseWarnings += sessionHealth.warnings;
+            health.truncatedLines += sessionHealth.unparsableLines;
+            health.missingUsage += sessionHealth.missingUsage;
+            if (input) {
               collected.push(input);
               mergeInto(accumulated, aggregateSessionInput(input));
             }
@@ -280,14 +269,12 @@ export function useUsageOverview() {
 
           const prefetched = await Promise.all(
             batch.map(async (file): Promise<Prefetched> => {
-              const cached = codexParseCache.get(file.path);
-              if (
-                cached &&
-                cached.mtimeMs === file.mtimeMs &&
-                cached.sizeBytes === file.sizeBytes
-              ) {
-                return { file, rollout: cached.rollout };
-              }
+              const cached = codexCache.get(
+                file.path,
+                file.mtimeMs,
+                file.sizeBytes
+              );
+              if (cached) return { file, rollout: cached };
               try {
                 // 优先走 Rust 侧流式预筛：934 MB 的消息原文留在原生进程里，
                 // 只把三类记录行过 IPC。老宿主没有这个命令时回退整文件读取
@@ -316,11 +303,12 @@ export function useUsageOverview() {
             } else {
               const rollout = await parseCodexRolloutAsync(item.text);
               if (scanIdRef.current !== scanId) return;
-              codexParseCache.set(item.file.path, {
-                mtimeMs: item.file.mtimeMs,
-                sizeBytes: item.file.sizeBytes,
+              codexCache.set(
+                item.file.path,
+                item.file.mtimeMs,
+                item.file.sizeBytes,
                 rollout
-              });
+              );
               const input = codexRolloutToUsageInput(rollout);
               if (input) {
                 collected.push(input);
@@ -348,12 +336,15 @@ export function useUsageOverview() {
         if (scanIdRef.current === scanId) {
           setScanning(false);
           setScannedAt(Date.now());
+          // 落盘不参与「扫描完成」的等待：大文件序列化会拖慢首屏，而缓存
+          // 只是下一次启动的加速器。失败由 store 自己吞掉并保留 dirty。
+          void codexCache.persist();
         }
       }
     };
 
     void scan();
-  }, [scanTarget, readSession]);
+  }, [scanTarget, readSessionUsage, codexCache]);
 
   // `refresh` 透出去只为一件事：错误态上的「重试」。不重试的错误提示
   // 等于让用户自己去找刷新会话列表的按钮，而那个按钮在另一个标签里。

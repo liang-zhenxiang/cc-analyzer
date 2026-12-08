@@ -42,8 +42,8 @@ Every generated file says `"Enables the <cmd> command without any pre-configured
 scope."` There is no `scope` block anywhere in `permissions/`, so the capability
 list is a *switch*, not a sandbox:
 
-- `read_text`, `read_head`, `write_text`, `read_dir`, `stat` accept **any
-  absolute path** the OS account can reach.
+- `read_text`, `read_head`, `write_text`, `write_text_atomic`, `read_dir`,
+  `stat` accept **any absolute path** the OS account can reach.
 - `run_lines` and `spawn_detached` accept **any program and arguments**.
 
 The only thing standing between crafted session content and the filesystem is
@@ -120,8 +120,11 @@ Recorded so future changes don't mistake them for guarantees:
 1. `cancel_lines` is missing from `app_manifest.commands` in `build.rs`; its
    permission file survives only because `tauri-build` never prunes that
    directory. Fix: add `"cancel_lines"` to the manifest.
-2. `write_text` creates missing parent directories (`create_dir_all`) and writes
-   anywhere — a privileged primitive reachable by any code in the webview.
+2. `write_text` / `write_text_atomic` create missing parent directories
+   (`create_dir_all`) and write anywhere — a privileged primitive reachable by
+   any code in the webview. The atomic variant (Issue #454) writes
+   `<path>.tmp` and renames; it is the same write primitive with crash safety,
+   not a narrower one.
 3. `read_head`'s `max_bytes` is caller-supplied and unbounded, and `read_text`
    reads a whole file into memory — a buggy caller can force a large allocation.
 4. `exec_text` has no `timeout_ms` and no cancel handle: if the child hangs,
