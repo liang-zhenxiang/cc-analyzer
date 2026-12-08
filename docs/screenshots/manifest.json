@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-07T17:05:06.907Z",
-  "commit": "f84dca5+dirty",
+  "generatedAt": "2026-12-08T17:16:00.082Z",
+  "commit": "1e741ed+dirty",
   "dirty": true,
   "files": [
     "accent-dark-webkit.png",
@@ -83,6 +83,10 @@
     "cost-dark.png",
     "cost-light-webkit.png",
     "cost-light.png",
+    "cross-source-dark-webkit.png",
+    "cross-source-dark.png",
+    "cross-source-light-webkit.png",
+    "cross-source-light.png",
     "demo-mode-dark-webkit.png",
     "demo-mode-dark.png",
     "demo-mode-light-webkit.png",

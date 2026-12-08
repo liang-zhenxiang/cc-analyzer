@@ -283,6 +283,84 @@ export function codexScenario(overrides: Partial<MockScenario> = {}): MockScenar
 }
 
 /**
+ * 跨来源对比（Issue #463）的共用夹具：两侧都在、且 token 比例可逐字对账。
+ *
+ * - Codex：`codexScenario()` 的那份 rollout，合计 30,800 token（1 会话 / 1 项目）；
+ * - Claude：两个项目、两段会话，合计 61,600 token（45,000 + 16,600）。
+ *
+ * 合计 92,400，Codex 恰好占三分之一 → 最大余数法给出 Claude 67% / Codex 33%。
+ * 成本：Claude 的 sonnet 输入 + 读缓存可定价（约 $0.19）；Codex 的
+ * `gpt-5-codex` 不在快照里 → 「未定价」。
+ *
+ * 时间戳相对 `Date.now()` 生成（今天 / 昨天两条），7 / 30 / 90 天窗口都成立；
+ * 不用写死日期，避免面板在几周后滑出窗外、断言假红。
+ */
+export function crossSourceScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const base = codexScenario(overrides);
+  const now = Date.now();
+  const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+  const assistant = (
+    sessionId: string,
+    cwd: string,
+    timestamp: string,
+    uuid: string,
+    parentUuid: string | null,
+    usage: Record<string, number>
+  ) =>
+    JSON.stringify({
+      type: "assistant",
+      sessionId,
+      cwd,
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp,
+      uuid,
+      parentUuid,
+      isSidechain: false,
+      message: {
+        id: uuid,
+        role: "assistant",
+        model: "claude-sonnet-4-5-20250929",
+        content: [{ type: "text", text: "一轮调用。" }],
+        usage
+      }
+    });
+
+  const claudeApi = [
+    assistant("cross-claude-api", "/repo/claude-api", iso(-2 * 3_600_000), "api-a1", null, {
+      input_tokens: 30_000,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0
+    }),
+    assistant("cross-claude-api", "/repo/claude-api", iso(-26 * 3_600_000), "api-a2", "api-a1", {
+      input_tokens: 10_000,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 5_000
+    })
+  ].join("\n");
+
+  const claudeWeb = [
+    assistant("cross-claude-web", "/repo/claude-web", iso(-4 * 3_600_000), "web-a1", null, {
+      input_tokens: 16_600,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0
+    })
+  ].join("\n");
+
+  return {
+    ...base,
+    files: {
+      ...base.files,
+      [`${HOME}/.claude/projects/-repo-claude-api/cross-claude-api.jsonl`]: claudeApi,
+      [`${HOME}/.claude/projects/-repo-claude-web/cross-claude-web.jsonl`]: claudeWeb
+    }
+  };
+}
+
+/**
  * 默认场景 + 错误夹具会话（/repo/error-demo，两个自然日：API 错误 3 +
  * 工具错误 4 + 一次被排除的 AskUserQuestion 拒绝 + 一条 sidechain 失败）。
  *

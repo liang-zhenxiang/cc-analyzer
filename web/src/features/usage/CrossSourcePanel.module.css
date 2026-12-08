@@ -1,0 +1,436 @@
+/* 跨来源对比（Issue #463）的样式。
+   颜色只从 --chart-1 / --chart-2（及其 -soft）取：这是本图内部的系列顺序，
+   不指代全局品类；不借 --cat-*，不用 --accent 表示来源。 */
+
+/* 容器查询的锚点：面板宽度 <= 720px 时两栏与两组模型各塌成一列。 */
+.root {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.content {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+/* 面板 actions：范围文本 + 估算口径圆点。 */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+/* 份额带 */
+.shareBand {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.sharePercent {
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.shareBasis {
+  flex: 1 1 auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: center;
+}
+
+/* 只有读屏能读到的完整句：视觉上由百分比与条形承担。 */
+.srOnly {
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  white-space: nowrap;
+}
+
+/* 6px 是数据刻度，不是间距；不受 --sp-* 约束。 */
+.shareTrack {
+  display: flex;
+  overflow: hidden;
+  flex: 0 0 100%;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.shareSegment {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 100%;
+}
+
+/* 两段之间留 2px 的 --bg-subtle 缝：用 border 而不是 flex gap，
+   否则 2px 缝会把两段 100% 撑出轨道。深色底上亮色会连成一条，这缝是必要的。 */
+.shareSegment[data-source="claude"] {
+  background: var(--chart-1);
+  border-right: 2px solid var(--bg-subtle);
+}
+
+.shareSegment[data-source="codex"] {
+  background: var(--chart-2);
+}
+
+/* 只有 Codex 时替代份额带的说明句。 */
+.singleNote {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+/* 双源读数 */
+.sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+/* 单来源态：不保留空的 Claude 列，也不画 100% 份额条。 */
+.sidesSingle {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 360px;
+}
+
+.side {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.side + .side {
+  padding-left: var(--sp-4);
+  border-left: 1px solid var(--border);
+}
+
+.sideName {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  font-weight: 600;
+}
+
+.swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-xs);
+}
+
+.swatch[data-source="claude"] {
+  background: var(--chart-1);
+}
+
+.swatch[data-source="codex"] {
+  background: var(--chart-2);
+}
+
+.sideTokens {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tokensUnit {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 500;
+}
+
+.readouts {
+  display: grid;
+  margin: 0;
+  gap: var(--sp-1);
+}
+
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.readoutLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutValue {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.unpriced {
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 趋势 */
+.trend {
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.trendHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+
+.trendTitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.trendMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.trendChart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.trendRowLabel {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+.trendAxisLabel {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+/* 大面积填充只用 -soft：趋势柱是 -soft 填充 + 1px 实色描边。 */
+.barClaude {
+  fill: var(--chart-1-soft);
+  stroke: var(--chart-1);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.barCodex {
+  fill: var(--chart-2-soft);
+  stroke: var(--chart-2);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+/* 按天表 */
+.dayTable summary {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  cursor: pointer;
+}
+
+.dayTable summary:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 90 天时表格会很长：外壳限高、纵向滚动，不把面板撑成两屏。 */
+.dayTableBody {
+  max-height: 240px;
+  overflow: auto;
+}
+
+.dayTableTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.dayTableTable th,
+.dayTableTable td {
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.dayTableTable th:first-child,
+.dayTableTable td:first-child {
+  text-align: left;
+}
+
+.dayTableCaption {
+  padding-bottom: var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+}
+
+/* 模型 */
+.models {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.modelsSingle {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 360px;
+}
+
+.modelColumn {
+  min-width: 0;
+}
+
+.modelHead {
+  margin: 0 0 var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 600;
+}
+
+.modelList {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-1);
+  list-style: none;
+}
+
+.modelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+/* 模型名可省略号，但「未定价」标记不收缩。
+   类名刻意不叫 `modelName`：既有 e2e 用 `span[class*='modelName']` 定位
+   「按模型分布」的行，class 子串撞名会让那条选择器一次选中两个面板。 */
+.modelId {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelMeta {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: var(--sp-1);
+}
+
+.modelShare {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.modelUnpriced {
+  flex: none;
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.modelMore {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 高对比度：半透明 -soft 填充在纯白/纯黑上难以区分，靠行标签 + 加粗描边
+   共同承担；份额条与来源色块补 1px 实色内描边。 */
+[data-contrast="high"] .shareTrack {
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+[data-contrast="high"] .swatch {
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+[data-contrast="high"] .barClaude,
+[data-contrast="high"] .barCodex {
+  stroke-width: 2;
+}
+
+/* 窄容器：两栏与两组模型各塌成一列；趋势随 viewBox 缩放，无横向滚动。 */
+@container (max-width: 720px) {
+  .sides,
+  .models {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .side + .side {
+    padding-top: var(--sp-2);
+    padding-left: 0;
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+}
