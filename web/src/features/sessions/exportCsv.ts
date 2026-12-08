@@ -1,3 +1,4 @@
+import { guardFormula } from "../../lib/csvFormula";
 import { recordSummary } from "./recordSummary";
 import { rowKind } from "./logRows";
 import { recordsForExport, type ExportInput } from "./exportTypes";
@@ -47,11 +48,12 @@ export const CSV_COLUMNS = [
  * write path into someone else's spreadsheet. The mitigation is the OWASP one:
  * a leading apostrophe, which spreadsheets read as "plain text" and hide.
  *
- * It applies only where a formula could start (never to a number column: those
- * are clamped or dropped before escaping), and it is announced to the user in
- * the dialog and in `docs/USAGE.md` rather than silently rewriting values.
+ * The predicate lives in `lib/csvFormula.ts` so this file and the shared
+ * `toCsv` serializer cannot drift apart; it deliberately exempts a bare
+ * leading `-` (`-repo-demo`) while still guarding `-2+3`. It applies only where
+ * a formula could start (never to a number column: those are clamped or dropped
+ * before escaping).
  */
-const FORMULA_START = /^[=+\-@\t\r]/;
 
 /**
  * Minimal quoting: a field is wrapped only when it has to be. Quoting every
@@ -63,7 +65,7 @@ const FORMULA_START = /^[=+\-@\t\r]/;
  * only true if embedded breaks follow the same convention.
  */
 export function csvEscape(value: string): string {
-  const guarded = FORMULA_START.test(value) ? `'${value}` : value;
+  const guarded = guardFormula(value);
   const needsQuotes = /[",\r\n]/.test(guarded) || /^\s|\s$/.test(guarded);
   if (!needsQuotes) return guarded;
   const normalised = guarded.replace(/\r\n|\r|\n/g, CSV_NEWLINE);

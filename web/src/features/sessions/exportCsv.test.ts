@@ -197,9 +197,19 @@ test("defuses spreadsheet formulas before they reach a shared sheet", () => {
   expect(csvEscape("@SUM(A1)")).toBe("'@SUM(A1)");
   expect(csvEscape("+1")).toBe("'+1");
   expect(csvEscape("-2+3")).toBe("'-2+3");
+  expect(csvEscape("-.5")).toBe("'-.5");
+  expect(csvEscape("\t=1+1")).toBe("'\t=1+1");
   // 不加引号规则之外的字段原样保留（前导空格另有引号规则）。
   expect(csvEscape("正常文本")).toBe("正常文本");
   expect(csvEscape("2+3")).toBe("2+3");
+});
+
+test("does not touch a leading dash that cannot start a formula", () => {
+  // 项目目录名 / 摘要里的 `-repo-demo`、单独的 `-` 不是公式；加 `'`
+  // 会让脚本消费到多一个字符的值。
+  expect(csvEscape("-repo-demo")).toBe("-repo-demo");
+  expect(csvEscape("-")).toBe("-");
+  expect(csvEscape("- repo")).toBe("- repo");
 });
 
 test("never prefixes a numeric column with the formula guard", () => {
