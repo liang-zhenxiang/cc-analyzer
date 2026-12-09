@@ -429,3 +429,42 @@ expect(hasLoneSurrogate(label)).toBe(false);       // 被测实现
   结果。否则「扫了 0 个文件也算通过」这类空转会在全绿里躺很久。
 - 这类测试**本地和 CI 都是绿的**，改坏实现也不会有人发现——只有写测试时那一问
   能抓住它，没有自动化门禁能替你发现。
+
+---
+
+## 18. e2e 在负载下抖动：先看失败点落在 `openLab` 还是断言上
+
+**现象**（2026-12-09，Issue #460）：`project-flow.spec.ts` 的 WebKit 用例间歇失败，
+每次失败的用例都不一样：
+
+- 本机按默认 6 workers 跑 `--repeat-each=5`：3 条失败，**全部停在 `openLab` 的
+  `getByRole("tab").click()`**，trace 里是清一色的
+  `waiting for element to be visible, enabled and stable`，30 秒没等到；
+- CI（2 workers）失败的是键盘用例：`data-ribbon-cursor-day` 在 10 秒内 24 次读取
+  全是 `null`，而焦点环已经渲染——说明 `handleFocus` 执行了、游标随后被清掉。
+
+**两个根因，不要混为一谈**：
+
+1. **帧停摆让 Playwright 的可操作性检查超时**。`click` 的「stable」要求元素连续
+   两帧包围盒不变；WebKit 在 CPU 被并行 worker 抢满时帧率会掉到几秒一帧，
+   静态顶栏按钮也可能等十几秒才「稳定」（实测首次点击 5.4s，第二次 30s 内没等到）。
+   修法是给这个 spec 局部放宽预算（`test.describe.configure({ timeout: 90_000 })`，
+   本轮实测最长 55s），并把扫描/首屏的就绪等待提到 30s——**不要动全局超时**。
+2. **聚焦滚入视口会派发多条迟到 scroll**。键盘用例用 Tab 遍历到图表，页面逐段
+   滚动；WebKit 在负载下会把前一个焦点元素的 scroll 事件压到图表 focus 之后
+   才送达。产品侧的「聚焦守卫只吞第一条 scroll」于是被前一条消耗掉，第二条把
+   刚立起来的游标清掉。修法是守卫保持到**用户滚动意图**（wheel / touchmove /
+   pointerdown / PageUp·PageDown）为止，并按滚动位置识别「指针进入前已落地的
+   迟到事件」（位置没变就忽略）。
+
+**判据**：
+
+- 失败形态是**超时 / 属性为 null**，不是数值断言不符（后者才更像真的算错）；
+- 同一份代码重跑可过，失败点在多个用例间漂移；
+- 用 `--workers=2`（CI 同款）复现不出时，用默认并发加压——但也别把加压结果
+  当成产品回归：先读 trace 的失败动作行。
+
+**防复发**：新增依赖几何/焦点的 e2e 时，先给交互一个**可观察的就绪信号**
+（本轮加了 `data-ribbon-ready`，量到真实容器宽度后才出现），而不是「元素可见
+就点」。产品竞态要在组件单测里补一条「多条 scroll / 迟到 scroll」的用例，
+只靠 e2e 重复跑无法稳定证明修好了。
