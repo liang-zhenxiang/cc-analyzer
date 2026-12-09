@@ -160,6 +160,29 @@ describe("渲染与探针契约", () => {
     expect(svg().getAttribute("viewBox")).toBe(`0 0 ${CHART_WIDTH} ${flowChartHeight(5)}`);
   });
 
+  it("量到容器宽度后才标记 data-ribbon-ready（e2e 坐标换算的前置信号）", async () => {
+    // jsdom 的 clientWidth 恒为 0，组件会停在 960 兜底宽度；这里临时给一个真实
+    // 宽度，验证「测量完成」会落成 data-ribbon-ready，且 viewBox 已换成实测宽。
+    const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 1200
+    });
+    try {
+      renderPanel(fiveLanes());
+      await waitFor(() => {
+        expect(svg().getAttribute("data-ribbon-ready")).toBe("");
+      });
+      expect(svg().getAttribute("viewBox")).toBe(`0 0 1200 ${flowChartHeight(5)}`);
+    } finally {
+      if (own) {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", own);
+      } else {
+        delete (HTMLElement.prototype as unknown as { clientWidth?: number }).clientWidth;
+      }
+    }
+  });
+
   it("SVG 摘要是一句可读的话，含项目数、token 与满格刻度", () => {
     renderPanel(fiveLanes());
     const label = screen.getByRole("img", { name: /^项目流量：/ }).getAttribute("aria-label");
@@ -381,28 +404,32 @@ describe("键盘", () => {
     expect(svg().getAttribute("data-ribbon-selected")).toBeNull();
   });
 
-  it("聚焦滚入视口的 scroll 不会清掉刚就位的游标；之后的滚动仍会关闭", () => {
+  it("聚焦滚入视口的多条 scroll 都不会清掉刚就位的游标；用户滚动才关闭", () => {
     renderPanel(fiveLanes());
     const el = group();
     act(() => {
       el.focus();
     });
 
-    // 浏览器在 Tab 聚焦时把元素滚入视口，随后派发一个 scroll（Chromium 下几乎
-    // 紧跟 focus，WebKit 下可能晚一帧）。旧实现会在这里把刚立起来的游标清掉。
+    // 浏览器在 Tab 聚焦时把元素滚入视口，随后派发 scroll（Chromium 下几乎
+    // 紧跟 focus，WebKit 下可能晚一帧甚至拆成多条）。守卫必须吞掉全部——
+    // 只吞第一条会让第二条把刚立起来的游标清掉（CI 键盘用例的失败形态）。
+    fireEvent.scroll(window);
+    fireEvent.scroll(window);
     fireEvent.scroll(window);
     expect(svg().getAttribute("data-ribbon-cursor-day")).toBe(String(DAYS - 1));
     expect(document.querySelector("[data-ribbon-cursor]")).not.toBeNull();
     expect(document.querySelector("[data-ribbon-tooltip]")).not.toBeNull();
 
-    // 守卫只吞第一条：下一条 scroll（无论多久以后）都按既有语义关闭。
+    // 用户发出滚动意图后守卫解除，随后的 scroll 按既有语义关闭。
+    fireEvent.wheel(window, { deltaY: 120 });
     fireEvent.scroll(window);
     expect(svg().getAttribute("data-ribbon-cursor-day")).toBeNull();
     expect(document.querySelector("[data-ribbon-cursor]")).toBeNull();
     expect(document.querySelector("[data-ribbon-tooltip]")).toBeNull();
   });
 
-  it("滚轮 / PageDown 先解除守卫，用户滚动不会被吞", () => {
+  it("滚轮 / PageDown / 指针按下先解除守卫，用户滚动不会被吞", () => {
     const first = renderPanel(fiveLanes());
     act(() => group().focus());
     fireEvent.wheel(window, { deltaY: 120 });
@@ -410,11 +437,40 @@ describe("键盘", () => {
     expect(svg().getAttribute("data-ribbon-cursor-day")).toBeNull();
     first.unmount();
 
-    renderPanel(fiveLanes());
+    const second = renderPanel(fiveLanes());
     act(() => group().focus());
     fireEvent.keyDown(group(), { key: "PageDown" });
     fireEvent.scroll(window);
     expect(svg().getAttribute("data-ribbon-cursor-day")).toBeNull();
+    second.unmount();
+
+    // 拖动滚动条没有 wheel / PageDown 这些先行事件，只有 pointerdown：
+    // 不把 pointerdown 当作滚动意图的话，滚动条拖动会被守卫一直吞掉。
+    renderPanel(fiveLanes());
+    act(() => group().focus());
+    fireEvent.pointerDown(window);
+    fireEvent.scroll(window);
+    expect(svg().getAttribute("data-ribbon-cursor-day")).toBeNull();
+  });
+
+  it("指针进入前已落地、事件迟到的 scroll 不清游标；位置真的变了才关闭", () => {
+    renderPanel(fiveLanes());
+    hoverDay(2);
+    expect(svg().getAttribute("data-ribbon-cursor-day")).toBe("2");
+
+    // WebKit 在负载下会把「指针进入前就已完成的滚动」的 scroll 事件压到
+    // pointermove 之后才派发。位置没变 → 忽略，避免 hover 读数闪断。
+    fireEvent.scroll(window);
+    expect(svg().getAttribute("data-ribbon-cursor-day")).toBe("2");
+    expect(document.querySelector("[data-ribbon-cursor]")).not.toBeNull();
+
+    // 位置真的变了：仍是用户可感知的滚动，照常关闭。
+    const scrolling = document.scrollingElement ?? document.documentElement;
+    scrolling.scrollTop = 120;
+    fireEvent.scroll(scrolling);
+    expect(svg().getAttribute("data-ribbon-cursor-day")).toBeNull();
+    expect(document.querySelector("[data-ribbon-cursor]")).toBeNull();
+    scrolling.scrollTop = 0;
   });
 
   it("live region 报日期、当前河、token 与占比；锁定后含「已锁定」", () => {

@@ -24,15 +24,26 @@ const FLOW_PLOT_RIGHT = 24;
 const FLOW_NAME_RIGHT = 184;
 const FLOW_AXIS_LABEL_ROOM = 28;
 
+/**
+ * WebKit 在 CPU 被并行 worker 抢满时，帧会长时间不产出：Playwright 的 click
+ * 可操作性检查要求元素连续两帧包围盒不变，可能等十几秒才通过（实测首次点击
+ * 用量标签就花了 5.4s，第二次在 30s 内没等到）。CI 用 2 workers，本机默认更
+ * 多，所以给这个文件一整轮的预算，而不是把全局超时调宽（Issue #460）。
+ */
+test.describe.configure({ timeout: 90_000 });
+
+/** 扫描 / 实验室首屏的就绪预算（同 `codex-source.spec.ts` 的 READY）。 */
+const READY = 30_000;
+
 async function openLab(page: Page) {
   await page.goto("/");
   await page.getByRole("tab", { name: "用量总览", exact: true }).click();
-  await expect(page.locator("[data-probe='usage-progress']")).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator("[data-probe='usage-progress']")).toBeVisible({ timeout: READY });
   await page.getByRole("tab", { name: "实验室", exact: true }).click();
   // 等扫描收口成统计口径：扫描中的进度行不写「17 个视角」。
-  await expect(page.getByText(/纳入统计 · 17 个视角/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/纳入统计 · 17 个视角/)).toBeVisible({ timeout: READY });
   await expect(page.locator("[data-probe='lab-view']")).toBeVisible();
-  await expect(page.locator("[data-lab-card]")).toHaveCount(17);
+  await expect(page.locator("[data-lab-card]")).toHaveCount(17, { timeout: READY });
 }
 
 function ribbonCard(page: Page): Locator {
@@ -41,6 +52,15 @@ function ribbonCard(page: Page): Locator {
 
 function ribbonSvg(page: Page): Locator {
   return ribbonCard(page).locator("svg[data-probe='ribbon-chart']");
+}
+
+/**
+ * 等图表量到真实容器宽度。首帧用 960 兜底宽度渲染，此时 viewBox 与 CSS 宽度
+ * 不一致，按它换算鼠标坐标会偏一到两个 band；`data-ribbon-ready` 在测量落地
+ * 后出现，是比「元素可见」更准确的交互前置条件。
+ */
+async function waitForFlowReady(svg: Locator) {
+  await expect(svg).toHaveAttribute("data-ribbon-ready", "");
 }
 
 /**
@@ -88,6 +108,7 @@ test.describe("项目流量 · 有数据", () => {
     await expect(card.getByRole("region", { name: "项目流量" })).toBeVisible();
     await expect(card.locator("[data-probe='lab-ribbon']")).toBeVisible();
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     await expect(card.locator("[data-ribbon-lane]")).toHaveCount(5);
     // y 轴只在第一条河上画「满格 / 0」两个标签——不是每行都画。
@@ -111,6 +132,7 @@ test.describe("项目流量 · 有数据", () => {
     const card = ribbonCard(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
     await svg.scrollIntoViewIfNeeded();
 
     const days = await scopeDays(page);
@@ -169,6 +191,7 @@ test.describe("项目流量 · 有数据", () => {
     const card = ribbonCard(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     const secondKey = await card
       .locator("[data-ribbon-lane]")
@@ -204,6 +227,7 @@ test.describe("项目流量 · 有数据", () => {
     const card = ribbonCard(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     const group = card.locator("[data-ribbon-group]");
     const days = await scopeDays(page);
@@ -271,7 +295,7 @@ test.describe("项目流量 · 空场景", () => {
 
     await page.goto("/");
     await page.getByRole("tab", { name: "用量总览", exact: true }).click();
-    await expect(page.locator("[data-probe='lab-view']")).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator("[data-probe='lab-view']")).toBeVisible({ timeout: READY });
 
     const card = ribbonCard(page);
     await expect(card.locator("[data-ribbon-empty]")).toHaveAttribute(
@@ -295,6 +319,7 @@ test.describe("项目流量 · 130% 字号", () => {
     const card = ribbonCard(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     const fontScale = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue("--font-scale").trim()
@@ -365,6 +390,7 @@ test.describe("项目流量 · 主题", () => {
     const card = ribbonCard(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
     await page.getByRole("button", { name: "切换主题" }).click();
@@ -390,6 +416,7 @@ test.describe("项目流量 · 主题", () => {
     await openLab(page);
     const svg = ribbonSvg(page);
     await expect(svg).toBeVisible();
+    await waitForFlowReady(svg);
 
     await page.getByRole("button", { name: "设置" }).click();
     const contrast = page.getByRole("radiogroup", { name: "界面对比度" });

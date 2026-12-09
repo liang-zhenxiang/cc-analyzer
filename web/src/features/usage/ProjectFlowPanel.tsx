@@ -95,6 +95,37 @@ const TIP_GAP = 8;
 
 type Anchor = { x: number; y: number };
 
+/** 指针进入时记下的一个滚动位置，用来识别迟到的 scroll 事件。 */
+type SeenScroll = { element: Element; top: number; left: number };
+
+/** scroll 事件的滚动目标：window / document 归一到滚动元素。 */
+function scrollTargetOf(event: Event): Element | null {
+  const target = event.target;
+  // jsdom（Vitest）里的 window 全局是代理，`target === window` 不成立，
+  // 但 `target instanceof Window` 成立；真实浏览器两条都成立。
+  const isWindow =
+    target === window || (typeof Window !== "undefined" && target instanceof Window);
+  if (isWindow || target === document) {
+    return document.scrollingElement ?? document.documentElement;
+  }
+  return target instanceof Element ? target : null;
+}
+
+/** 记录 `node` 的整条祖先链（外加文档滚动元素）当前的滚动位置。 */
+function collectSeenScrolls(node: Element): SeenScroll[] {
+  const seen: SeenScroll[] = [];
+  let current: Element | null = node;
+  while (current) {
+    seen.push({ element: current, top: current.scrollTop, left: current.scrollLeft });
+    current = current.parentElement;
+  }
+  const scrolling = document.scrollingElement ?? document.documentElement;
+  if (!seen.some((item) => item.element === scrolling)) {
+    seen.push({ element: scrolling, top: scrolling.scrollTop, left: scrolling.scrollLeft });
+  }
+  return seen;
+}
+
 type EmptyCopy = { title: string; description?: string };
 
 function shareOf(value: number, total: number): string {
@@ -255,6 +286,12 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
   const lanes = flow.lanes;
 
   const [containerWidth, setContainerWidth] = useState(FLOW_FALLBACK_WIDTH);
+  /**
+   * 是否已经量到真实容器宽度。首帧用 960 兜底渲染，此时 viewBox 与 CSS 宽度
+   * 不一致，按它换算的日期会偏——e2e 需要一条可观察的「可以换算坐标」信号，
+   * 所以把「测量完成」落成 `data-ribbon-ready`。
+   */
+  const [measured, setMeasured] = useState(false);
   const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [cursorDay, setCursorDay] = useState<number | null>(null);
@@ -277,15 +314,29 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
    * - WebKit 在 focus 之后才应用滚动，scroll 事件最晚可晚一帧（实测 >100ms），
    *   会晚于下一帧的 rAF 回调。
    *
-   * 所以守卫不设时间兜底（一帧后自动解除会被 WebKit 的迟到事件绕过），只由事件
-   * 解除：守卫生效期间收到第一条 scroll 就吞掉它并**立即解除**；滚轮 / 触摸 /
-   * PageUp·PageDown 这些「用户要自己滚动」的输入会在各自的 scroll 事件之前解除
-   * 守卫。这样聚焦滚入视口无论多晚到达都被吞掉，而有输入信号的用户滚动不会被吞。
+   * 所以守卫不设时间兜底（一帧后自动解除会被 WebKit 的迟到事件绕过），只由
+   * 「用户滚动意图」解除：滚轮 / 触摸 / 滚动条按下（pointerdown）/
+   * PageUp·PageDown 这些输入会在各自的 scroll 事件之前解除守卫。
    *
-   * 剩余盲区：没有前置输入信号的滚动（拖动滚动条、程序化滚动）若恰好是聚焦后的
-   * 第一条 scroll，会被吞一次；这是「不依赖帧时序」的代价，第二次起照常关闭。
+   * 守卫**不按第一条 scroll 解除**：一次聚焦滚入视口在 WebKit 下可能派发多条
+   * scroll（分帧送达、或同一滚动被拆成多次通知），只吞第一条会让第二条把刚立
+   * 起来的游标清掉。守卫生效期间吞掉所有 scroll，直到出现用户滚动意图为止。
+   *
+   * 剩余盲区：没有前置输入信号的滚动（程序化滚动）若发生在聚焦之后，会被一并
+   * 吞掉；这是「不依赖帧时序」的代价，用户一旦滚轮 / 触摸 / 拖动滚动条即恢复。
    */
   const focusScrollGuardRef = useRef(false);
+
+  /**
+   * 指针进入时各滚动祖先的位置快照。用于识别**迟到的 scroll 事件**：滚动已经在
+   * 指针进入前发生并落地，但 WebKit 在负载下可能把事件压到 pointermove 之后才派发。
+   * 这种事件不代表「图表刚被滚走」，关闭游标只会让 hover 读数闪烁，所以按位置
+   * 比对——位置没变就忽略。
+   *
+   * 用户一旦发出滚动意图（wheel / touchmove / pointerdown），快照作废，后续
+   * scroll 一律按真实滚动处理。
+   */
+  const pointerScrollSeenRef = useRef<SeenScroll[] | null>(null);
 
   // 容器实测宽度：1 用户单位 = 1 CSS px，河道高度与字号在宽窗口不会放大。
   // 首帧与 jsdom 用兜底宽度；没有 ResizeObserver 时退回「挂载量一次」。
@@ -293,7 +344,10 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
     if (!wrapEl) return;
     const measure = () => {
       const width = wrapEl.clientWidth;
-      if (width > 0) setContainerWidth(width);
+      if (width > 0) {
+        setContainerWidth(width);
+        setMeasured(true);
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -330,39 +384,52 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
   useEffect(() => {
     if (cursorDay === null) return;
     const close = () => {
-      // 聚焦把元素滚入视口引来的一次滚动不是用户滚动：吞掉这一次并立即解除，
-      // 不依赖 scroll 与其它事件的先后——见守卫注释。
-      if (focusScrollGuardRef.current) {
-        focusScrollGuardRef.current = false;
-        return;
-      }
       setCursorDay(null);
       setPointer(null);
       setHoveredRow(null);
     };
-    window.addEventListener("scroll", close, { capture: true, passive: true });
+    const onScroll = (event: Event) => {
+      // 聚焦把元素滚入视口引来的滚动不是用户滚动：守卫生效期间全部吞掉（可能
+      // 不止一条），直到用户发出滚动意图——见守卫注释。
+      if (focusScrollGuardRef.current) return;
+      // 位置没变：这是指针进入之前就已经落地的滚动，事件只是迟到（WebKit 在
+      // 负载下会晚于 pointermove 派发）。关闭游标只会让 hover 读数闪一下。
+      const target = scrollTargetOf(event);
+      const seen = pointerScrollSeenRef.current;
+      if (target && seen) {
+        const match = seen.find((item) => item.element === target);
+        if (match && match.top === target.scrollTop && match.left === target.scrollLeft) {
+          return;
+        }
+      }
+      close();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     window.addEventListener("resize", close);
     return () => {
-      window.removeEventListener("scroll", close, { capture: true });
+      window.removeEventListener("scroll", onScroll, { capture: true });
       window.removeEventListener("resize", close);
     };
   }, [cursorDay]);
 
-  // 用户一旦做出「要自己滚动」的输入，就先解除聚焦守卫——这些事件都早于各自
-  // 的 scroll 事件，随后到达的 scroll 按既有语义关闭游标与浮层。
+  // 用户一旦做出「要自己滚动」的输入，就先解除聚焦守卫、作废迟到滚动快照——
+  // 这些事件都早于各自的 scroll 事件，随后到达的 scroll 按既有语义关闭游标与浮层。
   useEffect(() => {
     const release = () => {
       focusScrollGuardRef.current = false;
+      pointerScrollSeenRef.current = null;
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "PageDown" || event.key === "PageUp") release();
     };
     window.addEventListener("wheel", release, { capture: true, passive: true });
     window.addEventListener("touchmove", release, { capture: true, passive: true });
+    window.addEventListener("pointerdown", release, { capture: true, passive: true });
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("wheel", release, { capture: true });
       window.removeEventListener("touchmove", release, { capture: true });
+      window.removeEventListener("pointerdown", release, { capture: true });
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, []);
@@ -450,6 +517,17 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
 
   function handlePointerMove(event: ReactPointerEvent<SVGSVGElement>) {
     if (!geometry) return;
+    // 指针落点先记下滚动位置：稍后若收到 scroll 事件，用位置是否变化判断它是不是
+    // 「指针进入前就已发生、只是迟到送达」的那一次。
+    const seen = pointerScrollSeenRef.current;
+    if (seen) {
+      for (const item of seen) {
+        item.top = item.element.scrollTop;
+        item.left = item.element.scrollLeft;
+      }
+    } else {
+      pointerScrollSeenRef.current = collectSeenScrolls(event.currentTarget);
+    }
     setTipSuppressed(false);
     const rect = event.currentTarget.getBoundingClientRect();
     const scaleX = rect.width > 0 ? chartWidth / rect.width : 1;
@@ -488,11 +566,12 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
     setPointer(null);
     setHoveredRow(null);
     setTipSuppressed(false);
+    pointerScrollSeenRef.current = null;
   }
 
   /**
    * 在聚焦事件里同步布防（不能放进 effect：effect 可能晚于浏览器排入的滚动事件）。
-   * 由第一条 scroll 或用户滚动输入解除，理由与实测时间线见 `focusScrollGuardRef`。
+   * 由用户滚动输入解除，理由与实测时间线见 `focusScrollGuardRef`。
    */
   function armFocusScrollGuard() {
     focusScrollGuardRef.current = true;
@@ -522,6 +601,7 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
     setHoveredRow(null);
     // 焦点离开后不再有「聚焦引起的滚动」需要吞。
     focusScrollGuardRef.current = false;
+    pointerScrollSeenRef.current = null;
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -687,6 +767,7 @@ export function ProjectFlowPanel({ inputs, days, now }: Props) {
               role="img"
               aria-label={summaryAria}
               data-probe="ribbon-chart"
+              data-ribbon-ready={measured ? "" : undefined}
               data-ribbon-max={flow.max}
               data-ribbon-selected={selectedKey ?? undefined}
               data-ribbon-cursor-day={cursorIndex ?? undefined}
