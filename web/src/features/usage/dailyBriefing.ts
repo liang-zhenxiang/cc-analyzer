@@ -1,5 +1,5 @@
 import { formatClock, formatTokenCount } from "../../lib/format";
-import type { AnomalyDay } from "./anomalyDays";
+import { anomalyHeadline, type AnomalyDay } from "./anomalyDays";
 import type { LimitForecast } from "./limitForecast";
 import type { WeeklyDigest } from "./weeklyDigest";
 
@@ -148,11 +148,10 @@ function anomalyItem(anomalies: readonly AnomalyDay[], now: number): Candidate |
   }
   if (newest === null) return null;
   const z = newest.day.z as number;
-  const sign = z >= 0 ? "+" : "";
   return {
     id: `anomaly-${newest.day.date}`,
     kind: "anomaly",
-    headline: `${newest.day.date.slice(5)} 用量异常（${sign}${z.toFixed(1)}σ）`,
+    headline: anomalyHeadline(newest.day.date, z),
     detail: `当日 ${formatTokenCount(newest.day.tokens)} token`,
     target: targetOf.anomaly
   };

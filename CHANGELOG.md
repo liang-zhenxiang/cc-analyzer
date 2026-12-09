@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **异常日主动提醒**：用量页发现最近一个已完成的陡升异常日（相对前 7 天均值 |z| ≥ 2 且为 spike）时，通过越线提醒同一通道主动提醒一次——前台 toast、后台系统通知，失败降级沿用原有逻辑。只回看昨天与前天，今天数据未完成不参与判定；同一日期只提醒一次（localStorage 记日期 key），首次打开不会把更早的异常翻出来补发。它依赖会话扫描，因此只在用量页挂载期间评估；不新增设置项，也不改变任何统计口径（Issue #471）。
+
 ## [0.59.0] - 2026-12-09
 
 本轮主题：**两个来源，各算各的账**——并排看清 Claude 与 Codex 的消耗，同时修掉把 Codex 用量算进 Claude 套餐窗口的错误。

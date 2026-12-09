@@ -1,0 +1,57 @@
+import { useEffect, useRef } from "react";
+import type { AnomalyDay } from "./anomalyDays";
+import {
+  anomalyAlertMessage,
+  markAnomalyAlerted,
+  pickAnomalyAlert,
+  readAnomalyAlertedDates
+} from "./anomalyAlerts";
+import { useAlertDelivery } from "./limitAlertDelivery";
+
+/**
+ * 异常日主动提醒（Issue #471）。
+ *
+ * 评估时机与边界（见 Issue 与 `anomalyAlerts.ts`）：
+ * - **依赖用量页的会话扫描结果**：每日 token 只存在于扫描输入里，应用级官方
+ *   读数通道（`LimitAlertWatcher`）拿不到它，所以只在用量页挂载期间评估。
+ *   离开用量页就没有这份数据，这是刻意取舍，不是漏掉的后台能力。
+ * - 不新增设置项：复用越线提醒的通道；嫌吵的话后续再给开关。
+ * - `ready` 用来等扫描落定。扫描中途的每日序列缺天，拿它算 z 会把「还没
+ *   读到」误当成「那天没用量」，从而造出假 spike。
+ */
+
+export const ANOMALY_SYSTEM_TITLE = "CC Analyzer · 异常提醒";
+
+export function useAnomalyAlerts({
+  anomalies,
+  now,
+  ready
+}: {
+  /** 与晨报同一份按天序列（全部 token 口径）。 */
+  anomalies: readonly AnomalyDay[];
+  /** 当前时刻；随用量页 30 秒读数 tick 更新，跨天时会重新评估。 */
+  now: number;
+  /** 扫描是否已落定。false 时不评估，避免用残缺数据判定异常。 */
+  ready: boolean;
+}): void {
+  const deliver = useAlertDelivery();
+  // 本次挂载内已投递的日期：即便 localStorage 写入失败（去重落盘无效），
+  // 也不会随 30 秒 tick 把同一天反复推给用户。
+  const deliveredRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!ready) return;
+    const alerted = readAnomalyAlertedDates();
+    for (const date of deliveredRef.current) alerted.add(date);
+    const alert = pickAnomalyAlert(anomalies, now, alerted);
+    if (alert === null) return;
+    deliveredRef.current.add(alert.date);
+    deliver([
+      {
+        title: ANOMALY_SYSTEM_TITLE,
+        message: anomalyAlertMessage(alert),
+        mark: () => markAnomalyAlerted(alert.date, now)
+      }
+    ]);
+  }, [anomalies, now, ready, deliver]);
+}

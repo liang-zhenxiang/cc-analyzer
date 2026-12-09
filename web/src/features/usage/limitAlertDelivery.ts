@@ -5,24 +5,38 @@ import { useNotifications } from "../../app/NotificationProvider";
 import { limitAlertMessage, markAlerted, type LimitAlert } from "./limitAlerts";
 
 /**
- * 越线提醒的**投递层**（Issue #436 修复）。
+ * 提醒的**投递层**（Issue #436 修复；Issue #471 抽出通用入口）。
  *
- * 应用级官方 watcher 与页面级本地兜底共用这一份：同一套通道选择、同一套
- * 已提醒 key 落盘、同一套失败降级。两份实现迟早会漂移——例如一处写了
- * `markAlerted` 另一处忘了，就会在页面切进来时补发第二条。
+ * 应用级官方 watcher、页面级本地兜底与异常日提醒共用这一份：同一套通道选择、
+ * 同一套「先落盘再通知」、同一套失败降级。几份实现迟早会漂移——例如一处写了
+ * 去重落盘另一处忘了，就会在页面切进来时补发第二条。
  *
  * 通道选择：
  * - 前台（`document.visibilityState === "visible"`）：只发应用内 toast；
  * - 后台：发系统通知；插件不可用 / 权限被拒时退回 toast，并只解释一次
  *   「如何手动开启」，之后不再尝试（`systemFailureNotified` 是模块级的：
- *   两个投递调用点共享同一次解释）。
+ *   所有投递调用点共享同一次解释）。
+ *
+ * 通用入口只认「标题 + 文案 + 落盘动作」，不认窗口 / 日期这类领域身份；
+ * 领域层自己决定去重键（限额用 `windowKey`，异常日用日期）。
  */
 
-const SYSTEM_TITLE = "CC Analyzer · 限额提醒";
+const LIMIT_SYSTEM_TITLE = "CC Analyzer · 限额提醒";
+
+export type AlertDeliveryRequest = {
+  /** 系统通知标题；前台 toast 不展示标题，但保持两通道同源。 */
+  title: string;
+  message: string;
+  /**
+   * 发送前执行去重落盘。同步、不得抛错（领域层的写入函数自己兜住）；
+   * 先落盘再去通知：即便通知发送失败，同一件事也不该在下一拍重来。
+   */
+  mark: () => void;
+};
 
 /**
- * 模块级而不是每个 hook 实例一份：官方 watcher 与页面 hook 是两个组件，
- * 权限失败的解释只该出现一次。测试用 `resetLimitAlertDeliveryForTest` 清空。
+ * 模块级而不是每个 hook 实例一份：多个调用点是不同组件，权限失败的解释
+ * 只该出现一次。测试用 `resetLimitAlertDeliveryForTest` 清空。
  */
 let systemFailureNotified = false;
 
@@ -32,47 +46,65 @@ export function resetLimitAlertDeliveryForTest(): void {
 
 async function sendSystemNotification(
   bridge: NotifyBridge,
+  title: string,
   message: string
 ): Promise<void> {
   if (!(await bridge.ensurePermission())) {
     throw new Error("通知权限被拒绝");
   }
-  await bridge.send(SYSTEM_TITLE, message);
+  await bridge.send(title, message);
 }
 
-export function useLimitAlertDelivery(): (
-  alerts: readonly LimitAlert[],
-  now: number
-) => void {
+export function useAlertDelivery(): (alerts: readonly AlertDeliveryRequest[]) => void {
   const notifyBridge = useNotifyBridge();
   const { notify } = useNotifications();
 
   return useCallback(
-    (alerts, now) => {
+    (alerts) => {
       if (alerts.length === 0) return;
       const foreground = document.visibilityState === "visible";
 
       for (const alert of alerts) {
-        // 先落盘再去通知：即便通知发送失败，同一个窗口也不该在下一拍重来。
-        // 官方 watcher 与页面 hook 读写同一份 key 集合，先写者胜。
-        markAlerted(alert.windowKey, now);
-        const message = limitAlertMessage(alert);
+        // 先落盘再去通知：即便通知发送失败，同一件事也不该在下一拍重来。
+        // 各调用点读写各自的身份集合，先写者胜。
+        alert.mark();
 
         if (foreground || !notifyBridge || systemFailureNotified) {
-          notify(message, "warning");
+          notify(alert.message, "warning");
           continue;
         }
 
-        void sendSystemNotification(notifyBridge, message).catch(() => {
+        void sendSystemNotification(notifyBridge, alert.title, alert.message).catch(() => {
           if (systemFailureNotified) return;
           systemFailureNotified = true;
           notify(
-            `${message}。系统通知不可用，请在系统设置的「通知」中允许 CC Analyzer。`,
+            `${alert.message}。系统通知不可用，请在系统设置的「通知」中允许 CC Analyzer。`,
             "error"
           );
         });
       }
     },
     [notifyBridge, notify]
+  );
+}
+
+/** 限额越线提醒的领域入口：保留原有 `(alerts, now)` 契约与文案。 */
+export function useLimitAlertDelivery(): (
+  alerts: readonly LimitAlert[],
+  now: number
+) => void {
+  const deliver = useAlertDelivery();
+
+  return useCallback(
+    (alerts, now) => {
+      deliver(
+        alerts.map((alert) => ({
+          title: LIMIT_SYSTEM_TITLE,
+          message: limitAlertMessage(alert),
+          mark: () => markAlerted(alert.windowKey, now)
+        }))
+      );
+    },
+    [deliver]
   );
 }
