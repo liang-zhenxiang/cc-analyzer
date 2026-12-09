@@ -2809,6 +2809,77 @@ mod gui_probe {
         )
     }
 
+    /// 通用按钮扫描的「找目标」片段，`click_target_js` 与
+    /// `click_target_present_js` **共用同一份**：一边负责点击、一边负责等待，
+    /// 若各写一份，匹配语义一旦漂移，等待就会与实际点击脱节（等到了却点不着，
+    /// 或反之）。
+    ///
+    /// 三个作用域、三种可访问名来源（`aria-label` / `title` / 归一化可见文本），
+    /// 全部按**精确**相等匹配。
+    const GENERIC_TARGET_FINDER_JS: &str = r#"function findTarget(wanted) {
+  var scopes = [
+    document.querySelectorAll('[role="tablist"] button'),
+    document.querySelectorAll('button'),
+    /* 会话条目（#209 起）的本体是 `role="button"` 的 <div>，**不再是 <button>**
+       ——出血点徽章得是真按钮，而按钮不能嵌按钮，所以外层降级成 role=button。
+       只看 `button` 的旧扫描因此一条都选不到「点标题打开会话」的目标：门禁里
+       `/repo/demo` 那一步静默落空，后面「导出 / 上下文 / 改动」与记录表、会话行
+       的覆盖判定跟着整片红。锚点与 web/e2e/selectors.ts 的 SESSION_ITEM_SELECTOR
+       （`[role="button"][title]:has(strong)`）同一形态：这里同样要 `[title]`，
+       少了它会把工具栏那颗 IconButton 也卷进候选。 */
+    document.querySelectorAll('[role="button"][title]')
+  ];
+  for (var s = 0; s < scopes.length; s++) {
+    var buttons = scopes[s];
+    for (var i = 0; i < buttons.length; i++) {
+      var el = buttons[i];
+      var candidates = [
+        el.getAttribute('aria-label'),
+        el.getAttribute('title'),
+        (el.textContent || '').replace(/\s+/g, ' ').trim()
+      ];
+      if (candidates.indexOf(wanted) >= 0) {
+        return el;
+      }
+    }
+  }
+  return null;
+}"#;
+
+    /// 点击**前**判断目标是否已经出现：找到返回 `"1"`，找不到返回 `"0"`。
+    ///
+    /// 有些按钮在数据解析完成前根本不渲染（会话头的「导出」由 `parsed` 决定，
+    /// 见 `web/src/features/sessions/SessionHeader.tsx`）；冷解析时门禁的点击会
+    /// 早于按钮出现，而 `click_target_js` 找不到目标时只打一行 warn 就静默落空
+    /// ——随后探针自然找不到浮层，表现为假红。采集循环用这个脚本先等目标出现。
+    ///
+    /// 只有普通按钮目标与 `点选=<选择器>` 需要等；其余动作形式（`设置=开`、
+    /// `字号=`、`对比度=`、`视图=`、`滚动=`）的目标出现时机稳定，返回 `None`。
+    pub(super) fn click_target_present_js(target: &str) -> Option<String> {
+        if settings_target(target).is_some()
+            || font_scale_target(target).is_some()
+            || contrast_target(target).is_some()
+            || view_target(target).is_some()
+            || scroll_target(target).is_some()
+        {
+            return None;
+        }
+        if let Some(selector) = click_query_target(target) {
+            let escaped = js_string(selector);
+            return Some(format!(
+                r#"(function () {{ return document.querySelector("{escaped}") ? '1' : '0'; }})();"#
+            ));
+        }
+        let escaped = js_string(target);
+        Some(format!(
+            r#"(function () {{
+  var wanted = "{escaped}";
+{GENERIC_TARGET_FINDER_JS}
+  return findTarget(wanted) ? '1' : '0';
+}})();"#
+        ))
+    }
+
     /// `设置=开`、`字号=<档位>`、`滚动=<选择器>`、`点选=<选择器>` 与 `视图=<名>`
     /// 不是「点一个已有按钮」，各走各的动作。
     pub(super) fn click_target_js(target: &str) -> String {
@@ -2834,33 +2905,12 @@ mod gui_probe {
         format!(
             r#"(function () {{
   var wanted = "{escaped}";
-  var scopes = [
-    document.querySelectorAll('[role="tablist"] button'),
-    document.querySelectorAll('button'),
-    /* 会话条目（#209 起）的本体是 `role="button"` 的 <div>，**不再是 <button>**
-       ——出血点徽章得是真按钮，而按钮不能嵌按钮，所以外层降级成 role=button。
-       只看 `button` 的旧扫描因此一条都选不到「点标题打开会话」的目标：门禁里
-       `/repo/demo` 那一步静默落空，后面「导出 / 上下文 / 改动」与记录表、会话行
-       的覆盖判定跟着整片红。锚点与 web/e2e/selectors.ts 的 SESSION_ITEM_SELECTOR
-       （`[role="button"][title]:has(strong)`）同一形态：这里同样要 `[title]`，
-       少了它会把工具栏那颗 IconButton 也卷进候选。 */
-    document.querySelectorAll('[role="button"][title]')
-  ];
-  for (var s = 0; s < scopes.length; s++) {{
-    var buttons = scopes[s];
-    for (var i = 0; i < buttons.length; i++) {{
-      var el = buttons[i];
-      var candidates = [
-        el.getAttribute('aria-label'),
-        el.getAttribute('title'),
-        (el.textContent || '').replace(/\s+/g, ' ').trim()
-      ];
-      if (candidates.indexOf(wanted) >= 0) {{
-        el.click();
-        console.log('gui-capture: 已点击 ' + wanted);
-        return;
-      }}
-    }}
+{GENERIC_TARGET_FINDER_JS}
+  var el = findTarget(wanted);
+  if (el) {{
+    el.click();
+    console.log('gui-capture: 已点击 ' + wanted);
+    return;
   }}
   console.warn('gui-capture: 找不到目标 ' + wanted);
 }})();"#
@@ -3083,6 +3133,49 @@ mod gui_probe {
             let js = click_target_js("/repo/demo");
             assert!(js.contains(r#"[role="button"][title]"#));
             assert!(js.contains("SESSION_ITEM_SELECTOR") || js.contains("出血点徽章"));
+        }
+
+        #[test]
+        fn the_presence_check_uses_the_same_scan_as_the_generic_click() {
+            let js = click_target_present_js("/repo/demo").expect("普通目标应有存在性脚本");
+            // 三作用域与精确匹配语义必须与点击脚本同源（共用 findTarget 片段）。
+            assert!(js.contains(r#"[role="tablist"] button"#));
+            assert!(js.contains("querySelectorAll('button')"));
+            assert!(js.contains(r#"[role="button"][title]"#));
+            assert!(js.contains("aria-label"));
+            assert!(js.contains("title"));
+            assert!(js.contains("textContent"));
+            assert!(js.contains("candidates.indexOf(wanted) >= 0"));
+            assert!(js.contains("return findTarget(wanted) ? '1' : '0'"));
+            // 存在性检查只求值、不点击——等待阶段不能有副作用。
+            assert!(!js.contains(".click()"));
+            // 与点击脚本共用同一份 findTarget 定义，避免两处漂移。
+            assert!(click_target_js("/repo/demo").contains("function findTarget(wanted)"));
+        }
+
+        #[test]
+        fn the_presence_check_for_a_selector_target_queries_it() {
+            let js = click_target_present_js("点选=[data-probe='compact-event-2']")
+                .expect("点选= 目标应有存在性脚本");
+            assert!(js.contains("document.querySelector(\"[data-probe='compact-event-2']\")"));
+            assert!(js.contains("? '1' : '0'"));
+            // 选择器里的引号同样要转义，否则字面量会提前结束。
+            let quoted =
+                click_target_present_js("点选=[data-x=\"q\"]").expect("点选= 目标应有存在性脚本");
+            assert!(quoted.contains(r#"document.querySelector("[data-x=\"q\"]")"#));
+        }
+
+        #[test]
+        fn action_targets_are_not_waited_for() {
+            // 这些动作的目标出现时机稳定，不纳入点击前等待。
+            assert!(click_target_present_js("设置=开").is_none());
+            assert!(click_target_present_js("字号=130%").is_none());
+            assert!(click_target_present_js("对比度=高").is_none());
+            assert!(click_target_present_js("视图=用量").is_none());
+            assert!(click_target_present_js("滚动=main").is_none());
+            // 普通目标与点选目标则必须产出脚本。
+            assert!(click_target_present_js("/repo/demo").is_some());
+            assert!(click_target_present_js("点选=main").is_some());
         }
 
         #[test]
@@ -3441,6 +3534,18 @@ mod gui_capture {
     /// 而回调侧按 NSString 读——照数字比会永远等不到（第一版就栽在这）。
     const READY_JS: &str = "String(document.querySelectorAll('[data-probe-pending]').length)";
 
+    /// 点击前等目标出现的上限与轮询间隔。
+    ///
+    /// 有些按钮在会话解析完成前根本不渲染（会话头的「导出」由 `parsed` 决定），
+    /// 而点击脚本找不到目标时只打一行 warn 就静默落空——冷解析时点击早于按钮
+    /// 出现，探针随后自然找不到浮层，表现为**假红**；命中缓存时又会通过。
+    /// 15s 与 `PDF_TIMEOUT_MS` 同量级，覆盖真机一轮冷解析；100ms 足够灵敏，
+    /// 又不至于把主线程刷爆。
+    const TARGET_TIMEOUT_MS: u64 = 15_000;
+    const TARGET_POLL_MS: u64 = 100;
+    /// 等超过这么久才打一行日志：正常渲染只要几十毫秒，不必刷屏。
+    const TARGET_SLOW_MS: u128 = 1_000;
+
     /// 探针求值前的二次就绪门（Issue #436 真机回归）：用量快照入口若在场，
     /// 必须可点再求值。取图与探针之间隔着一次异构的 `createPDF` 写盘；扫描
     /// 可能在这段时间里开始或还没收尾。截图是门后那一帧，探针必须是同一
@@ -3498,6 +3603,11 @@ mod gui_capture {
                     );
                     return;
                 }
+                // 点击前先等**这次点击的目标**出现（有限等待）：部分按钮（如会话头
+                // 「导出」）在会话解析完成前不渲染，点击脚本找不到目标时只会静默
+                // 落空。它和 `wait_until_ready` 不是一回事——后者等的是页面上没有
+                // 进行中标记。超时也照常点击，让原有断言去判真正的缺陷。
+                wait_for_click_target(&webview, start, tab);
                 // `点选=<选择器>` 与 `视图=<名>` 走带回执的 evaluateJavaScript
                 // （同探针通道）：eval() 是单向投递，脚本若被丢弃无从得知——真机上
                 // 点选压缩事件 chip 曾整段静默失效（chip 全程 aria-pressed=false），
@@ -3726,6 +3836,41 @@ mod gui_capture {
                 return;
             }
             std::thread::sleep(Duration::from_millis(READY_POLL_MS));
+        }
+    }
+
+    /// 点击前等目标出现（有限等待）。超时也照常点击——等待只抹平「点击早于
+    /// 渲染」的时序缺口，真正的产品缺陷仍由后续取证与断言判出。
+    ///
+    /// 只有普通按钮目标与 `点选=` 目标需要等；动作类目标返回 `None`，直接跳过。
+    fn wait_for_click_target(webview: &tauri::Webview, start: Instant, target: &str) {
+        let Some(present_js) = click_target_present_js(target) else {
+            return;
+        };
+        let began = Instant::now();
+        let deadline = began + Duration::from_millis(TARGET_TIMEOUT_MS);
+        loop {
+            if let Some(value) = evaluate_string(webview, &present_js) {
+                if value.trim() == "1" {
+                    let waited = began.elapsed().as_millis();
+                    if waited >= TARGET_SLOW_MS {
+                        println!(
+                            "gui-capture: [+{}ms] 「{target}」等待目标出现用了 {waited}ms",
+                            start.elapsed().as_millis()
+                        );
+                    }
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                eprintln!(
+                    "gui-capture: [+{}ms] 「{target}」等了 {}ms 目标仍未出现，照常点击（由后续断言判定）",
+                    start.elapsed().as_millis(),
+                    TARGET_TIMEOUT_MS
+                );
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(TARGET_POLL_MS));
         }
     }
 
