@@ -27,6 +27,16 @@ export type AnomalyDay = {
   kind: AnomalyKind;
 };
 
+/**
+ * 异常日的中文短句：「12-07 用量异常（+4.8σ）」。
+ *
+ * 晨报（dailyBriefing）与主动提醒（anomalyAlerts）共用这一句——两处各写一份
+ * 迟早会漂移，而用户同时看得到两处。符号与一位小数是晨报既有口径，不改。
+ */
+export function anomalyHeadline(date: string, z: number): string {
+  const sign = z >= 0 ? "+" : "";
+  return `${date.slice(5)} 用量异常（${sign}${z.toFixed(1)}σ）`;
+}
 
 export const NEIGHBOUR_DAYS = 7;
 export const MIN_NEIGHBOURS = 2;

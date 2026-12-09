@@ -225,6 +225,18 @@ export function addLocalDays(dayStart: number, days: number): number {
 }
 
 /**
+ * `YYYY-MM-DD` label for a **local** calendar day. The trend/anomaly models key
+ * days by this label, so it must not go through `toISOString()` (UTC) — a
+ * record at 00:30 local would otherwise be attributed to the previous day.
+ */
+export function isoDayOf(ts: number): string {
+  const date = new Date(ts);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
+}
+
+/**
  * Short axis label for a day key, e.g. `9/28`. The slash is deliberate: the
  * dashboard's other axis is wall-clock (`18:05`, a billing window's start), and
  * `9-28` next to it reads like a score rather than a date.

@@ -12,6 +12,7 @@ import type { SessionMeta } from "../sessions/metadataCache";
 import { useBillingReadouts } from "./billingReadouts";
 import { useOfficialLimits } from "./useOfficialLimits";
 import { useLimitAlerts } from "./useLimitAlerts";
+import { useAnomalyAlerts } from "./useAnomalyAlerts";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 import { csvFileName } from "./csvExport";
 import { ProvenanceBadge } from "./ProvenanceBadge";
@@ -71,6 +72,7 @@ import {
   aggregateRange,
   dayStartOf,
   formatDayLabel,
+  isoDayOf,
   OTHER_LABEL,
   totalsSum,
   type UsageTotals
@@ -347,14 +349,6 @@ const CLASS_ITEMS: SegmentedItem<TokenClass>[] = TOKEN_CLASSES.map((option) => (
 
 function tokenClassValue(totals: UsageTotals, tokenClass: TokenClass): number {
   return tokenClass === "total" ? totalsSum(totals) : totals[tokenClass];
-}
-
-/** 本地日历日 `YYYY-MM-DD`：趋势模型按「天」解析日期，不接受 `M/D` 短标签。 */
-function isoDayOf(ms: number): string {
-  const date = new Date(ms);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
-    date.getDate()
-  ).padStart(2, "0")}`;
 }
 
 export function UsageOverviewPage({
@@ -724,6 +718,14 @@ export function UsageOverviewPage({
     () => buildAnomalyDays(totalTrendDays),
     [totalTrendDays]
   );
+  // 异常日主动提醒（Issue #471）：与晨报共用同一份异常序列与同一句文案，
+  // 但只在用量页挂载时评估——每日 token 依赖会话扫描，应用级通道拿不到。
+  // 等 `scanning` 落定再判断，避免把「还没读到」当成「那天没用」。
+  useAnomalyAlerts({
+    anomalies: briefingAnomalies,
+    now: readouts.now,
+    ready: !scanning
+  });
   // 周战报卡自己会再算一遍（同一份 inputs、同一个 now）；这里按同一口径重算，
   // 不把面板的内部 memo 提成跨组件状态——两处都纯函数，重复的只是 O(记录数)。
   const briefingDigest = useMemo(
