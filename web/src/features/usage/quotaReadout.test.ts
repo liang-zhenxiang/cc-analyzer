@@ -4,7 +4,7 @@ import type { SessionRecord } from "../sessions/types";
 import { BILLING_WINDOW_MS, clusterBillingBlocks, currentBlock } from "./billingWindow";
 import { totalsSum, type UsageSessionInput } from "./usageAggregations";
 import { weeklyWindow } from "./weeklyWindow";
-import { buildTrayReadout, recentSessionsFor, TRAY_LOOKBACK_MS } from "./quotaReadout";
+import { buildTrayReadout, recentSessionsFor, rollingTokens, TRAY_LOOKBACK_MS } from "./quotaReadout";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -180,5 +180,90 @@ describe("buildTrayReadout", () => {
     expect(readout.block?.percent).toBe(25);
     expect(readout.alertThreshold).toBe(80);
     expect((readout.block?.percent ?? 0) >= readout.alertThreshold).toBe(false);
+  });
+});
+
+describe("rollingTokens", () => {
+  it("只统计 (now − window, now] 内带 usage 的记录", () => {
+    const records = [
+      rec(NOW - 5 * HOUR, 1), // 边界：5 小时整点不含在内
+      rec(NOW - 5 * HOUR + 1, 10),
+      rec(NOW, 20),
+      rec(NOW + 1, 40), // 未来记录不算
+      {
+        id: "no-usage",
+        kind: "user",
+        timestamp: NOW - HOUR
+      } as unknown as SessionRecord
+    ];
+
+    expect(rollingTokens(records, NOW, 5 * HOUR)).toBe(30);
+    // 7 天窗口的起点不同：NOW − 5h 那条落在窗内，所以合计是 31。
+    expect(rollingTokens(records, NOW, 7 * DAY)).toBe(31);
+  });
+});
+
+describe("buildTrayReadout 的读数来源（Issue #478）", () => {
+  const claude = [sourced([rec(NOW - HOUR, 2_500)], "claude")];
+  const codex = [
+    sourced([rec(NOW - HOUR, 1_000), rec(NOW - 2 * DAY, 40_000)], "codex")
+  ];
+
+  it("缺省与显式 claude 逐位相同，且不凭空造 codex / combined", () => {
+    const legacy = buildTrayReadout(claude, NO_PLAN, NOW);
+    const explicit = buildTrayReadout(claude, NO_PLAN, NOW, 80, "claude", codex);
+
+    expect(explicit.block).toEqual(legacy.block);
+    expect(explicit.weekly).toEqual(legacy.weekly);
+    expect(explicit.computedAt).toBe(legacy.computedAt);
+    expect(explicit.hasEstimate).toBe(legacy.hasEstimate);
+    expect(explicit.alertThreshold).toBe(legacy.alertThreshold);
+    expect(explicit.source).toBe("claude");
+    expect(explicit.codex).toBeUndefined();
+    expect(explicit.combined).toBeUndefined();
+  });
+
+  it("codex：只算 Codex 的滚动 5 小时 / 7 天，Claude 字段留空且没有百分比", () => {
+    const plan = { id: "custom" as const, limitTokens: 100, weeklyLimitTokens: 100 };
+    const readout = buildTrayReadout([], plan, NOW, 80, "codex", codex);
+
+    expect(readout.source).toBe("codex");
+    expect(readout.codex).toEqual({ blockTokens: 1_000, weeklyTokens: 41_000 });
+    // 没有套餐分母：不拿 Claude 的 block / 百分比来冒充 Codex。
+    expect(readout.block).toBeNull();
+    expect(readout.weekly).toEqual({ usedTokens: 0, percent: null, days: 7 });
+    expect(readout.hasEstimate).toBe(false);
+    expect(readout.combined).toBeUndefined();
+  });
+
+  it("codex：即使混入 Claude 输入也不参与计算", () => {
+    const readout = buildTrayReadout(claude, NO_PLAN, NOW, 80, "codex", codex);
+    expect(readout.codex).toEqual({ blockTokens: 1_000, weeklyTokens: 41_000 });
+    expect(readout.block).toBeNull();
+    expect(readout.weekly.usedTokens).toBe(0);
+  });
+
+  it("both：合计是同一滚动窗口的 Claude + Codex，Claude 字段保持原义", () => {
+    const plan = { id: "custom" as const, limitTokens: 10_000, weeklyLimitTokens: null };
+    const readout = buildTrayReadout(claude, plan, NOW, 80, "both", codex);
+
+    expect(readout.source).toBe("both");
+    expect(readout.codex).toEqual({ blockTokens: 1_000, weeklyTokens: 41_000 });
+    expect(readout.combined).toEqual({
+      blockTokens: 2_500 + 1_000,
+      weeklyTokens: 2_500 + 41_000
+    });
+    // Claude 字段仍是套餐口径：5 小时计费块 + 滚动 7 天，不掺 Codex。
+    expect(readout.block?.usedTokens).toBe(2_500);
+    expect(readout.block?.percent).toBe(25);
+    expect(readout.weekly.usedTokens).toBe(2_500);
+    expect(readout.hasEstimate).toBe(true);
+  });
+
+  it("both：没有 Claude 百分比时合计仍成立（不做除法）", () => {
+    const readout = buildTrayReadout([], NO_PLAN, NOW, 80, "both", codex);
+    expect(readout.block).toBeNull();
+    expect(readout.weekly.percent).toBeNull();
+    expect(readout.combined).toEqual({ blockTokens: 1_000, weeklyTokens: 41_000 });
   });
 });

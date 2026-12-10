@@ -63,7 +63,12 @@ import {
 import { CONTRAST_MODES, parseContrast, setContrast, useContrast } from "./contrast";
 import { readAccent, setAccent, type AccentId } from "./accent";
 import { AccentPicker } from "./AccentPicker";
-import { setTrayEnabled, useTrayEnabled } from "../usage/useTrayReadout";
+import {
+  setTrayEnabled,
+  setTraySource,
+  useTrayEnabled,
+  useTraySource
+} from "../usage/useTrayReadout";
 import { useOfficialLimits, type OfficialLimitsState } from "../usage/useOfficialLimits";
 import {
   ALERT_THRESHOLD_OPTIONS,
@@ -657,7 +662,13 @@ function AccentSection() {
  */
 function TrayReadoutSection() {
   const enabled = useTrayEnabled();
+  const source = useTraySource();
   const titleId = useId();
+  const sourceItems = [
+    { value: "claude" as const, label: "Claude" },
+    { value: "codex" as const, label: "Codex" },
+    { value: "both" as const, label: "合计" }
+  ];
   return (
     <>
       <h4 className={styles.sectionTitle}>常驻读数</h4>
@@ -685,6 +696,28 @@ function TrayReadoutSection() {
             </span>
           )}
         </label>
+        {/* 来源只改托盘显示的口径，不影响任何页面的统计。合计用两个工具在
+            同一滚动窗口里的 token 之和；Codex 没有套餐分母，所以没有百分比。 */}
+        <div className={styles.preferenceSection}>
+          <span className={styles.label}>读数来源</span>
+          <div className={styles.preferenceControl} data-probe="tray-source-group">
+            <SegmentedControl
+              role="radiogroup"
+              ariaLabel="读数来源"
+              variant="equal"
+              items={sourceItems}
+              value={source}
+              onChange={(next) => setTraySource(next)}
+            />
+          </div>
+          <span className={styles.hint}>
+            Claude 保留套餐百分比与越线标记；Codex / 合计用滚动
+            <span className={styles.nowrap}>近 5 小时 / 7 天</span>，不含百分比。
+          </span>
+          <span className={styles.hint}>
+            合计 = 两个工具同一滚动窗口的 token 之和（不含百分比）。
+          </span>
+        </div>
       </div>
     </>
   );
