@@ -92,11 +92,13 @@ export const SNAPSHOT_TITLE = "用量总览";
  * Round CC（Issue #263）再补「周战报、Token 流向、项目卡片」：同一句诚实性
  * 规则——页面长出新面板，快照的「不含」清单必须点名，否则读者会以为快照
  * 是整页仪表盘。
+ * Issue #476 再补「成本热点日历」：同一条诚实性规则，页面长出新面板，快照的
+ * 「不含」清单必须点名。
  * e2e 的 usage-snapshot.spec.ts 有一份逐字契约常量（SCOPE_NOTE），两处只能有
  * 一个原文。
  */
 export const SNAPSHOT_SCOPE_NOTE =
-  "本快照包含用量总览的读数与图表；不含消耗日历、工具与 Skill 普查、压缩统计、错误档，也不含周战报、Token 流向与项目卡片。";
+  "本快照包含用量总览的读数与图表；不含消耗日历、成本热点日历、工具与 Skill 普查、压缩统计、错误档，也不含周战报、Token 流向与项目卡片。";
 
 /** 空态标题与正文（设计规格 §6.2）。`{days}` 由 `snapshotEmptyText` 填。 */
 export const SNAPSHOT_EMPTY_TITLE = "所选区间内没有会话记录";

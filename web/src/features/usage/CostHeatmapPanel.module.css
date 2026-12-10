@@ -1,0 +1,597 @@
+/* 成本热点日历（Issue #476）：日 × 项目的成本热力网格。
+
+   颜色只来自既有令牌：色深走 --cal-1..4（与消耗日历同一维度），空格走
+   --bg-inset，未定价斜纹走 --warning，选中 / 焦点走 --accent。项目在行标签里
+   是文字，不借 --chart-* / --cat-* 表示身份。
+
+   形距豁免（同 UsageCalendarPanel）：格间距、行高、标签列 / 合计列宽、格子
+   最小宽都是「形」而不是间距档位——它们不随 --font-scale 缩放，字号放大只让
+   文本长高；行高用 --lh-* 派生，保证 130% 下标签不被裁。 */
+
+.root {
+  --heat-gap: 3px;
+  /* 项目名是文字，不缩放；这两列按 130% 档的常见项目名留余量。 */
+  --heat-label: 168px;
+  --heat-total: 92px;
+  --heat-cell-min: 14px;
+  --heat-row-h: calc(var(--lh-xs) + var(--sp-1));
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+/* 7 天：格子可铺宽，行也略高；30 天：铺满；90 天：最小 13px，容器内横向滚。 */
+.grid[data-days="7"] {
+  --heat-cell-min: 24px;
+  --heat-row-h: calc(var(--lh-xs) + var(--sp-3));
+}
+
+.grid[data-days="30"] {
+  --heat-cell-min: 16px;
+}
+
+.grid[data-days="90"] {
+  --heat-cell-min: 13px;
+}
+
+.head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+}
+
+.caliber {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.total {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+
+.totalLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.totalValue {
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: var(--lh-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.unpricedMark {
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.unpricedText {
+  color: var(--warning);
+}
+
+.costUnavailable {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 横向滚动收在面板内部：96 个以上自然日（90 天）在 960 窗口下装不下。 */
+.scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: var(--sp-1);
+}
+
+.grid {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--heat-gap);
+}
+
+/* 表头与数据行共用同一份 gridTemplateColumns（由组件按列数生成）；每行
+   各自成为一个 grid，列宽因此逐像素对齐，不依赖 subgrid。 */
+.monthRow,
+.dateRow,
+.gridRow {
+  display: grid;
+  min-width: 0;
+  align-items: center;
+  column-gap: var(--heat-gap);
+}
+
+.monthRow,
+.dateRow {
+  min-height: var(--lh-xs);
+}
+
+.gridRow {
+  min-height: var(--heat-row-h);
+}
+
+.corner {
+  min-width: 0;
+}
+
+.monthMark {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.axisLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+/* 90 天横向滚动时首列 / 末列粘在滚动口上：项目名与行合计始终可见，
+   扫一眼就能把「哪一行」和「多少钱」对上。背景取面板底色，滚动中的格子
+   不会从字下透出来。 */
+.axisLabelStart {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--bg-subtle);
+}
+
+.totalAxis {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  padding-left: var(--sp-2);
+  background: var(--bg-subtle);
+  text-align: right;
+}
+
+/* 日期刻度允许溢出到相邻的空列（稀疏标注保证邻列没有字）：这样 90 天窗口
+   的首列也能完整印出年号，不被 13px 的列宽裁掉。 */
+.dayHead {
+  position: relative;
+  min-width: 0;
+  height: var(--lh-xs);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.dayLabel {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.dayHeadEnd .dayLabel {
+  right: 0;
+  left: auto;
+}
+
+.todayHead {
+  color: var(--text-secondary);
+}
+
+/* 今天标记：一个 3px 圆点 + 表头可访问名里的「今天」+ 脚注的说明；颜色不是
+   唯一信息载体。 */
+.todayDot {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.rowLabel {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  padding-right: var(--sp-2);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.projectName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cellWrap {
+  display: flex;
+  min-width: 0;
+  align-self: stretch;
+  align-items: stretch;
+}
+
+/* 格子是按钮；填充由内层 swatch 承担，按钮本身只提供焦点 / 选中轮廓。 */
+.cell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: var(--heat-cell-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  cursor: pointer;
+}
+
+.swatch {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--bg-inset);
+}
+
+.cell[data-level="1"] .swatch {
+  background: var(--cal-1);
+}
+
+.cell[data-level="2"] .swatch {
+  background: var(--cal-2);
+}
+
+.cell[data-level="3"] .swatch {
+  background: var(--cal-3);
+}
+
+.cell[data-level="4"] .swatch {
+  background: var(--cal-4);
+}
+
+/* 未定价：斜纹是第二通道（不是颜色深浅），与「无消耗」在形状上分开；
+   有成本的部分照常落地板色，斜纹叠在上面表示「其中有未收录定价的 token」。 */
+.cell[data-unpriced="true"] .swatch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    var(--warning) 3px 4px
+  );
+  opacity: 0.72;
+}
+
+.cell[data-sessions="0"] {
+  cursor: default;
+}
+
+.cell:hover .swatch {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+/* 选中格持续标记（与消耗日历同款）：画在格间缝上。 */
+.cell[aria-expanded="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.cell:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.rowTotal {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  padding-left: var(--sp-2);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rowTotalValue {
+  color: var(--text-secondary);
+}
+
+/* 常显读数：悬停 / 聚焦都有同一句话（颜色之外的信息通道），预留一行高度，
+   指针移动时网格不跳。 */
+.readout {
+  min-height: var(--lh-base);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.legendText {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.legendCell {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+}
+
+.legendCell[data-legend-kind="level"][data-legend-level="1"] {
+  background: var(--cal-1);
+}
+
+.legendCell[data-legend-kind="level"][data-legend-level="2"] {
+  background: var(--cal-2);
+}
+
+.legendCell[data-legend-kind="level"][data-legend-level="3"] {
+  background: var(--cal-3);
+}
+
+.legendCell[data-legend-kind="level"][data-legend-level="4"] {
+  background: var(--cal-4);
+}
+
+.legendCell[data-legend-kind="unpriced"] {
+  box-shadow: inset 0 0 0 1px var(--warning);
+}
+
+.legendCell[data-legend-kind="unpriced"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    var(--warning) 3px 4px
+  );
+  opacity: 0.72;
+}
+
+/* 图例里「四档」与「未定价」之间的分隔：纯装饰、不可聚焦。 */
+.legendSep {
+  width: 1px;
+  height: 12px;
+  margin: 0 var(--sp-1);
+  background: var(--border);
+}
+
+/* 展开区：与消耗日历的「卡里的仪器块」同一语言——内嵌底色 + 发丝边框。 */
+.drill {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+}
+
+.drillHead {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.drillHeading {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-05);
+}
+
+.drillTitle {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+}
+
+.drillMeta {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「× 收起」与消耗日历的「× 清除」同一形态。 */
+.clear {
+  height: var(--control-h-sm);
+  flex: 0 0 auto;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  cursor: pointer;
+}
+
+.clear:hover {
+  background: var(--bg-hover);
+}
+
+.clear:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.unpricedNote {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.drillList {
+  display: grid;
+  min-width: 0;
+  /* 行区上限是「形」（同日历时间线的 144px）：超过后内部竖滚，不把面板撑成两屏。 */
+  max-height: 216px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.drillList li + li {
+  box-shadow: inset 0 1px 0 var(--border);
+}
+
+.drillRow {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  align-items: baseline;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out);
+}
+
+.drillRow:hover:not(:disabled) {
+  background: var(--bg-active);
+}
+
+/* 整行按钮用负偏移：正偏移的环会被行区的 overflow 裁掉。 */
+.drillRow:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.drillRow:disabled {
+  cursor: default;
+}
+
+.drillRow:disabled:hover {
+  background: transparent;
+}
+
+.drillRowTitle {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drillRow:hover:not(:disabled) .drillRowTitle {
+  color: var(--text);
+}
+
+.drillRowRead {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 折尾行的会话清单跨项目：每行补一条项目名（普通行项目已在标题 / 表头里）。 */
+.drillRowProject {
+  grid-column: 1 / -1;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.drillEmpty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.drillFootnote,
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 高对比度：半透明色阶在纯白 / 纯黑上相邻档会塌缩，每格补 1px 实色描边。 */
+:global([data-contrast="high"]) .cell .swatch {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+:global([data-contrast="high"]) .cell:hover .swatch {
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+/* 960 窗口（最窄档）下把标签列压窄一档，把横向空间留给 90 天的格子；
+   溢出仍收在 .scroll 内部。合计列保持够宽：130% 下「$6.00 + 未定价」需要
+   约 87px，84px 会挤成两行。 */
+@media (max-width: 1080px) {
+  .root {
+    --heat-label: 136px;
+    --heat-total: 104px;
+  }
+}

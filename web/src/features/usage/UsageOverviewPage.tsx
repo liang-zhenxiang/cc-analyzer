@@ -67,6 +67,7 @@ import { SetupTaxCard } from "./SetupTaxCard";
 import { buildSetupTax } from "./setupTax";
 import { SessionShapePanel } from "./SessionShapePanel";
 import { UsageCalendarPanel } from "./UsageCalendarPanel";
+import { CostHeatmapPanel } from "./CostHeatmapPanel";
 import {
   addLocalDays,
   aggregateRange,
@@ -1789,6 +1790,20 @@ export function UsageOverviewPage({
                 onOpenSession={onOpenSession}
                 drillRequest={dayDrill}
                 onDrillHandled={() => setDayDrill(null)}
+              />
+            </div>
+
+            {/* 成本热点日历（Issue #476）：消耗日历回答「哪天贵」，这张网格回答
+                「钱在哪几天、集中在哪个项目」。紧随消耗日历、整行——日 × 项目
+                的二维网格需要宽度，半宽列会退回成看不清的色点阵。窗口跟随上方
+                区间选择器（与消耗日历固定 365 天不同），口径写在面板脚注里。 */}
+            <div className={styles.compactionRow}>
+              <CostHeatmapPanel
+                inputs={inputs}
+                days={days}
+                now={readouts.now}
+                scanning={scanning}
+                onOpenSession={onOpenSession}
               />
             </div>
 
