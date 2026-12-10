@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.61.0] - 2026-12-10
+
+本轮主题：**钱落在哪一天，读数看哪个来源**——用量页多一张「日 × 项目」成本网格，托盘读数可以在 Claude / Codex / 合计之间切换。
+
 ### Added
 
 - **托盘 / 菜单栏读数支持来源切换（Claude / Codex / 合计）**：设置里的「常驻读数」新增「读数来源」，选择保存在本机（`cca-tray-source`）。Claude 模式保持原有的 5 小时计费窗口、滚动 7 天、套餐百分比与越线标记；Codex 模式只报 Codex 的滚动近 5 小时 / 滚动 7 天，没有百分比、`!` 与倒计时；合计模式标题只放两个来源在同一滚动窗口里的 token 之和，悬停提示逐行给出合计、Claude、Codex 的构成，套餐百分比与阈线标记只出现在 Claude 那一行。Codex 复用用量页的扫描链路与磁盘缓存，按 `mtime ≥ now − 14d` 收窄，每跳只列目录 + stat，变化过的文件才重读；读不动时静默跳过，不影响 Claude 读数（Issue #478）。
