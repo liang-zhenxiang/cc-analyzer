@@ -20,6 +20,7 @@ import {
   getAlertThreshold,
   resetAlertThresholdForTest
 } from "../usage/alertSettings";
+import { TRAY_ENABLED_KEY, TRAY_SOURCE_KEY } from "../usage/useTrayReadout";
 
 type BridgeOptions = {
   /** Source transcripts keyed by file name, as the fake ~/.claude scan sees them. */
@@ -795,6 +796,10 @@ describe("界面字号 section", () => {
  * 以及 `cca-tray-visible` 的持久化。托盘推送本身由 useTrayReadout.test.tsx 覆盖。
  */
 describe("常驻读数", () => {
+  function sourceGroup() {
+    return screen.getByRole("radiogroup", { name: "读数来源" });
+  }
+
   test("默认开：可访问名就是可见标题，关闭态补充说明不出现", () => {
     renderPanel(createBridges().bridges);
 
@@ -804,6 +809,7 @@ describe("常驻读数", () => {
     expect(toggle).toBeChecked();
     expect(screen.getByText(/在 macOS 菜单栏与 Windows 托盘常驻显示/)).toBeInTheDocument();
     expect(screen.queryByText(/关掉只是不显示读数/)).not.toBeInTheDocument();
+    expect(localStorage.getItem(TRAY_ENABLED_KEY)).toBeNull();
   });
 
   test("关掉：补充说明出现并写进 cca-tray-visible；再打开又收回", async () => {
@@ -821,6 +827,41 @@ describe("常驻读数", () => {
     expect(screen.getByLabelText("显示用量读数")).toBeChecked();
     expect(screen.queryByText(/关掉只是不显示读数/)).not.toBeInTheDocument();
     expect(localStorage.getItem("cca-tray-visible")).toBe("true");
+  });
+
+  // --- Issue #478：读数来源 ---
+
+  test("来源单选默认为 Claude，可访问名是「读数来源」", () => {
+    renderPanel(createBridges().bridges);
+
+    const group = sourceGroup();
+    expect(within(group).getByRole("radio", { name: "Claude" })).toBeChecked();
+    expect(within(group).getByRole("radio", { name: "Codex" })).not.toBeChecked();
+    expect(within(group).getByRole("radio", { name: "合计" })).not.toBeChecked();
+    expect(localStorage.getItem(TRAY_SOURCE_KEY)).toBeNull();
+    expect(screen.getByText(/合计 = 两个工具同一滚动窗口的 token 之和/)).toBeInTheDocument();
+  });
+
+  test("切到 Codex / 合计会持久化到 cca-tray-source", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await user.click(within(sourceGroup()).getByRole("radio", { name: "Codex" }));
+    expect(localStorage.getItem(TRAY_SOURCE_KEY)).toBe("codex");
+    expect(within(sourceGroup()).getByRole("radio", { name: "Codex" })).toBeChecked();
+
+    await user.click(within(sourceGroup()).getByRole("radio", { name: "合计" }));
+    expect(localStorage.getItem(TRAY_SOURCE_KEY)).toBe("both");
+    expect(within(sourceGroup()).getByRole("radio", { name: "合计" })).toBeChecked();
+  });
+
+  test("损坏的来源值退回 Claude，且不会因此崩溃", () => {
+    localStorage.setItem(TRAY_SOURCE_KEY, "gemini");
+
+    renderPanel(createBridges().bridges);
+
+    expect(within(sourceGroup()).getByRole("radio", { name: "Claude" })).toBeChecked();
+    expect(within(sourceGroup()).getByRole("radio", { name: "Codex" })).not.toBeChecked();
   });
 });
 

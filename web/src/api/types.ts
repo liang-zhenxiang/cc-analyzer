@@ -227,6 +227,18 @@ export interface NotifyBridge {
 }
 
 /**
+ * 托盘读数的来源（Issue #478）。缺省 `"claude"`：旧前端不传 `source` 时
+ * Rust 侧同样退回 Claude，行为与改前逐字一致。
+ */
+export type TraySource = "claude" | "codex" | "both";
+
+/** 同一滚动窗口里的两个 token 读数（5 小时 / 7 天），不含百分比。 */
+export type TrayTokenPair = {
+  blockTokens: number;
+  weeklyTokens: number;
+};
+
+/**
  * 托盘读数：数字全部在 web 侧算好再推给 Rust，Rust 只负责排版。
  * 见 Issue #150 的契约——Rust 不做任何窗口/百分比计算，否则就是第二套口径。
  */
@@ -255,6 +267,15 @@ export type TrayReadout = {
    * `!` 前缀与提示里的「接近限额」标记；缺省 80 保持旧契约兼容。
    */
   alertThreshold: number;
+  /**
+   * 读数来源（Issue #478）。缺省 `"claude"`；只有 `codex` / `both` 时才会出现
+   * `codex` 与 `combined`，Claude 模式的标题与提示逐字不变。
+   */
+  source?: TraySource;
+  /** Codex 的滚动近 5 小时 / 滚动 7 天；`source` 含 `codex` 时由前端给出。 */
+  codex?: TrayTokenPair;
+  /** Claude + Codex 在同一滚动窗口里的合计；仅合计模式出现。 */
+  combined?: TrayTokenPair;
 };
 
 export interface TrayBridge {

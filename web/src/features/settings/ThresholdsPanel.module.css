@@ -223,6 +223,12 @@
   white-space: nowrap;
 }
 
+/* 数字与单位不拆行：130% 字号下「近 5 小时」曾被折成「近 5」+「小时」，
+   读起来像两件事。只给成组的时间短语用，别拿去包整句。 */
+.nowrap {
+  white-space: nowrap;
+}
+
 /* 原生 select 在两端引擎里最稳；描边与内边距对齐 TextInput 的画法。 */
 .select {
   width: 100%;

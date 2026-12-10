@@ -9,7 +9,9 @@ import { setPlan } from "./planLimits";
 import { setAlertThreshold } from "./alertSettings";
 import {
   setTrayEnabled,
+  setTraySource,
   TRAY_ENABLED_KEY,
+  TRAY_SOURCE_KEY,
   TRAY_TICK_MS,
   useTrayReadout
 } from "./useTrayReadout";
@@ -18,6 +20,8 @@ const PROJECTS_ROOT = "/home/tester/.claude/projects";
 const PROJECT_DIR = `${PROJECTS_ROOT}/-repo-demo`;
 const RECENT_PATH = `${PROJECT_DIR}/recent.jsonl`;
 const OLD_PATH = `${PROJECT_DIR}/old.jsonl`;
+const CODEX_ROOT = "/home/tester/.codex/sessions";
+const CODEX_PATH = `${CODEX_ROOT}/rollout-1.jsonl`;
 
 const NOW = Date.now();
 
@@ -56,14 +60,41 @@ function sessionJsonl(at: number): string {
   );
 }
 
+/** 一份最小 Codex rollout：一条 token_usage_record（默认 1,000 input tokens）。 */
+function codexJsonl(at: number, inputTokens = 1_000): string {
+  const iso = new Date(at).toISOString();
+  return [
+    JSON.stringify({
+      type: "session_meta",
+      timestamp: iso,
+      payload: { session_id: "codex-1", cwd: "/repo/codex" }
+    }),
+    JSON.stringify({
+      type: "token_usage_record",
+      timestamp: iso,
+      payload: { usage: { input_tokens: inputTokens, output_tokens: 0 } }
+    })
+  ].join("\n");
+}
+
 type FakeFile = { content: string; mtimeMs: number };
 
-function createBridges(files: Record<string, FakeFile> = {}) {
+type FakeOptions = {
+  /** `~/.codex/sessions` 下的 rollout（扁平一层即可，扫描器也接受）。 */
+  codexFiles?: Record<string, FakeFile>;
+  /** 让某个 Codex 文件的读取失败（验证旁路来源不冒泡）。 */
+  codexReadError?: Error;
+};
+
+function createBridges(files: Record<string, FakeFile> = {}, options: FakeOptions = {}) {
+  const codexFiles = options.codexFiles ?? {};
   const written: Record<string, string> = {};
   const updateReadout = vi.fn(
     async (_readout: TrayReadout | null): Promise<void> => undefined
   );
   const setVisible = vi.fn(async (_visible: boolean): Promise<void> => undefined);
+
+  const lookup = (path: string): FakeFile | undefined => files[path] ?? codexFiles[path];
 
   const bridges = {
     fs: {
@@ -78,17 +109,25 @@ function createBridges(files: Record<string, FakeFile> = {}) {
             is_file: true
           }));
         }
+        if (path === CODEX_ROOT) {
+          return Object.keys(codexFiles).map((name) => ({
+            name: name.split("/").pop() ?? name,
+            is_dir: false,
+            is_file: true
+          }));
+        }
         return [];
       }),
       readText: vi.fn(async (path: string) => {
-        const file = files[path];
+        if (options.codexReadError && path in codexFiles) throw options.codexReadError;
+        const file = lookup(path);
         if (file) return file.content;
         if (path in written) return written[path];
         throw new Error(`文件不存在 ${path}`);
       }),
       readHead: vi.fn(async () => ""),
       stat: vi.fn(async (path: string) => {
-        const file = files[path];
+        const file = lookup(path);
         if (!file) throw new Error(`文件不存在 ${path}`);
         return { is_file: true, size: file.content.length, mtime_ms: file.mtimeMs };
       }),
@@ -100,7 +139,7 @@ function createBridges(files: Record<string, FakeFile> = {}) {
     tray: { updateReadout, setVisible }
   } as unknown as Bridges;
 
-  return { bridges, updateReadout, setVisible };
+  return { bridges, updateReadout, setVisible, codexFiles };
 }
 
 function wrapperFor(bridges: Bridges) {
@@ -241,5 +280,154 @@ describe("useTrayReadout", () => {
 
     unmount();
     warn.mockRestore();
+  });
+
+  // --- Issue #478：读数来源 ---
+
+  it("默认 Claude：不列 ~/.codex，也不读其中的文件", async () => {
+    const { bridges, updateReadout } = createBridges(
+      { [RECENT_PATH]: { content: sessionJsonl(NOW - 60_000), mtimeMs: NOW } },
+      { codexFiles: { [CODEX_PATH]: { content: codexJsonl(NOW - 60_000), mtimeMs: NOW } } }
+    );
+
+    renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+
+    await waitFor(() => expect(updateReadout).toHaveBeenCalledTimes(1));
+    const readout = updateReadout.mock.calls[0][0] as TrayReadout;
+    expect(readout.source).toBe("claude");
+    expect(readout.codex).toBeUndefined();
+    expect(readout.weekly.usedTokens).toBe(110);
+    expect(bridges.fs.readDir).not.toHaveBeenCalledWith(CODEX_ROOT);
+    expect(bridges.fs.readText).not.toHaveBeenCalledWith(CODEX_PATH);
+  });
+
+  it("Codex 模式：只报 Codex，不列 Claude 项目目录", async () => {
+    setTraySource("codex");
+    const { bridges, updateReadout } = createBridges(
+      { [RECENT_PATH]: { content: sessionJsonl(NOW - 60_000), mtimeMs: NOW } },
+      {
+        codexFiles: {
+          [CODEX_PATH]: { content: codexJsonl(NOW - 60_000, 7_000), mtimeMs: NOW }
+        }
+      }
+    );
+
+    renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+
+    await waitFor(() => expect(updateReadout).toHaveBeenCalledTimes(1));
+    const readout = updateReadout.mock.calls[0][0] as TrayReadout;
+    expect(readout.source).toBe("codex");
+    expect(readout.codex).toEqual({ blockTokens: 7_000, weeklyTokens: 7_000 });
+    expect(readout.block).toBeNull();
+    expect(readout.weekly.usedTokens).toBe(0);
+    // Claude 侧连列目录都不做——不显示就不该继续付扫描的账。
+    expect(bridges.fs.readDir).not.toHaveBeenCalledWith(PROJECTS_ROOT);
+    expect(bridges.fs.readText).not.toHaveBeenCalledWith(RECENT_PATH);
+    expect(localStorage.getItem(TRAY_SOURCE_KEY)).toBe("codex");
+  });
+
+  it("合计模式：两个来源都算，combined 是同一滚动窗口之和", async () => {
+    setTraySource("both");
+    const { bridges, updateReadout } = createBridges(
+      { [RECENT_PATH]: { content: sessionJsonl(NOW - 60_000), mtimeMs: NOW } },
+      {
+        codexFiles: {
+          [CODEX_PATH]: { content: codexJsonl(NOW - 60_000, 7_000), mtimeMs: NOW }
+        }
+      }
+    );
+
+    renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+
+    await waitFor(() => expect(updateReadout).toHaveBeenCalledTimes(1));
+    const readout = updateReadout.mock.calls[0][0] as TrayReadout;
+    expect(readout.source).toBe("both");
+    expect(readout.weekly.usedTokens).toBe(110);
+    expect(readout.codex).toEqual({ blockTokens: 7_000, weeklyTokens: 7_000 });
+    expect(readout.combined).toEqual({
+      blockTokens: 7_110,
+      weeklyTokens: 7_110
+    });
+  });
+
+  it("Codex 读取失败静默跳过：Claude 读数照常推送，不打印旁路错误", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setTraySource("both");
+    const { bridges, updateReadout } = createBridges(
+      { [RECENT_PATH]: { content: sessionJsonl(NOW - 60_000), mtimeMs: NOW } },
+      {
+        codexFiles: {
+          [CODEX_PATH]: { content: codexJsonl(NOW - 60_000), mtimeMs: NOW }
+        },
+        codexReadError: new Error("Codex 文件被占用")
+      }
+    );
+
+    const { unmount } = renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(updateReadout).toHaveBeenCalledTimes(1);
+    const readout = updateReadout.mock.calls[0][0] as TrayReadout;
+    expect(readout.weekly.usedTokens).toBe(110);
+    expect(readout.codex).toEqual({ blockTokens: 0, weeklyTokens: 0 });
+    // 旁路失败不是「托盘推送失败」：不进错误日志，也不影响下一次跳。
+    expect(warn).not.toHaveBeenCalled();
+
+    unmount();
+    warn.mockRestore();
+  });
+
+  it("每跳只读 mtime/size 变过的 Codex 文件：第二次跳命中解析缓存", async () => {
+    vi.useFakeTimers();
+    setTraySource("codex");
+    const { bridges, updateReadout, codexFiles } = createBridges(
+      {},
+      {
+        codexFiles: {
+          [CODEX_PATH]: { content: codexJsonl(NOW - 60_000, 7_000), mtimeMs: NOW }
+        }
+      }
+    );
+
+    const { unmount } = renderHook(() => useTrayReadout(), { wrapper: wrapperFor(bridges) });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(updateReadout).toHaveBeenCalledTimes(1);
+    const reads = (bridges.fs.readText as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === CODEX_PATH
+    );
+    expect(reads).toHaveLength(1);
+
+    // 内容与 mtime 都没变：第二跳只 stat，不再读文件。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TRAY_TICK_MS);
+    });
+    expect(updateReadout).toHaveBeenCalledTimes(2);
+    expect(
+      (bridges.fs.readText as ReturnType<typeof vi.fn>).mock.calls.filter(
+        (call) => call[0] === CODEX_PATH
+      )
+    ).toHaveLength(1);
+
+    // 改了 mtime：只有这一个文件重读一次。
+    codexFiles[CODEX_PATH].mtimeMs = NOW + 1;
+    codexFiles[CODEX_PATH].content = codexJsonl(NOW - 30_000, 9_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TRAY_TICK_MS);
+    });
+    expect(updateReadout).toHaveBeenCalledTimes(3);
+    expect(
+      (bridges.fs.readText as ReturnType<typeof vi.fn>).mock.calls.filter(
+        (call) => call[0] === CODEX_PATH
+      )
+    ).toHaveLength(2);
+    const latest = updateReadout.mock.calls.at(-1)?.[0] as TrayReadout;
+    expect(latest.codex).toEqual({ blockTokens: 9_000, weeklyTokens: 9_000 });
+
+    unmount();
   });
 });

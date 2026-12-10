@@ -42,6 +42,9 @@ const TITLE_TOKEN_FALLBACK_PERCENT: f64 = 1_000.0;
 /// Windows `NOTIFYICONDATA.szTip` 的上限（§3.6，约 127 个 UTF-16 单元）。
 const TOOLTIP_MAX_UTF16: usize = 127;
 
+/// L5 估算说明（§3.4）。三处排版（Claude / 合计）共用同一句，避免措辞漂移。
+const ESTIMATE_NOTE: &str = "百分比中的限额为社区估算值，非官方数字";
+
 /// 菜单结构（§4）：`None` 是分隔线，数组顺序即显示顺序。三项恒定、不随读数状态增删。
 const MENU_OPEN_LABEL: &str = "打开 CC Analyzer";
 const MENU_USAGE_LABEL: &str = "用量总览";
@@ -60,6 +63,41 @@ const TRAY_MENU: [Option<(&str, &str)>; 4] = [
 #[allow(dead_code)]
 pub fn created() -> bool {
     TRAY_CREATED.load(Ordering::SeqCst)
+}
+
+/// 读数来源（Issue #478）。缺省 Claude；未知值一律退回 Claude——一次写坏的
+/// localStorage 不该让托盘换一套口径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TraySource {
+    #[default]
+    Claude,
+    Codex,
+    Both,
+}
+
+impl<'de> Deserialize<'de> for TraySource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // 用 JSON 值接住字段：字符串以外的类型（null、数字、对象）也只退回
+        // Claude，不让一个写坏的 source 让整条读数反序列化失败、托盘停更。
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            Some("codex") => Self::Codex,
+            Some("both") => Self::Both,
+            // "claude" 与任何损坏值都退回默认，与前端 readTraySource 同口径。
+            _ => Self::Claude,
+        })
+    }
+}
+
+/// 同一滚动窗口里的两个 token 读数（5 小时 / 7 天），不含百分比。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenPairReadout {
+    pub block_tokens: u64,
+    pub weekly_tokens: u64,
 }
 
 /// 与 Issue #150 契约里的 TS 类型逐字对应。`rename_all = "camelCase"` 让前端直接
@@ -82,6 +120,15 @@ pub struct TrayReadout {
     /// `TrayReadout::alert_threshold` 收口。
     #[serde(default = "default_alert_threshold")]
     pub alert_threshold: f64,
+    /// 读数来源（Issue #478）。旧前端不传时退回 Claude，标题与提示逐字不变。
+    #[serde(default)]
+    pub source: TraySource,
+    /// Codex 的滚动近 5 小时 / 7 天；`source` 含 Codex 时由前端给出。
+    #[serde(default)]
+    pub codex: Option<TokenPairReadout>,
+    /// Claude + Codex 在同一滚动窗口里的合计；仅合计模式出现。
+    #[serde(default)]
+    pub combined: Option<TokenPairReadout>,
 }
 
 fn default_alert_threshold() -> f64 {
@@ -97,6 +144,16 @@ impl TrayReadout {
             self.alert_threshold.clamp(0.0, 100.0)
         } else {
             DEFAULT_ALERT_THRESHOLD
+        }
+    }
+
+    /// 实际排版用的来源：新字段缺失时退回 Claude（旧前端 / 半截 payload）。
+    /// 这条兜底比「渲染一个空标题」更接近旧行为，也不会让托盘停更。
+    fn effective_source(&self) -> TraySource {
+        match self.source {
+            TraySource::Codex if self.codex.is_none() => TraySource::Claude,
+            TraySource::Both if self.combined.is_none() => TraySource::Claude,
+            other => other,
         }
     }
 }
@@ -138,11 +195,23 @@ fn now_ms() -> u64 {
 ///
 /// 这是纯排版，不含平台门——Windows 的「标题恒为空」在 `platform_title` 里处理，
 /// 好让 §6 状态表在任意平台的 CI 上都能逐字断言。
+///
+/// Issue #478：按来源分支。Claude 走原逻辑（逐字不变）；Codex / 合计只放 token，
+/// **没有百分比、没有 `!`**——它们没有套餐分母。
 pub fn title_text(readout: Option<&TrayReadout>) -> String {
     let Some(readout) = readout else {
         // 无读数：空标题，不写「尚未计算」——菜单栏没有放这句话的地方（§6 ①）。
         return String::new();
     };
+    match readout.effective_source() {
+        TraySource::Claude => claude_title(readout),
+        TraySource::Codex => pair_title(readout.codex.as_ref()),
+        TraySource::Both => pair_title(readout.combined.as_ref()),
+    }
+}
+
+/// Claude 模式的标题：§6 状态表的原逻辑，一个字符都不改。
+fn claude_title(readout: &TrayReadout) -> String {
     let alert_threshold = readout.alert_threshold();
     match readout.block.as_ref() {
         Some(block) => match block.percent {
@@ -173,6 +242,21 @@ pub fn title_text(readout: Option<&TrayReadout>) -> String {
     }
 }
 
+/// Codex / 合计模式的标题：滚动 5 小时优先，退到滚动 7 天；没有活动就是空标题。
+/// 沿用既有的紧凑 token 写法，不新增单位，也不挂 `!`（没有分母）。
+fn pair_title(pair: Option<&TokenPairReadout>) -> String {
+    let Some(pair) = pair else {
+        return String::new();
+    };
+    if pair.block_tokens > 0 {
+        format_tray_tokens(pair.block_tokens)
+    } else if pair.weekly_tokens > 0 {
+        format_tray_tokens(pair.weekly_tokens)
+    } else {
+        String::new()
+    }
+}
+
 /// 平台标题：Windows 的托盘图标没有旁注文字（§2.1），标题**恒为空字符串**，不靠
 /// `set_title` 在 Windows 上静默失败来兜。
 fn platform_title(readout: Option<&TrayReadout>) -> String {
@@ -184,21 +268,49 @@ fn platform_title(readout: Option<&TrayReadout>) -> String {
 }
 
 /// 悬停提示（§3）。行序固定：5 小时窗口 → 倒计时 → 滚动 7 天 → 数据时间·来源 →
-/// （条件）估算标注。时间一律相对；Windows 长度上限见 `fit_tooltip`。
+/// （条件）估算标注。时间一律相对。
+///
+/// 这是 **Windows 语义**的包装（保留给既有测试与老调用方）；生产路径改用
+/// `platform_tooltip_text`，免得 macOS 也被 127 单元的上限误伤。
+///
+/// 非测试构建里没有调用方，但它是既有契约的一部分，不该因为生产路径迁移就从
+/// 编译里消失（与 `created()` 同一条理由）。
+#[allow(dead_code)]
 pub fn tooltip_text(readout: Option<&TrayReadout>, now_ms: u64) -> String {
+    platform_tooltip_text(readout, now_ms, true)
+}
+
+/// 平台感知的悬停提示。Windows 的 `NOTIFYICONDATA.szTip` 有 127 个 UTF-16
+/// 单元的上限，超限时走 `fit_tooltip` 的降级；macOS 没有这个限制，直接返回
+/// 完整正文——合计模式的「（接近限额）」不会被白白吞掉。
+pub fn platform_tooltip_text(readout: Option<&TrayReadout>, now_ms: u64, windows: bool) -> String {
     let Some(readout) = readout else {
         // 无读数：三行如实说明，第二行是唯一的动作指路（§3.2）。不显示 0。
         return "尚未计算\n打开应用并切到「用量总览」生成读数\n读自本地日志".to_string();
     };
-    fit_tooltip(
-        tooltip_body(readout, now_ms, true),
-        tooltip_body(readout, now_ms, false),
-    )
+    if windows {
+        fit_tooltip(
+            tooltip_body(readout, now_ms, true),
+            tooltip_body(readout, now_ms, false),
+        )
+    } else {
+        tooltip_body(readout, now_ms, true)
+    }
 }
 
-/// 拼出提示正文。`include_l1_status` 为假时省掉 L1 的 `（接近限额）` / `（已超预算）`
-/// 括注（§3.6 的降级位；数字本身已自明）。
+/// 拼出提示正文。按来源分支；`include_l1_status` 为假时省掉阈值括注
+/// （§3.6 的降级位；数字本身已自明）。Windows 降级仍然**只删 Claude 状态括注**，
+/// 来源 / 时间 / 估算 / 构成行一行都不许删。
 fn tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> String {
+    match readout.effective_source() {
+        TraySource::Claude => claude_tooltip_body(readout, now_ms, include_l1_status),
+        TraySource::Codex => codex_tooltip_body(readout, now_ms),
+        TraySource::Both => combined_tooltip_body(readout, now_ms, include_l1_status),
+    }
+}
+
+/// Claude 模式的提示正文（§3 原逻辑，逐字不变）。
+fn claude_tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> String {
     let mut lines: Vec<String> = Vec::new();
     let alert_threshold = readout.alert_threshold();
 
@@ -245,17 +357,118 @@ fn tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> 
     }
 
     // L4：数据时间 · 来源。来源如实（读自本地日志），时间必须每次写出（§3.3 / §3.4）。
-    lines.push(format!(
-        "读数生成于 {} · 读自本地日志",
-        relative_time(now_ms, readout.computed_at)
-    ));
+    lines.push(provenance_line(readout, now_ms));
 
     // L5：仅含估算时出现——百分比的**分母**是社区估算值（§3.4）。
     if readout.has_estimate {
-        lines.push("百分比中的限额为社区估算值，非官方数字".to_string());
+        lines.push(ESTIMATE_NOTE.to_string());
     }
 
     lines.join("\n")
+}
+
+/// Codex 模式的提示：只有滚动近 5 小时 / 滚动 7 天两行——没有百分比、
+/// 没有 `!`、没有倒计时（Codex 没有 Claude 那种计费块）。
+fn codex_tooltip_body(readout: &TrayReadout, now_ms: u64) -> String {
+    let pair = readout.codex.as_ref();
+    let block = pair.map(|pair| pair.block_tokens).unwrap_or(0);
+    let weekly = pair.map(|pair| pair.weekly_tokens).unwrap_or(0);
+    [
+        format!("Codex 近 5 小时 {}", format_tray_tokens(block)),
+        format!("Codex 滚动 7 天 {}", format_tray_tokens(weekly)),
+        provenance_line(readout, now_ms),
+    ]
+    .join("\n")
+}
+
+/// 合计模式的提示：先把构成讲清楚（合计 / Claude / Codex 各一行），再单独给
+/// Claude 的套餐百分比。阈值括注**只挂在百分比那一行**——挂在「合计 token」
+/// 旁边会被误读成合计接近限额。
+fn combined_tooltip_body(readout: &TrayReadout, now_ms: u64, include_l1_status: bool) -> String {
+    let combined = readout.combined.as_ref();
+    let total_block = combined.map(|pair| pair.block_tokens).unwrap_or(0);
+    let total_weekly = combined.map(|pair| pair.weekly_tokens).unwrap_or(0);
+    let codex_block = readout
+        .codex
+        .as_ref()
+        .map(|pair| pair.block_tokens)
+        .unwrap_or(0);
+    let codex_weekly = readout
+        .codex
+        .as_ref()
+        .map(|pair| pair.weekly_tokens)
+        .unwrap_or(0);
+    // 前端保证 `combined ≥ codex`；饱和减法只是防御坏 payload，不让某一行变成负数。
+    let claude_block = total_block.saturating_sub(codex_block);
+    let claude_weekly = total_weekly.saturating_sub(codex_weekly);
+
+    let mut lines = vec![
+        format!(
+            "合计 近 5 小时 {} · 滚动 7 天 {}",
+            format_tray_tokens(total_block),
+            format_tray_tokens(total_weekly)
+        ),
+        format!(
+            "Claude 近 5 小时 {} · 滚动 7 天 {}",
+            format_tray_tokens(claude_block),
+            format_tray_tokens(claude_weekly)
+        ),
+        format!(
+            "Codex 近 5 小时 {} · 滚动 7 天 {}",
+            format_tray_tokens(codex_block),
+            format_tray_tokens(codex_weekly)
+        ),
+    ];
+
+    if let Some(line) = claude_percent_line(readout, include_l1_status) {
+        lines.push(line);
+    }
+    lines.push(provenance_line(readout, now_ms));
+    if readout.has_estimate {
+        lines.push(ESTIMATE_NOTE.to_string());
+    }
+    lines.join("\n")
+}
+
+/// 合计模式里 Claude 的套餐百分比行。两层百分比都在时合并成一行；阈值取两层
+/// 的较大值——与 Claude 模式「两层同源」的立场一致，但括注只出现一次。
+fn claude_percent_line(readout: &TrayReadout, include_l1_status: bool) -> Option<String> {
+    let block_percent = readout.block.as_ref().and_then(|block| block.percent);
+    let weekly_percent = readout.weekly.percent;
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(percent) = block_percent {
+        parts.push(format!("5 小时窗口 {}", percent_text(percent)));
+    }
+    if let Some(percent) = weekly_percent {
+        parts.push(format!(
+            "滚动 {} 天 {}",
+            readout.weekly.days,
+            percent_text(percent)
+        ));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+
+    let mut line = format!("Claude 套餐：{}", parts.join(" · "));
+    if include_l1_status {
+        let highest = block_percent
+            .into_iter()
+            .chain(weekly_percent)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if let Some(suffix) = status_suffix(highest, readout.alert_threshold()) {
+            line.push_str(suffix);
+        }
+    }
+    Some(line)
+}
+
+/// L4 的统一文案：数据时间 · 来源（§3.3 / §3.4）。
+fn provenance_line(readout: &TrayReadout, now_ms: u64) -> String {
+    format!(
+        "读数生成于 {} · 读自本地日志",
+        relative_time(now_ms, readout.computed_at)
+    )
 }
 
 /// §3.6：Windows 提示超过 127 个 UTF-16 单元时，先删 L1 的括注（数字本身已自明），
@@ -387,7 +600,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         // 左键点图标也弹菜单：菜单里两项都带「显示 + 聚焦」，行为一致。
         .show_menu_on_left_click(true)
-        .tooltip(tooltip_text(None, now_ms()))
+        .tooltip(platform_tooltip_text(
+            None,
+            now_ms(),
+            cfg!(target_os = "windows"),
+        ))
         .title(platform_title(None))
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-open" => focus_main(app),
@@ -426,8 +643,12 @@ pub fn update_tray_readout(app: AppHandle, readout: Option<TrayReadout>) -> Resu
         return Ok(());
     };
     let now = now_ms();
-    tray.set_tooltip(Some(tooltip_text(readout.as_ref(), now)))
-        .map_err(|err| err.to_string())?;
+    tray.set_tooltip(Some(platform_tooltip_text(
+        readout.as_ref(),
+        now,
+        cfg!(target_os = "windows"),
+    )))
+    .map_err(|err| err.to_string())?;
     // Windows 上标题恒为空（platform_title 已处理），set_title 的失败也一并忽略。
     let _ = tray.set_title(Some(platform_title(readout.as_ref())));
     Ok(())
@@ -462,6 +683,26 @@ mod tests {
             computed_at: NOW - 3 * MINUTE,
             has_estimate,
             alert_threshold: DEFAULT_ALERT_THRESHOLD,
+            source: TraySource::Claude,
+            codex: None,
+            combined: None,
+        }
+    }
+
+    /// Issue #478：按来源构造读数；Claude 字段由调用方按需给出。
+    fn sourced_readout(
+        source: TraySource,
+        codex: Option<TokenPairReadout>,
+        combined: Option<TokenPairReadout>,
+        block: Option<BlockReadout>,
+        weekly: WeeklyReadout,
+        has_estimate: bool,
+    ) -> TrayReadout {
+        TrayReadout {
+            source,
+            codex,
+            combined,
+            ..readout(block, weekly, has_estimate)
         }
     }
 
@@ -1017,5 +1258,293 @@ mod tests {
         }"#;
         let parsed: TrayReadout = serde_json::from_str(json).expect("block 可为 null");
         assert!(parsed.block.is_none());
+    }
+
+    // --- Issue #478：读数来源（Claude / Codex / 合计） ---
+
+    fn pair(block_tokens: u64, weekly_tokens: u64) -> TokenPairReadout {
+        TokenPairReadout {
+            block_tokens,
+            weekly_tokens,
+        }
+    }
+
+    #[test]
+    fn a_legacy_payload_without_source_stays_verbatim_claude() {
+        // 旧前端不传 source / codex / combined：serde 缺省退回 Claude，输出与
+        // 用旧夹具构造的读数逐字相同。
+        let json = r#"{
+            "block": {
+                "usedTokens": 88000,
+                "percent": 42.0,
+                "startsAt": 1699996400000,
+                "endsAt": 1700008100000
+            },
+            "weekly": { "usedTokens": 246000, "percent": 42.0, "days": 7 },
+            "computedAt": 1699999820000,
+            "hasEstimate": false
+        }"#;
+        let parsed: TrayReadout = serde_json::from_str(json).expect("旧读数仍能反序列化");
+        assert_eq!(parsed.source, TraySource::Claude);
+        assert!(parsed.codex.is_none());
+        assert!(parsed.combined.is_none());
+
+        let legacy_fixture = readout(
+            Some(block_at(88_000, Some(42.0), NOW + 2 * HOUR + 15 * MINUTE)),
+            weekly(246_000, Some(42.0)),
+            false,
+        );
+        assert_eq!(title_text(Some(&parsed)), title_text(Some(&legacy_fixture)));
+        assert_eq!(
+            tooltip_text(Some(&parsed), NOW),
+            tooltip_text(Some(&legacy_fixture), NOW)
+        );
+    }
+
+    #[test]
+    fn unknown_source_values_fall_back_to_claude() {
+        for source in [
+            serde_json::json!("gemini"),
+            serde_json::json!(null),
+            serde_json::json!(42),
+            serde_json::json!({ "kind": "codex" }),
+        ] {
+            let parsed: TrayReadout = serde_json::from_value(serde_json::json!({
+                "block": null,
+                "weekly": { "usedTokens": 0, "percent": null, "days": 7 },
+                "computedAt": NOW,
+                "hasEstimate": false,
+                "source": source
+            }))
+            .expect("损坏的 source 不该让整条读数失败");
+            assert_eq!(parsed.source, TraySource::Claude, "source = {source}");
+        }
+    }
+
+    #[test]
+    fn a_source_without_its_payload_falls_back_to_claude() {
+        // 半截 payload：声明了 codex 却没给 codex 字段。与其渲染空标题，不如
+        // 退回 Claude 的旧行为。
+        let fixture = sourced_readout(
+            TraySource::Codex,
+            None,
+            None,
+            Some(block(88_000, Some(42.0), HOUR)),
+            weekly(246_000, Some(42.0)),
+            false,
+        );
+        assert_eq!(title_text(Some(&fixture)), "42%");
+        assert!(tooltip_text(Some(&fixture), NOW).contains("5 小时窗口"));
+    }
+
+    #[test]
+    fn codex_source_reports_rolling_windows_without_percent_mark_or_countdown() {
+        let fixture = sourced_readout(
+            TraySource::Codex,
+            Some(pair(88_000, 246_000)),
+            None,
+            None,
+            weekly(0, None),
+            false,
+        );
+        assert_eq!(title_text(Some(&fixture)), "88k");
+
+        let tooltip = tooltip_text(Some(&fixture), NOW);
+        let lines: Vec<&str> = tooltip.lines().collect();
+        assert_eq!(lines[0], "Codex 近 5 小时 88k");
+        assert_eq!(lines[1], "Codex 滚动 7 天 246k");
+        assert_eq!(lines[2], "读数生成于 3 分钟前 · 读自本地日志");
+        assert_eq!(lines.len(), 3, "{tooltip}");
+        for banned in ["%", "!", "关闭", "5 小时窗口", "估算"] {
+            assert!(
+                !tooltip.contains(banned),
+                "Codex 模式不该出现 {banned}：{tooltip}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_title_falls_back_to_weekly_then_empty() {
+        let weekly_only = sourced_readout(
+            TraySource::Codex,
+            Some(pair(0, 246_000)),
+            None,
+            None,
+            weekly(0, None),
+            false,
+        );
+        assert_eq!(title_text(Some(&weekly_only)), "246k");
+
+        let empty = sourced_readout(
+            TraySource::Codex,
+            Some(pair(0, 0)),
+            None,
+            None,
+            weekly(0, None),
+            false,
+        );
+        assert_eq!(title_text(Some(&empty)), "");
+    }
+
+    #[test]
+    fn combined_title_uses_only_the_total_and_never_a_mark() {
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(12_000, 80_000)),
+            Some(pair(100_000, 300_000)),
+            Some(block(88_000, Some(112.0), HOUR)),
+            weekly(246_000, Some(112.0)),
+            true,
+        );
+        let title = title_text(Some(&fixture));
+        assert_eq!(title, "100k");
+        assert!(!title.contains('!'), "合计标题不挂阈值标记：{title}");
+        assert!(!title.contains('%'), "合计标题只放 token：{title}");
+    }
+
+    #[test]
+    fn combined_tooltip_shows_the_composition_and_marks_only_the_claude_percent_line() {
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(12_000, 80_000)),
+            Some(pair(100_000, 300_000)),
+            Some(block(88_000, Some(91.0), 2 * HOUR + 15 * MINUTE)),
+            weekly(246_000, Some(42.0)),
+            true,
+        );
+
+        // `fit_tooltip` 在 Windows 上限下会先删掉状态括注；这里直接读降级前的
+        // 正文，锁住「阈值只挂在 Claude 百分比行」这条排版规则。
+        let tooltip = tooltip_body(&fixture, NOW, true);
+        let lines: Vec<&str> = tooltip.lines().collect();
+        assert_eq!(lines[0], "合计 近 5 小时 100k · 滚动 7 天 300k");
+        assert_eq!(lines[1], "Claude 近 5 小时 88k · 滚动 7 天 220k");
+        assert_eq!(lines[2], "Codex 近 5 小时 12k · 滚动 7 天 80k");
+        assert_eq!(
+            lines[3],
+            "Claude 套餐：5 小时窗口 91% · 滚动 7 天 42%（接近限额）"
+        );
+        assert_eq!(lines[4], "读数生成于 3 分钟前 · 读自本地日志");
+        assert_eq!(lines[5], ESTIMATE_NOTE);
+        assert_eq!(tooltip.matches("（接近限额）").count(), 1, "{tooltip}");
+        assert!(
+            !tooltip.contains('!'),
+            "合计模式没有倒计时 / 标题标记：{tooltip}"
+        );
+        assert!(!tooltip.contains("关闭"), "合计模式没有倒计时：{tooltip}");
+    }
+
+    #[test]
+    fn combined_windows_degradation_only_drops_the_claude_status_note() {
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(12_000, 80_000)),
+            Some(pair(100_000, 300_000)),
+            Some(block(88_000, Some(91.0), HOUR)),
+            weekly(246_000, Some(42.0)),
+            true,
+        );
+        // Windows 行为：正文超过 127 个 UTF-16 单元，降级先删阈值括注。
+        let degraded = platform_tooltip_text(Some(&fixture), NOW, true);
+        assert!(!degraded.contains("（接近限额）"), "{degraded}");
+        // 构成、数据时间、估算说明一行都不许被删。
+        for kept in [
+            "合计 近 5 小时 100k · 滚动 7 天 300k",
+            "Claude 近 5 小时 88k · 滚动 7 天 220k",
+            "Codex 近 5 小时 12k · 滚动 7 天 80k",
+            "Claude 套餐：5 小时窗口 91% · 滚动 7 天 42%",
+            "读数生成于 3 分钟前 · 读自本地日志",
+            ESTIMATE_NOTE,
+        ] {
+            assert!(
+                degraded.contains(kept),
+                "降级删掉了不该删的「{kept}」：{degraded}"
+            );
+        }
+    }
+
+    #[test]
+    fn combined_full_tooltip_on_macos_keeps_the_claude_status_note() {
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(12_000, 80_000)),
+            Some(pair(100_000, 300_000)),
+            Some(block(88_000, Some(91.0), HOUR)),
+            weekly(246_000, Some(42.0)),
+            true,
+        );
+
+        // macOS 没有 NOTIFYICONDATA 的 127 单元上限：完整正文照发，不降级。
+        let tooltip = platform_tooltip_text(Some(&fixture), NOW, false);
+        assert!(
+            utf16_len(&tooltip) > TOOLTIP_MAX_UTF16,
+            "这条夹具本就超过 Windows 上限，才需要平台分支：{tooltip}"
+        );
+        assert_eq!(tooltip.matches("（接近限额）").count(), 1, "{tooltip}");
+        let marked = tooltip
+            .lines()
+            .find(|line| line.contains("（接近限额）"))
+            .expect("macOS 正文里括注必须仍在");
+        assert!(
+            marked.starts_with("Claude 套餐"),
+            "阈值括注只能出现在 Claude 套餐行：{marked}"
+        );
+        // 来源、时间、估算与三行构成都在。
+        for kept in [
+            "合计 近 5 小时 100k · 滚动 7 天 300k",
+            "Claude 近 5 小时 88k · 滚动 7 天 220k",
+            "Codex 近 5 小时 12k · 滚动 7 天 80k",
+            "读数生成于 3 分钟前 · 读自本地日志",
+            ESTIMATE_NOTE,
+        ] {
+            assert!(
+                tooltip.contains(kept),
+                "macOS 正文少了「{kept}」：{tooltip}"
+            );
+        }
+    }
+
+    #[test]
+    fn combined_without_a_claude_percent_omits_the_percent_line() {
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(1_000, 2_000)),
+            Some(pair(3_000, 4_000)),
+            None,
+            weekly(0, None),
+            false,
+        );
+        let tooltip = tooltip_text(Some(&fixture), NOW);
+        let lines: Vec<&str> = tooltip.lines().collect();
+        assert_eq!(lines.len(), 4, "{tooltip}");
+        assert!(!tooltip.contains('%'), "{tooltip}");
+        assert!(!tooltip.contains("套餐"), "{tooltip}");
+        assert!(!tooltip.contains("接近限额"), "{tooltip}");
+    }
+
+    #[test]
+    fn a_short_combined_tooltip_keeps_the_mark_on_the_percent_line() {
+        // 极短数字 + 只有 5 小时层百分比 + 不含估算说明：正文仍在 127 单元内，
+        // 因此 `tooltip_text`（Windows 语义的包装）不会触发降级，阈值括注留在
+        // Claude 百分比行。
+        let fixture = sourced_readout(
+            TraySource::Both,
+            Some(pair(1, 1)),
+            Some(pair(2, 2)),
+            Some(block(1, Some(91.0), HOUR)),
+            weekly(1, None),
+            false,
+        );
+        let tooltip = tooltip_text(Some(&fixture), NOW);
+        assert_eq!(tooltip.matches("（接近限额）").count(), 1, "{tooltip}");
+        let marked = tooltip
+            .lines()
+            .find(|line| line.contains("（接近限额）"))
+            .expect("括注仍在");
+        assert!(marked.starts_with("Claude 套餐"), "{marked}");
+        assert!(
+            utf16_len(&tooltip) <= TOOLTIP_MAX_UTF16,
+            "这条夹具本就不该触发降级：{tooltip}"
+        );
     }
 }
