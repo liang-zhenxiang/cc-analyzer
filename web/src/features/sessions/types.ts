@@ -238,6 +238,19 @@ export type SessionRecord = {
   childSession?: ParsedSession;
   childSessions?: ParsedSession[];
   workflowRun?: WorkflowRun;
+  /**
+   * 以下是**投影派生字段**（Issue #455）：只有磁盘投影记录会设置，完整解析
+   * 的记录永远不设置。用途是让工具普查在「不落 `toolInput` 原文」的前提下
+   * 仍能逐位复现分类；取值由 `sessions/toolClassification.ts` 同一份规则算出。
+   */
+  skillName?: string;
+  subagentType?: string;
+  mcpServer?: string;
+  mcpTool?: string;
+  /** Agent/Task 结构化回报的 `totalToolUseCount`（工具普查对账用）。 */
+  agentToolUseCount?: number;
+  /** 「等用户输入」的拒绝已在投影时判定（见 `sessions/toolRejection.ts`）。 */
+  waitRejection?: boolean;
   raw: unknown;
 };
 

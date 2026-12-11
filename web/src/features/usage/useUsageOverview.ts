@@ -31,10 +31,14 @@ import {
 import { checkClaudeRoot, type RootCheck } from "../onboarding/claudeRoot";
 import {
   usageInputFromParsed,
+  usageInputFromProjection,
   sessionUsageHealthOf,
+  sessionUsageHealthOfProjection,
   type SessionUsageHealth
 } from "./usageInput";
 import { codexParseCacheFor } from "./codexParseCache";
+import { claudeProjectionCacheFor } from "./claudeProjectionCache";
+import { projectParsedSession } from "../sessions/parseJsonlProjection";
 
 // 解析缓存与全局搜索共享同一单例（见 sessionParseCache.ts 的注释）：
 // 一个文件只解析一次，消费方再多也不重复付费。
@@ -62,11 +66,13 @@ const CODEX_READ_CONCURRENCY = 8;
 export type UsageScanProgress = { done: number; total: number };
 
 /**
- * Progressive scan behind the usage dashboard: reuses `useSessions` for the
- * session list (metadata scan, cache, import events — all of it), then parses
- * each session once and merges it into a growing aggregate. The window filter
- * is the page's job: it re-crops `inputs` with `aggregateRange` per range, so
- * this hook only ever grows the full-history view.
+ * 第二段（Issue #455）：第一段发布之后，在后台逐会话完整解析、回填正文。
+ *
+ * 它**不改任何统计口径**：投影与完整解析的数值读数逐位相同，这里替换的
+ * 只是“同一条会话的输入对象”（正文、工具原文、文件足迹随之回来）。因此：
+ * - `scanning` 不被重新置 true，页面首屏数字始终可见；
+ * - 替换按会话 `path` 进行，每个会话只替换一次，不会重复计数；
+ * - 失败只记数，保留第一段已发布的投影，不推翻任何数字。
  */
 export function useUsageOverview() {
   const bridges = useBridges();
@@ -75,6 +81,11 @@ export function useUsageOverview() {
   const [aggregate, setAggregate] = useState<UsageAggregate>(emptyAggregate);
   const [progress, setProgress] = useState<UsageScanProgress>({ done: 0, total: 0 });
   const [scanning, setScanning] = useState(true);
+  // 第二段进度：null = 没有在补载。与 `scanning` 完全独立——它只驱动页头
+  // 一句安静的状态，不遮挡任何已发布读数。
+  const [hydrating, setHydrating] = useState<UsageScanProgress | null>(null);
+  // 补载失败的会话数。只记录，不参与 `skipped`（那是第一段读不动的语义）。
+  const [hydrationFailures, setHydrationFailures] = useState(0);
   const [skipped, setSkipped] = useState(0);
   // 根目录自检结果：空态的三步引导要拿真实值判断「目录是否可用」，
   // 而不是像旧代码那样恒定报 true。与扫描共用 `claudeRoot.ts` 的口径。
@@ -88,6 +99,8 @@ export function useUsageOverview() {
   // 说谎的机会。两组分母各自独立，绝不在这里合并成一个比率。
   const [healthStats, setHealthStats] = useState<HealthSnapshot>(emptyHealthSnapshot);
   const scanIdRef = useRef(0);
+  /** 第二段的有效期令牌：新扫描 / 卸载都会让它失效。 */
+  const hydrationIdRef = useRef(0);
 
   // 自检独立于扫描：它只回答「目录在不在、是不是空的」，不做解析。
   // 跟着 bridges / refresh 走，重试扫描时也重查一次目录。
@@ -114,6 +127,11 @@ export function useUsageOverview() {
   // Codex 磁盘缓存的实例身份跟着 bridges.fs 走（见 codexParseCache.ts）：
   // 同一宿主多次挂载共享内存条目，测试里各用各的假桥。
   const codexCache = useMemo(() => codexParseCacheFor(bridges.fs), [bridges.fs]);
+  // Claude 纯数字投影缓存（Issue #455 第一段）：同一份实例身份规则。
+  const projectionCache = useMemo(
+    () => claudeProjectionCacheFor(bridges.fs),
+    [bridges.fs]
+  );
 
   type SessionRead = {
     input: UsageSessionInput | null;
@@ -121,11 +139,77 @@ export function useUsageOverview() {
   };
 
   /**
-   * 一个 Claude 会话的用量输入：进程内完整解析缓存命中就复用，否则读文件
-   * 并完整解析。Claude 侧**不落盘**——`ParsedSession` 含消息正文，落盘等于
-   * 在应用数据目录里再复制一份对话内容。
+   * **第一段**：一个 Claude 会话的用量输入，优先来自纯数字投影缓存。
+   *
+   * 命中投影就只读数字（没有正文、没有工具原文），KPI / 趋势 / 分布可以
+   * 立刻发布；未命中时按旧行为读文件完整解析，解析结果顺手折成投影写盘
+   * ——下一次冷启动就快了。解析缓存（进程内）命中时也折一次投影，二次挂载
+   * 同样不吃亏。
+   *
+   * `ParsedSession` 的完整结果仍只存在内存（见文件头隐私说明）。
    */
-  const readSessionUsage = useCallback(
+  const readSessionProjection = useCallback(
+    async (session: SessionMeta): Promise<SessionRead> => {
+      const cachedProjection = projectionCache.get(
+        session.path,
+        session.mtimeMs,
+        session.sizeBytes
+      );
+      if (cachedProjection) {
+        return {
+          input:
+            cachedProjection.records.length > 0
+              ? usageInputFromProjection(cachedProjection, session)
+              : null,
+          health: sessionUsageHealthOfProjection(cachedProjection)
+        };
+      }
+
+      const cached = parseCache.get(session.path);
+      if (cached && cached.mtimeMs === session.mtimeMs && cached.sizeBytes === session.sizeBytes) {
+        const projection = {
+          ...projectParsedSession(cached.session),
+          projectLabel: session.projectLabel
+        };
+        projectionCache.set(session.path, session.mtimeMs, session.sizeBytes, projection);
+        return {
+          input:
+            projection.records.length > 0
+              ? usageInputFromProjection(projection, session)
+              : null,
+          health: sessionUsageHealthOfProjection(projection)
+        };
+      }
+
+      const text = await bridges.fs.readText(session.path);
+      const parsed = await parseJsonlTextAsync(text, session.path);
+      parseCache.set(session.path, {
+        mtimeMs: session.mtimeMs,
+        sizeBytes: session.sizeBytes,
+        session: parsed
+      });
+      const projection = {
+        ...projectParsedSession(parsed),
+        projectLabel: session.projectLabel
+      };
+      projectionCache.set(session.path, session.mtimeMs, session.sizeBytes, projection);
+      return {
+        input:
+          projection.records.length > 0
+            ? usageInputFromProjection(projection, session)
+            : null,
+        health: sessionUsageHealthOfProjection(projection)
+      };
+    },
+    [bridges, projectionCache]
+  );
+
+  /**
+   * **第二段**：一个 Claude 会话的完整输入。与改造前的读取路径逐字相同：
+   * 进程内解析缓存命中就复用，否则读文件并完整解析。第一段未命中投影时
+   * 已经把完整解析放进 `parseCache`，所以那条路径不会重复读盘。
+   */
+  const readFullSessionUsage = useCallback(
     async (session: SessionMeta): Promise<SessionRead> => {
       const cached = parseCache.get(session.path);
       if (cached && cached.mtimeMs === session.mtimeMs && cached.sizeBytes === session.sizeBytes) {
@@ -156,8 +240,12 @@ export function useUsageOverview() {
   useEffect(() => {
     if (!scanTarget) return;
     const scanId = ++scanIdRef.current;
+    // 新扫描一开始就让上一轮的第二段失效：它手里的 inputs 已经不是当前这份。
+    hydrationIdRef.current += 1;
 
     setScanning(true);
+    setHydrating(null);
+    setHydrationFailures(0);
     setSkipped(0);
     // 总数要等 Codex 文件列完才知道（Claude 会话数 + Codex 文件数）；先按
     // Claude 侧给一个不闪烁的初值，列完立刻校正。
@@ -187,9 +275,9 @@ export function useUsageOverview() {
       // 几乎不会触发；大会话的解析内部也有同一套预算，长任务照样会被切开。
       const budget = new YieldBudget();
 
-      // Codex 磁盘缓存只读一次。首次运行没有文件、坏 JSON、权限不足都按
-      // 空缓存继续——缓存是可再生数据，绝不能挡住扫描本身。
-      await codexCache.load();
+      // Codex / Claude 投影两份磁盘缓存都只读一次。首次运行没有文件、坏
+      // JSON、权限不足都按空缓存继续——缓存是可再生数据，绝不能挡住扫描。
+      await Promise.all([codexCache.load(), projectionCache.load()]);
       if (scanIdRef.current !== scanId) return;
 
       const publish = () => {
@@ -198,6 +286,62 @@ export function useUsageOverview() {
         // Snapshot, not the mutable accumulator: state must stay immutable or
         // a later merge would retroactively edit the "past" render.
         setAggregate(mergeAggregate(emptyAggregate(), accumulated));
+      };
+
+      /**
+       * 第二段：第一段发布完成后，逐会话完整解析并**按 path 替换**输入。
+       *
+       * 只在 `scanning` 落定为 false 之后启动；它从不设置 `scanning`，页面
+       * 顶部已经发布的数字在整个回填过程中保持可见。每 `PUBLISH_EVERY` 个
+       * 会话落一次 state（与第一段的发布节奏一致），避免每会话触发一次全量
+       * 重聚合。失败保留第一段的投影输入，只累加 `hydrationFailures`。
+       */
+      const hydrate = async () => {
+        const hydrationId = ++hydrationIdRef.current;
+        if (scanTarget.length === 0) return;
+        setHydrating({ done: 0, total: scanTarget.length });
+        let replacedCount = 0;
+        let replaceFailed = 0;
+        let replacements = new Map<string, UsageSessionInput>();
+        const budget = new YieldBudget();
+
+        const flush = () => {
+          if (replacements.size === 0) return;
+          const batch = replacements;
+          replacements = new Map();
+          setInputs((previous) =>
+            previous.map((item) => {
+              const path = item.session?.path;
+              return path ? batch.get(path) ?? item : item;
+            })
+          );
+        };
+
+        for (const session of scanTarget) {
+          if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
+          try {
+            const { input } = await readFullSessionUsage(session);
+            if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
+            if (input) replacements.set(session.path, input);
+          } catch {
+            // 第二段失败只记录：已发布的投影仍是一份正确（只是没有正文）的读数。
+            replaceFailed += 1;
+          }
+          replacedCount += 1;
+          if (replacedCount % PUBLISH_EVERY === 0 || replacedCount === scanTarget.length) {
+            flush();
+            setHydrating({ done: replacedCount, total: scanTarget.length });
+          }
+          if (budget.expired()) {
+            await yieldToMain();
+            budget.reset();
+          }
+        }
+
+        if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
+        flush();
+        setHydrating(null);
+        setHydrationFailures(replaceFailed);
       };
 
       // Codex 是旁路来源（Issue #445）：先列文件。目录不存在 / 读不动都返回
@@ -216,7 +360,7 @@ export function useUsageOverview() {
         for (const session of scanTarget) {
           if (scanIdRef.current !== scanId) return;
           try {
-            const { input, health: sessionHealth } = await readSessionUsage(session);
+            const { input, health: sessionHealth } = await readSessionProjection(session);
             if (scanIdRef.current !== scanId) return;
             // H9 六数字：全会话级口径（不筛 records.length>0——空会话
             // 也是「读到了的会话」，它的截断/警告同样是事实）。
@@ -362,12 +506,20 @@ export function useUsageOverview() {
           // 落盘不参与「扫描完成」的等待：大文件序列化会拖慢首屏，而缓存
           // 只是下一次启动的加速器。失败由 store 自己吞掉并保留 dirty。
           void codexCache.persist();
+          void projectionCache.persist();
+          // 第一段已经全部发布；从现在起后台补正文，`scanning` 不再改变。
+          void hydrate();
         }
       }
     };
 
     void scan();
-  }, [scanTarget, readSessionUsage, codexCache]);
+
+    // 卸载 / 重扫：让进行中的第二段失效，不再向已卸载的页面写 state。
+    return () => {
+      hydrationIdRef.current += 1;
+    };
+  }, [scanTarget, readSessionProjection, readFullSessionUsage, codexCache, projectionCache]);
 
   // `refresh` 透出去只为一件事：错误态上的「重试」。不重试的错误提示
   // 等于让用户自己去找刷新会话列表的按钮，而那个按钮在另一个标签里。
@@ -376,6 +528,8 @@ export function useUsageOverview() {
     aggregate,
     progress,
     scanning,
+    hydrating,
+    hydrationFailures,
     error,
     skipped,
     refresh,

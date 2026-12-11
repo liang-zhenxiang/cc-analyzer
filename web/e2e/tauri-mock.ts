@@ -50,6 +50,14 @@ export type MockScenario = {
   };
   /** 让 `import_archive_bundle` 抛错（口令错 / 校验失败）。 */
   bundleImportError?: string;
+  /**
+   * 每次读取 `.jsonl` 会话原文前等待的毫秒数。
+   *
+   * 只用于「两段式加载」（Issue #455）的端到端取证：第一段命中投影缓存时
+   * 不读原文，第二段补载正文才会走 `read_text`。给这一段人为延时，才能
+   * 稳定地断言「数字先出现、正文后恢复」，而不依赖测试机有多快。
+   */
+  readDelayMs?: number;
   /** 更新检查：缺省「已是最新」；给版本号则报有更新 */
   updater?: { currentVersion?: string; version?: string; notes?: string | null };
   /**
@@ -116,6 +124,37 @@ export function installTauriMock(scenario: MockScenario): void {
   const log: Array<{ op: string; args: unknown[] }> = [];
   const listeners = new Map<string, number[]>();
 
+  /**
+   * 虚拟文件在**同一测试内的刷新**之间保持（Issue #455）。
+   *
+   * 真实应用重启后磁盘还在，投影缓存正是靠这一点加速冷启动；而桩每次
+   * `installTauriMock` 都会重置内存里的 `files`，刷新等于把所有磁盘写丢，
+   * 「先写缓存、再刷新命中的」这条路就永远测不到。sessionStorage 是测试内
+   * 唯一的、跨导航保留的介质（Playwright 每个用例一个全新 context，不会
+   * 串味），任何写操作后同步一份即可。
+   */
+  const PERSIST_KEY = "__CCA_E2E_FILES_V1__";
+  const persistedFiles = (() => {
+    try {
+      const raw = sessionStorage.getItem(PERSIST_KEY);
+      if (!raw) return {} as Record<string, string>;
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, string>)
+        : {};
+    } catch {
+      return {} as Record<string, string>;
+    }
+  })();
+  Object.assign(files, persistedFiles);
+  const persistFiles = () => {
+    try {
+      sessionStorage.setItem(PERSIST_KEY, JSON.stringify(files));
+    } catch {
+      // 容量不足 / 隐私模式：桩的持久化只是测试便利，不能反过来打断用例。
+    }
+  };
+
   // 缺省 mtime：一个固定的旧值，够「文件存在且可读」的断言用。要「mtime 近期」
   // 就逐文件给——全局的 `scenario.statMtimeMs`，或 `fileMtimes` / 三个测试钩子。
   const DEFAULT_FILE_MTIME_MS = 1_700_000_000_000;
@@ -140,12 +179,14 @@ export function installTauriMock(scenario: MockScenario): void {
     const key = norm(String(path));
     files[key] = String(contents);
     fileMtimes[key] = mtimeMs ?? Date.now();
+    persistFiles();
     return fileMtimes[key] as number;
   };
   hooks.__CCA_E2E_APPEND_FILE__ = (path, text, mtimeMs) => {
     const key = norm(String(path));
     files[key] = `${files[key] ?? ""}${String(text)}`;
     fileMtimes[key] = mtimeMs ?? Date.now();
+    persistFiles();
     return fileMtimes[key] as number;
   };
   hooks.__CCA_E2E_MTIME__ = (path) => mtimeOf(String(path));
@@ -217,8 +258,13 @@ export function installTauriMock(scenario: MockScenario): void {
           return scenario.home;
         case "app_data_dir":
           return scenario.appData;
-        case "read_text":
-          return readFile(a.path as unknown as string);
+        case "read_text": {
+          const path = String(a.path);
+          if (scenario.readDelayMs && path.endsWith(".jsonl")) {
+            await new Promise((resolve) => setTimeout(resolve, scenario.readDelayMs));
+          }
+          return readFile(path);
+        }
         case "read_head": {
           const max = Number(a.maxBytes ?? 0);
           return readFile(a.path as unknown as string).slice(0, max);
@@ -239,11 +285,19 @@ export function installTauriMock(scenario: MockScenario): void {
         }
         case "write_text":
           files[norm(String(a.path))] = String(a.contents);
+          persistFiles();
+          return null;
+        case "write_text_atomic":
+          // 与真实命令同语义：原子写只影响落盘方式，桩里都落到同一份 files；
+          // 投影缓存（Issue #455）走这条路径，缺了它缓存永远写不下去。
+          files[norm(String(a.path))] = String(a.contents);
+          persistFiles();
           return null;
         case "write_binary":
           // 前端交来的是 base64（PNG 等二进制）。桩不解码——用例断言的是
           // 「交给宿主的内容」，原样存下来即可；解码正确性属于 Rust 命令的职责。
           files[norm(String(a.path))] = String(a.contentsBase64);
+          persistFiles();
           return null;
         case "stat": {
           const content = readFile(a.path as unknown as string);
@@ -385,6 +439,7 @@ export function installTauriMock(scenario: MockScenario): void {
             files[norm(stagedPath)] = file.contents;
             return { entry: file.entry, stagedPath };
           });
+          persistFiles();
           return { manifest: spec.manifest, files: outFiles };
         }
         case "remove_import_staging": {
@@ -393,6 +448,7 @@ export function installTauriMock(scenario: MockScenario): void {
           for (const key of Object.keys(files)) {
             if (key === staging || key.startsWith(`${staging}/`)) delete files[key];
           }
+          persistFiles();
           return null;
         }
         case "plugin:float|enter":

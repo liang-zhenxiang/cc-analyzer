@@ -6,6 +6,7 @@ import type { Bridges } from "../../api/types";
 import { useUsageOverview } from "./useUsageOverview";
 import { sharedSessionParseCache } from "../sessions/sessionParseCache";
 import { CODEX_PARSE_CACHE_FILE } from "./codexParseCache";
+import { CLAUDE_PROJECTION_CACHE_FILE } from "./claudeProjectionCache";
 
 /**
  * The hook sits on top of the real `useSessions` flow, so the fakes here serve
@@ -312,6 +313,8 @@ describe("useUsageOverview", () => {
 
     const first = renderUsageHook(bridges);
     await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    // 文件足迹要等第二段回填：第一段的纯数字投影不落工具路径。
+    await waitFor(() => expect(first.result.current.hydrating).toBeNull());
     const facts = first.result.current.inputs[0]?.fileFacts;
     expect(facts).toHaveLength(1);
     expect(facts?.[0]?.path).toBe("/home/tester/repo/src/a.ts");
@@ -320,6 +323,7 @@ describe("useUsageOverview", () => {
 
     const second = renderUsageHook(bridges);
     await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
     expect(second.result.current.inputs[0]?.fileFacts).toHaveLength(1);
   });
 
@@ -771,7 +775,11 @@ describe("useUsageOverview", () => {
       codexCachePath,
       expect.any(String)
     );
-    // Claude 侧不落盘：没有第二份对话内容被复制到应用数据目录。
+    // Claude 侧落的是**纯数字投影**（Issue #455），不是解析结果：正文
+    // 永远不会被复制到应用数据目录。
+    const projectionCachePath = `/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`;
+    await waitFor(() => expect(files[projectionCachePath]).toBeDefined());
+    expect(files[projectionCachePath]).not.toContain(SENTINEL);
     expect(files[`/app-data/claude-usage-cache-v1.json`]).toBeUndefined();
 
     first.unmount();
@@ -783,8 +791,10 @@ describe("useUsageOverview", () => {
     const second = renderUsageHook(secondBridges);
     await waitFor(() => expect(second.result.current.scanning).toBe(false));
 
-    // Codex 直接命中磁盘缓存；Claude 没有磁盘缓存，按原行为重新读文件解析。
+    // Codex 直接命中磁盘缓存；Claude 第一段命中投影缓存，第二段按原行为
+    // 重新读文件完整解析（正文只在内存里回填）。
     expect(secondCodexReads).not.toHaveBeenCalled();
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
     expect(
       vi.mocked(secondBridges.fs.readText).mock.calls.filter(([path]) => path === claudePath)
     ).not.toHaveLength(0);
@@ -869,5 +879,165 @@ describe("useUsageOverview", () => {
     expect(codexReads).toHaveBeenCalledWith(codexPath);
     expect(result.current.inputs).toHaveLength(2);
     expect(result.current.aggregate.totals.input).toBe(2_000);
+  });
+
+  it("publishes projection numbers first and restores body text in the background", async () => {
+    // Issue #455：第一段先出数字，第二段回填正文；`scanning` 不被第二段重新
+    // 置 true，回填前后数值读数完全不变。
+    const path = `${PROJECTS_ROOT}/-repo-phase-order/ppp.jsonl`;
+    const files: Record<string, string> = {
+      [path]:
+        userLine("p1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("p2", "2026-05-01T10:00:05.000Z")
+    };
+
+    const firstBridges = createUsageBridges(files);
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    await waitFor(() => expect(first.result.current.hydrating).toBeNull());
+    const firstTotals = first.result.current.aggregate.totals;
+    const firstMessages = first.result.current.aggregate.messages;
+    first.unmount();
+    await waitFor(() =>
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeDefined()
+    );
+    sharedSessionParseCache.clear();
+
+    const secondBridges = createUsageBridges(files);
+    let releaseRead!: () => void;
+    const gated = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let parked = false;
+    const originalReadText = secondBridges.fs.readText;
+    secondBridges.fs.readText = vi.fn(async (readPath: string) => {
+      if (readPath === path && !parked) {
+        parked = true;
+        await gated;
+      }
+      return originalReadText(readPath);
+    });
+
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    // 第一段已经发布：投影里有记录、没有正文；第二段正被闸在文件读取上。
+    await waitFor(() => expect(second.result.current.hydrating).not.toBeNull());
+    expect(second.result.current.scanning).toBe(false);
+    const projectedRecord = second.result.current.inputs[0]?.records[0];
+    expect(projectedRecord?.kind).toBe("user");
+    expect(projectedRecord?.text).toBe("");
+    expect(second.result.current.aggregate.totals).toEqual(firstTotals);
+    expect(second.result.current.aggregate.messages).toBe(firstMessages);
+
+    await act(async () => {
+      releaseRead();
+    });
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
+    // 回填后同一份 inputs 被替换：正文回来了，数字一个也没变。
+    expect(second.result.current.inputs[0]?.records[0]?.text).toBe("hi");
+    expect(second.result.current.aggregate.totals).toEqual(firstTotals);
+    expect(second.result.current.aggregate.messages).toBe(firstMessages);
+    expect(second.result.current.hydrationFailures).toBe(0);
+  });
+
+  it("keeps the published projection when a second-stage read fails", async () => {
+    const path = `${PROJECTS_ROOT}/-repo-phase-failure/qqq.jsonl`;
+    const files: Record<string, string> = {
+      [path]:
+        userLine("q1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("q2", "2026-05-01T10:00:05.000Z")
+    };
+
+    const firstBridges = createUsageBridges(files);
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    await waitFor(() => expect(first.result.current.hydrating).toBeNull());
+    const firstTotals = first.result.current.aggregate.totals;
+    first.unmount();
+    await waitFor(() =>
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeDefined()
+    );
+    sharedSessionParseCache.clear();
+
+    // 第一段命中投影缓存；第二段读文件失败。已发布的数字必须保持原样。
+    const secondBridges = createUsageBridges(files);
+    const originalSecondRead = secondBridges.fs.readText;
+    secondBridges.fs.readText = vi.fn(async (readPath: string) => {
+      if (readPath === path) throw new Error("第二段读取失败");
+      return originalSecondRead(readPath);
+    });
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
+
+    expect(second.result.current.hydrationFailures).toBe(1);
+    expect(second.result.current.aggregate.totals).toEqual(firstTotals);
+    expect(second.result.current.inputs).toHaveLength(1);
+    expect(second.result.current.inputs[0]?.records[0]?.text).toBe("");
+  });
+
+  it("cancels an in-flight hydration when a new scan starts", async () => {
+    const path = `${PROJECTS_ROOT}/-repo-phase-cancel/rrr.jsonl`;
+    const extraPath = `${PROJECTS_ROOT}/-repo-phase-cancel/sss.jsonl`;
+    const files: Record<string, string> = {
+      [path]:
+        userLine("r1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("r2", "2026-05-01T10:00:05.000Z")
+    };
+
+    const firstBridges = createUsageBridges(files);
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    await waitFor(() => expect(first.result.current.hydrating).toBeNull());
+    first.unmount();
+    await waitFor(() =>
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeDefined()
+    );
+    sharedSessionParseCache.clear();
+
+    // 第二轮的第一段命中投影；第二段停在第一次完整读取上，等新扫描把它作废。
+    let releaseFirst!: () => void;
+    const gated = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstReadParked = false;
+    const secondBridges = createUsageBridges(files);
+    const originalReadText = secondBridges.fs.readText;
+    secondBridges.fs.readText = vi.fn(async (readPath: string) => {
+      if (readPath === path && !firstReadParked) {
+        firstReadParked = true;
+        await gated;
+      }
+      return originalReadText(readPath);
+    });
+
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(firstReadParked).toBe(true));
+
+    files[extraPath] =
+      userLine("s1", "2026-05-01T11:00:00.000Z") +
+      "\n" +
+      assistantLine("s2", "2026-05-01T11:00:05.000Z");
+    const importHandler = vi.mocked(secondBridges.events.onSessionImport).mock.calls[0]?.[0];
+    await act(async () => {
+      await importHandler?.(extraPath);
+    });
+
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
+    expect(second.result.current.progress).toEqual({ done: 2, total: 2 });
+    expect(second.result.current.inputs).toHaveLength(2);
+    expect(second.result.current.aggregate.messages).toBe(4);
+
+    // 作废的那一轮即使在闸放开后返回，也不得再改这一份 state。
+    await act(async () => {
+      releaseFirst();
+    });
+    expect(second.result.current.inputs).toHaveLength(2);
+    expect(second.result.current.aggregate.messages).toBe(4);
   });
 });

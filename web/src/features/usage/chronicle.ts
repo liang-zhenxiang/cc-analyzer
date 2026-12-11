@@ -10,7 +10,8 @@ import {
   dayStartOf,
   type UsageSessionInput
 } from "./usageAggregations";
-import { classifyToolUse, toolCensus, type ToolCallFact } from "./toolCensus";
+import { toolCensus, type ToolCallFact } from "./toolCensus";
+import { classifyRecordTool } from "../sessions/toolClassification";
 import { compactionStats } from "./compactionStats";
 import { contextQuantiles } from "./contextQuantiles";
 import { errorSignature } from "./errorArchive";
@@ -441,8 +442,10 @@ function deriveToolCalls(records: readonly SessionRecord[]): ToolCallFact[] {
   const facts: ToolCallFact[] = [];
   for (const record of records) {
     if (record.kind !== "tool" || !record.toolName) continue;
+    const key = classifyRecordTool(record);
+    if (!key) continue;
     facts.push({
-      key: classifyToolUse(record.toolName, record.toolInput),
+      key,
       timestamp: record.timestamp,
       sidechain: record.isSidechain === true
     });

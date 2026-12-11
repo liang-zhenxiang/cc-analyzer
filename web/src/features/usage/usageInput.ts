@@ -1,5 +1,6 @@
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { ParsedSession } from "../sessions/types";
+import type { ClaudeProjection } from "../sessions/parseJsonlProjection";
 import type { UsageSessionInput } from "./usageAggregations";
 import { extractErrorEvents } from "./errorStats";
 import { extractToolCalls } from "./toolCensus";
@@ -68,6 +69,49 @@ export function usageInputFromParsed(
     // 快照，既有聚合不读它；窗口级聚合单独消费。
     costState: parsed.costState,
     costStateUnreadable: parsed.costStateUnreadable,
+    session
+  };
+}
+
+/**
+ * 投影的体检数字。投影里的 `health` 是解析时同一趟数出来的六项，缓存命中
+ * 也不会变成另一套口径。
+ */
+export function sessionUsageHealthOfProjection(
+  projection: ClaudeProjection
+): SessionUsageHealth {
+  return { ...projection.health };
+}
+
+/**
+ * 把一份**纯数字投影**折成用量页输入（Issue #455 第一段）。
+ *
+ * 与 `usageInputFromParsed` 的唯一差别是 `fileFacts`：文件足迹需要
+ * `toolInput` / `structuredResult` 里的路径，而投影不落路径，所以第一段
+ * 不提供它——实验室里的文件足迹面板在第二段回填前保持等待态，而不是把
+ * 「没有路径」显示成「没有文件活动」。
+ *
+ * 其余派生（错误事件、工具调用、压缩事件、PR 链接、固定开销、成本快照）
+ * 全部与完整解析同源：它们只吃数值与分类，投影已经把需要的字段带齐。
+ */
+export function usageInputFromProjection(
+  projection: ClaudeProjection,
+  session: SessionMeta
+): UsageSessionInput {
+  return {
+    records: projection.records,
+    projectLabel: projection.projectLabel ?? session.projectLabel,
+    // 与 `usageInputFromParsed` 同一来源：项目的展示路径取扫描元数据，
+    // 而不是记录里的 cwd——两条路径的 `projectPath` 必须逐位相同。
+    projectPath: session.cwd,
+    compactEvents: projection.compactEvents,
+    errorExtract: extractErrorEvents(projection, session),
+    toolCalls: extractToolCalls(projection),
+    // fileFacts 刻意缺席：路径不落盘（见上方注释）。
+    prLinks: projection.prLinks,
+    setupTax: projection.setupTax,
+    costState: projection.costState,
+    costStateUnreadable: projection.costStateUnreadable,
     session
   };
 }

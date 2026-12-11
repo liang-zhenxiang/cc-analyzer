@@ -168,6 +168,22 @@ function ViewFallback() {
   );
 }
 
+/**
+ * 第二段（Issue #455）尚未回填正文时的等待态。
+ *
+ * 只用于**依赖正文或工具路径**的视图（错误预览/档案、故事、项目记忆、
+ * 实验室里的提问画像与文件足迹）。首屏「用量」档全部读数都由纯数字投影
+ * 喂饱，不使用这个占位；它出现的地方若拿空正文直接算，会把「还没读到」
+ * 说成「没有内容」，那比多等几秒更糟。
+ */
+function HydratingPlaceholder() {
+  return (
+    <div className={styles.viewFallback} data-probe="usage-content-pending">
+      <Skeleton variant="table" rows={4} label="正在补载正文" />
+    </div>
+  );
+}
+
 const RANGE_KEY = "cca-usage-range";
 const RANGE_OPTIONS = [7, 30, 90] as const;
 type UsageRange = (typeof RANGE_OPTIONS)[number];
@@ -364,7 +380,7 @@ export function UsageOverviewPage({
   /** 错误事件行的「跳回会话分析定位」回调（N1，与全局搜索的 onReveal 同款）。 */
   onRevealRecord?: (path: string, recordId: string | null) => void;
 } = {}) {
-  const { inputs, progress, scanning, error, skipped, refresh, scannedAt, rootCheck } =
+  const { inputs, progress, scanning, hydrating, error, skipped, refresh, scannedAt, rootCheck } =
     useUsageOverview();
   const [days, setDays] = useState<UsageRange>(readStoredRange);
   // 对照的两段区间各自独立（Issue #377）：A 只有 7/30/90，B 多一个
@@ -1323,19 +1339,27 @@ export function UsageOverviewPage({
           <span
             className={styles.progress}
             data-probe="usage-progress"
+            data-hydrating={hydrating ? "true" : "false"}
             {...(scanning ? { "data-probe-pending": true } : {})}
           >
-            {scanning
-              ? `正在读取 ${progress.done}/${progress.total} 个会话`
-              : view === "compare"
-                ? `对照 · A ${rangeLabel(compareRangeA)} · B ${rangeLabel(compareRangeB)}`
-                : view === "milestones"
-                ? `全部 ${milestoneReport.facts.sessionCount} 个已扫描会话纳入统计`
-                : view === "annual"
-                  ? `全部 ${milestoneReport.facts.sessionCount} 个已扫描会话纳入年度统计`
-                  : view === "lab"
-                    ? `近 ${days} 天内 ${range.kpi.sessions} 个会话纳入统计 · 17 个视角`
-                    : `近 ${days} 天内 ${range.kpi.sessions} 个会话纳入统计`}
+            {scanning ? (
+              `正在读取 ${progress.done}/${progress.total} 个会话`
+            ) : hydrating ? (
+              /* 第二段只加一句安静的状态：第一段的数字已经在页面上，不被遮挡。 */
+              <span data-probe="usage-hydrating">
+                正在补载正文 {hydrating.done}/{hydrating.total}
+              </span>
+            ) : view === "compare" ? (
+              `对照 · A ${rangeLabel(compareRangeA)} · B ${rangeLabel(compareRangeB)}`
+            ) : view === "milestones" ? (
+              `全部 ${milestoneReport.facts.sessionCount} 个已扫描会话纳入统计`
+            ) : view === "annual" ? (
+              `全部 ${milestoneReport.facts.sessionCount} 个已扫描会话纳入年度统计`
+            ) : view === "lab" ? (
+              `近 ${days} 天内 ${range.kpi.sessions} 个会话纳入统计 · 17 个视角`
+            ) : (
+              `近 ${days} 天内 ${range.kpi.sessions} 个会话纳入统计`
+            )}
             {skipped > 0 ? ` · ${skipped} 个会话读取失败已跳过` : ""}
           </span>
           {view === "usage" ? (
@@ -1364,9 +1388,11 @@ export function UsageOverviewPage({
               title={
                 scanning
                   ? "正在扫描会话，扫描完成后可导出"
-                  : "把区间内每个会话导成 JSON、NDJSON 或 CSV（给脚本的稳定契约）"
+                  : hydrating
+                    ? "正在补载正文，完成后可导出完整会话数据"
+                    : "把区间内每个会话导成 JSON、NDJSON 或 CSV（给脚本的稳定契约）"
               }
-              disabled={scanning || exporting}
+              disabled={scanning || hydrating !== null || exporting}
               onClick={() => setSessionExportOpen(true)}
             >
               导出会话数据
@@ -1403,16 +1429,21 @@ export function UsageOverviewPage({
 
       {view === "errors" ? (
         /* 档位主体才需要等代码：页头、进度与导出按钮已在 Suspense 外面，
-           切档时它们不会跟着消失。 */
-        <Suspense fallback={<ViewFallback />}>
-          <ErrorOverviewSection
-            stats={errorStats}
-            days={days}
-            sessionsInWindow={range.kpi.sessions}
-            projectPaths={projectPaths}
-            onRevealRecord={onRevealRecord}
-          />
-        </Suspense>
+           切档时它们不会跟着消失。错误预览与档案聚类的输入是正文，第二段
+           回填前整体保持等待态——半份空 preview 的档案会比空态更误导。 */
+        hydrating ? (
+          <HydratingPlaceholder />
+        ) : (
+          <Suspense fallback={<ViewFallback />}>
+            <ErrorOverviewSection
+              stats={errorStats}
+              days={days}
+              sessionsInWindow={range.kpi.sessions}
+              projectPaths={projectPaths}
+              onRevealRecord={onRevealRecord}
+            />
+          </Suspense>
+        )
       ) : view === "annual" ? (
         /* 用量年报（E4）：吃同一份全历史 inputs、同一次扫描，零新增 I/O。
            窗口控件在这一档隐藏——年报的窗口是「那一年」，页头的「近 N 天」
@@ -1434,18 +1465,24 @@ export function UsageOverviewPage({
             hourlyTokens={range.hourlyTokens}
             sampleDays={sampleDays}
             scanning={scanning}
+            hydrating={hydrating !== null}
           />
         </Suspense>
       ) : view === "chronicle" ? (
         /* 数据故事（Chronicle）：不是读数档，是把前几档的数字串成一篇叙事。
-           组件只排版，数字全部来自 `buildChronicle`；导出走 Markdown。 */
-        <ChroniclePanel
-          chronicle={chronicle}
-          onExport={() => void handleExportChronicle()}
-          exporting={exporting}
-          onExportCard={() => void handleExportChronicleCard()}
-          exportingCard={exportingCard}
-        />
+           组件只排版，数字全部来自 `buildChronicle`；导出走 Markdown。
+           错误预览、首末消息预览都要正文，第二段回填前保持等待态。 */
+        hydrating ? (
+          <HydratingPlaceholder />
+        ) : (
+          <ChroniclePanel
+            chronicle={chronicle}
+            onExport={() => void handleExportChronicle()}
+            exporting={exporting}
+            onExportCard={() => void handleExportChronicleCard()}
+            exportingCard={exportingCard}
+          />
+        )
       ) : view === "memory" ? (
         /* 项目档（Issue #397 / #415）：切换条 → 接续（时间）→ 分支与 PR（钱）
            → 记忆（习惯）。四块共用同一个 `activeKey`，谁也不自带第二个项目
@@ -1459,7 +1496,11 @@ export function UsageOverviewPage({
               onSelect={setActiveProjectKey}
             />
           ) : null}
-          <ProjectHandoffPanel handoff={handoff} onOpenSession={onOpenSession} />
+          {hydrating ? (
+            <HydratingPlaceholder />
+          ) : (
+            <ProjectHandoffPanel handoff={handoff} onOpenSession={onOpenSession} />
+          )}
           <BranchAttributionCard
             inputs={inputs}
             days={days}
@@ -1467,11 +1508,15 @@ export function UsageOverviewPage({
             activeKey={handoff.activeKey}
             activeName={handoff.track?.project?.name ?? ""}
           />
-          <ProjectMemoryPanel
-            memories={projectMemories}
-            activeKey={handoff.activeKey}
-            activeName={handoff.track?.project?.name ?? ""}
-          />
+          {hydrating ? (
+            <HydratingPlaceholder />
+          ) : (
+            <ProjectMemoryPanel
+              memories={projectMemories}
+              activeKey={handoff.activeKey}
+              activeName={handoff.track?.project?.name ?? ""}
+            />
+          )}
         </>
       ) : view === "compare" ? (
         /* 对照（Issue #377）：两段本地自然日区间并排。A/B 状态住在页面（独立

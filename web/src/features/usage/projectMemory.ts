@@ -1,4 +1,5 @@
 import type { SessionRecord } from "../sessions/types";
+import { isWaitRejectionRecord } from "../sessions/toolRejection";
 import { formatProjectPath } from "../../lib/format";
 import { basename } from "../../lib/path";
 import { tokenTotalsOf } from "../sessions/tokenTotals";
@@ -179,14 +180,8 @@ export function filePathOf(record: SessionRecord): string | null {
  * 「等用户输入」不算坑（与 errorStats 的 Issue #146 口径一致）：用户拒绝
  * 授权是交互结果，不是这个项目反复踩的技术问题，混进坑列表只会淹掉真错误。
  */
-const WAIT_TOOL_NAME = "AskUserQuestion";
-const WAIT_REJECTION_TEXT = "user doesn't want to proceed";
-
 function isWaitRejection(record: SessionRecord): boolean {
-  return (
-    record.toolName === WAIT_TOOL_NAME &&
-    (record.toolResult ?? "").includes(WAIT_REJECTION_TEXT)
-  );
+  return isWaitRejectionRecord(record);
 }
 
 /**
