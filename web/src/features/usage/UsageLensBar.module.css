@@ -1,0 +1,211 @@
+/* 「保存的视角」工具条（Issue #481）。
+   仪表盘语言：一条有发丝线边界的浅台阶，不用阴影、不加浮层。
+   颜色 / 间距 / 字号全部走既有令牌，所有交互控件复用 Button / TextInput，
+   焦点环因此沿用项目统一几何，不在这里新增第二条规则。 */
+
+.bar {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+
+.main {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.activeName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+}
+
+.hint {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.editor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.emptyList {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.groupLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.viewList {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一个视角 = 一枚可切换的 chip + 一枚删除图标；激活项用既有强调色描边，
+   不另造选中色。 */
+.viewRow {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--sp-05);
+  padding: 0 var(--sp-05);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+}
+
+.viewRow[data-active="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.viewButton {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-start;
+  padding: 0 var(--sp-1);
+  text-align: left;
+}
+
+.viewName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.viewCount {
+  flex: 0 0 auto;
+  margin-left: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: var(--lh-xs);
+}
+
+.nameField {
+  display: flex;
+  min-width: 0;
+  max-width: 320px;
+  flex-direction: column;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.sectionField {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 两列只在宽窗成立；960 窄窗收成一列，避免 24 个中文板块名在
+   130% 字号下挤成两行还互相压字。网格限宽：编辑区不需要横跨整页，
+   720px 让两列保持可扫读的短行，右侧留白是安静的，不是漏排。 */
+.sectionGrid {
+  display: grid;
+  max-width: 720px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-1) var(--sp-4);
+  margin-top: var(--sp-1);
+}
+
+.sectionItem {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  cursor: pointer;
+}
+
+.sectionItem input {
+  flex: 0 0 auto;
+  margin: var(--sp-05) 0 0;
+}
+
+.sectionItem span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.actionSpacer {
+  flex: 1 1 auto;
+}
+
+.status,
+.error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.status {
+  color: var(--text-secondary);
+}
+
+.error {
+  color: var(--danger);
+}
+
+@media (max-width: 960px) {
+  .sectionGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
