@@ -10,6 +10,13 @@ import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { setSubscription } from "../settings/subscription";
 import { UsageOverviewPage } from "./UsageOverviewPage";
+import {
+  USAGE_SECTIONS,
+  applyLensStore,
+  createLensView,
+  emptyLensStore,
+  resetUsageLensForTest
+} from "./usageLens";
 
 /**
  * 长图排版由 `chronicleCard.test.ts` 自己覆盖；页面用例只关心「接线」——
@@ -251,6 +258,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   setSubscription(false);
   window.localStorage.clear();
+  // 模块级视角缓存必须一起清：只清 localStorage 会让下一个用例继续
+  // 读到上一个用例激活的视角，页面看起来「少了几个板块」。
+  resetUsageLensForTest();
 });
 
 describe("UsageOverviewPage", () => {
@@ -1763,4 +1773,124 @@ it("Round II：会话形状卡挂用量档，四档切换改的是同一张卡",
     "data-shape",
     "signature"
   );
+});
+
+describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
+  /** 每次用独一份 path / 会话 id：解析缓存以 path+size+mtime 为键，复用会让
+   *  上一条用例的时间戳漏进下一条。 */
+  function lensBridges(slot: string) {
+    return createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-lens-${slot}/lens-${slot}.jsonl`]: sessionJsonl(
+        `lens-${slot}`,
+        "claude-sonnet-4-5-20250929",
+        3_600_000
+      )
+    });
+  }
+
+  it("没有激活视角：页头入口在场，全部板块照常渲染，空态不出现", async () => {
+    renderPage(lensBridges("default"));
+    await screen.findByRole("region", { name: "用量总览" });
+
+    expect(document.querySelector('[data-probe="usage-lens-trigger"]')).not.toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-active"]')).toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-editor"]')).toBeNull();
+    expect(document.querySelector('[data-probe="kpi-today"]')).not.toBeNull();
+    expect(document.querySelector('[data-probe="cost-heatmap"]')).not.toBeNull();
+    expect(
+      screen.getByRole("table", { name: "消耗日历（近 12 个月）" })
+    ).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="usage-lens-empty"]')).toBeNull();
+  });
+
+  it("激活视角后只渲染钉住的板块，其余从 DOM 消失", async () => {
+    applyLensStore(
+      createLensView(emptyLensStore(), {
+        name: "只看 KPI 与日历",
+        sections: ["kpi", "usage-calendar"]
+      })
+    );
+    renderPage(lensBridges("filtered"));
+    await screen.findByRole("region", { name: "用量总览" });
+
+    expect(screen.getByText("只看 KPI 与日历")).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="kpi-today"]')).not.toBeNull();
+    expect(
+      screen.getByRole("table", { name: "消耗日历（近 12 个月）" })
+    ).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="cost-heatmap"]')).toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-empty"]')).toBeNull();
+  });
+
+  it("通过页头入口新建视角后，页面立即按勾选过滤", async () => {
+    renderPage(lensBridges("create"));
+    await screen.findByRole("region", { name: "用量总览" });
+    expect(document.querySelector('[data-probe="cost-heatmap"]')).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "视角" }));
+    await userEvent.type(screen.getByLabelText("视角名称"), "两块就够");
+
+    const keep = new Set(["kpi", "usage-calendar"]);
+    for (const box of document.querySelectorAll<HTMLInputElement>(
+      '[data-probe="usage-lens-section"]'
+    )) {
+      if (!keep.has(box.dataset.section ?? "")) await userEvent.click(box);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "保存为新视角" }));
+
+    await waitFor(() =>
+      expect(document.querySelector('[data-probe="cost-heatmap"]')).toBeNull()
+    );
+    expect(document.querySelector('[data-probe="kpi-today"]')).not.toBeNull();
+    expect(
+      screen.getByRole("table", { name: "消耗日历（近 12 个月）" })
+    ).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="usage-lens-active"]')).toHaveTextContent(
+      "两块就够"
+    );
+  }, 15_000);
+
+  it("空视角给如实空态，编辑入口能把编辑区展开", async () => {
+    applyLensStore(createLensView(emptyLensStore(), { name: "空的", sections: [] }));
+    renderPage(lensBridges("empty"));
+    await screen.findByRole("region", { name: "用量总览" });
+
+    expect(await screen.findByText("这个视角没有可显示的板块")).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="usage-lens-empty"]')).not.toBeNull();
+    expect(document.querySelector('[data-probe="kpi-today"]')).toBeNull();
+    expect(document.querySelector('[data-probe="cost-heatmap"]')).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "编辑视角" }));
+    expect(document.querySelector('[data-probe="usage-lens-editor"]')).not.toBeNull();
+    await waitFor(() => expect(screen.getByLabelText("视角名称")).toHaveFocus());
+  });
+
+  it("「退出视角」恢复全部板块", async () => {
+    applyLensStore(
+      createLensView(emptyLensStore(), { name: "只剩 KPI", sections: ["kpi"] })
+    );
+    renderPage(lensBridges("exit"));
+    await screen.findByRole("region", { name: "用量总览" });
+    expect(document.querySelector('[data-probe="cost-heatmap"]')).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "退出视角" }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-probe="cost-heatmap"]')).not.toBeNull()
+    );
+    expect(document.querySelector('[data-probe="usage-lens-active"]')).toBeNull();
+  });
+
+  it("每个 LensSlot 的 id 都在 USAGE_SECTIONS 清单里（页面与清单不漂移）", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/features/usage/UsageOverviewPage.tsx"),
+      "utf8"
+    );
+    const ids = [...source.matchAll(/<LensSlot id="([^"]+)"/g)].map((match) => match[1]);
+    const known = new Set(USAGE_SECTIONS.map((section) => section.id));
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of ids) expect(known.has(id), `未知板块 id：${id}`).toBe(true);
+    // 每个清单项至少被页面用一次；重复出现的 id 只允许是「按行钉」的
+    // 多面板行（这里不锁具体次数，只锁「没有只存在于清单里的空项」）。
+    expect([...new Set(ids)].sort()).toEqual([...known].sort());
+  });
 });

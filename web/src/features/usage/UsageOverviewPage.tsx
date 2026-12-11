@@ -127,6 +127,9 @@ import { PosterPanel } from "./PosterPanel";
 import { ProjectArenaPanel } from "./ProjectArenaPanel";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
 import { Skeleton } from "../../components/Skeleton";
+import { LensSlot } from "./LensSlot";
+import { UsageLensEditor, UsageLensTrigger } from "./UsageLensBar";
+import { resolveVisibleSections, useUsageLens } from "./usageLens";
 import styles from "./UsageOverviewPage.module.css";
 
 /**
@@ -373,6 +376,11 @@ export function UsageOverviewPage({
   const [tokenClass, setTokenClass] = useState<TokenClass>("total");
   const [modelView, setModelView] = useState<"share" | "swap" | "migration">("share");
   const [view, setView] = useState<UsageView>(readStoredView);
+  // 保存的视角（Issue #481）：只决定「哪些板块显示」，不参与任何数据计算。
+  // 展开状态住在页面：空视角的空态也要能把编辑区打开。
+  const lens = useUsageLens();
+  const lensVisible = resolveVisibleSections(lens);
+  const [lensEditing, setLensEditing] = useState(false);
   // 项目档的当前项目（Issue #397）：切换条是两张卡之上唯一的选择器，
   // `null` = 还没手动选过，交给 `buildProjectHandoff` 回退到最近有会话的项目。
   const [activeProjectKey, setActiveProjectKey] = useState<string | null>(null);
@@ -466,6 +474,12 @@ export function UsageOverviewPage({
       // See readStoredActivityView: persistence is optional.
     }
   }, [activityView]);
+
+  // 视角编辑区只属于「用量」档：切走时收起，回来时不会突然展开一个
+  // 用户已经不记得打开过的编辑器。视角本身仍然保持激活。
+  useEffect(() => {
+    if (view !== "usage") setLensEditing(false);
+  }, [view]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1284,6 +1298,15 @@ export function UsageOverviewPage({
                 onChange={(next) => setDays(toRange(next))}
                 ariaLabel="时间范围"
               />
+              {/* 视角入口紧跟时间范围之后（Issue #481）：它只占页头行内
+                  一小段，不能在 1440 下把页头挤成两行。编辑区在页头之后
+                  按需挂载，关闭时页面上不留任何占高度的元素。 */}
+              {view === "usage" ? (
+                <UsageLensTrigger
+                  editing={lensEditing}
+                  onEditingChange={setLensEditing}
+                />
+              ) : null}
             </>
           ) : null}
         </div>
@@ -1370,6 +1393,12 @@ export function UsageOverviewPage({
         <p className={styles.actionError} role="alert">
           {exportError}
         </p>
+      ) : null}
+
+      {/* 视角编辑区只在展开时存在：页头之后、用量档第一块之前。样式是
+          行内卡片，不是 fixed 浮层（WKWebView 的 PDF 不画 fixed）。 */}
+      {view === "usage" && lensEditing ? (
+        <UsageLensEditor onClose={() => setLensEditing(false)} />
       ) : null}
 
       {view === "errors" ? (
@@ -1477,40 +1506,51 @@ export function UsageOverviewPage({
         <>
           {/* H1 晨报（Round HH）：页头与第一张卡之间的一条带子。扫描中不渲染——
               先闪一句「昨日 +0%」比晚半秒出现更糟；没有值得说的事时整条消失。 */}
-          {!scanning && briefing.items.length > 0 ? (
-            <BriefingStrip items={briefing.items} onNavigate={(target) => setView(target)} />
-          ) : null}
+          <LensSlot id="briefing" visible={lensVisible}>
+            {!scanning && briefing.items.length > 0 ? (
+              <BriefingStrip items={briefing.items} onNavigate={(target) => setView(target)} />
+            ) : null}
+          </LensSlot>
           {/* 时间胶囊（Issue #325）：晨报之后的一张小卡——「去年的今天你在做什么」。
               没有可比的历史日时整卡不渲染，不拿空壳占版面。 */}
-          {!scanning && timeCapsule ? <TimeCapsuleCard capsule={timeCapsule} /> : null}
+          <LensSlot id="time-capsule" visible={lensVisible}>
+            {!scanning && timeCapsule ? <TimeCapsuleCard capsule={timeCapsule} /> : null}
+          </LensSlot>
           {/* 值得注意的变化（Issue #383）：时间胶囊之后、计费卡之前。扫描中
               整卡不渲染（晨报同规则）；没有达到阈值的项时仍渲染空态，不整卡
               消失——「最近没变」也是一条事实。 */}
-          {!scanning ? (
-            <InsightsCard
-              insights={insights}
-              inputs={inputs}
-              days={days}
-              now={insightsNow}
-            />
-          ) : null}
+          <LensSlot id="insights" visible={lensVisible}>
+            {!scanning ? (
+              <InsightsCard
+                insights={insights}
+                inputs={inputs}
+                days={days}
+                now={insightsNow}
+              />
+            ) : null}
+          </LensSlot>
           {/* 工作流体检（Issue #391）：紧随「值得注意的变化」、计费卡之前。
               quiet / empty 时组件自己返回 null，页面不为它加条件；唯一的出口
               （打开错误档）由 `openErrorsFromCheckup` 收口。 */}
-          {!scanning ? (
-            <WorkflowCheckupCard
-              checkup={workflowCheckup}
-              onOpenErrors={openErrorsFromCheckup}
-            />
-          ) : null}
+          <LensSlot id="workflow-checkup" visible={lensVisible}>
+            {!scanning ? (
+              <WorkflowCheckupCard
+                checkup={workflowCheckup}
+                onOpenErrors={openErrorsFromCheckup}
+              />
+            ) : null}
+          </LensSlot>
           {/* 归因行与压缩统计 top3 共用同一个「打开会话」握手，不新开跳转路径。 */}
-          <BillingWindowCard
-            inputs={inputs}
-            readouts={readouts}
-            officialLimits={officialLimits}
-            onOpenSession={onOpenSession}
-          />
+          <LensSlot id="billing" visible={lensVisible}>
+            <BillingWindowCard
+              inputs={inputs}
+              readouts={readouts}
+              officialLimits={officialLimits}
+              onOpenSession={onOpenSession}
+            />
+          </LensSlot>
 
+          <LensSlot id="kpi" visible={lensVisible}>
           <div className={styles.kpiRow}>
             {/* 首格「今天」（Issue #342）：打开应用最想知道的是「我今天用了
                 多少」。它固定为本地今天，不随区间档位变化；今天没有记录时
@@ -1701,37 +1741,65 @@ export function UsageOverviewPage({
               <EquivalentsToggle tokens={range.kpi.tokens} />
             </p>
           </div>
+          </LensSlot>
+
+          {/* 空视角的空态（Issue #481）：不白屏、不悄悄回退到全部板块——
+              如实说明「这个视角没有可显示的板块」，并就地给编辑入口。 */}
+          {lensVisible !== null && lensVisible.size === 0 ? (
+            <div className={styles.lensEmpty} data-probe="usage-lens-empty">
+              <EmptyState
+                title="这个视角没有可显示的板块"
+                description="给它勾选几个板块，或者退出视角回到全部板块。"
+                action={
+                  <Button type="button" variant="secondary" onClick={() => setLensEditing(true)}>
+                    编辑视角
+                  </Button>
+                }
+              />
+            </div>
+          ) : null}
 
           {/* G1 故事线（Round GG）：按日期倒序的日行，收起时首屏只占一列高。
               住在 KPI 与周战报之间——KPI 是量级、故事线是「这些量级落在哪些
               日子」，读者从「多大」滑到「什么时候」再进「这周 vs 上周」。
               吃窗口化 `shapeInputs`（P0-1）：工作日志与 KPI 必须是同一段区间，
               面板内再默认只列 5 天、按需增量展开。 */}
-          <StoryLogPanel inputs={shapeInputs} days={days} storyDays={storyDays} />
+          <LensSlot id="story-log" visible={lensVisible}>
+            <StoryLogPanel inputs={shapeInputs} days={days} storyDays={storyDays} />
+          </LensSlot>
 
           {/* F3 周战报（Round CC）：本周 vs 上周的四行读数住在 KPI 与两列网格
               之间——KPI 是「这 N 天」的量级，战报是「这周比上周」的方向，
               先量级后方向。自然周口径（周一起始）与下方计费卡的滚动 7 天
               是两个问题，面板脚注各自声明。 */}
-          <WeeklyDigestPanel inputs={inputs} now={readouts.now} />
+          <LensSlot id="weekly-digest" visible={lensVisible}>
+            <WeeklyDigestPanel inputs={inputs} now={readouts.now} />
+          </LensSlot>
 
           {/* 跨来源对比（Issue #463）：周战报回答「本周比上周」，这张面板回答
               「这些量落在哪个工具」——它是全宽面板（双轨与双栏在半宽下会挤），
               纯 Claude 用户看不到它（组件内部整块返回 null）。 */}
-          <CrossSourcePanel inputs={inputs} days={days} now={readouts.now} />
+          <LensSlot id="cross-source" visible={lensVisible}>
+            <CrossSourcePanel inputs={inputs} days={days} now={readouts.now} />
+          </LensSlot>
 
           {/* D1 会话对比（Round DD）：token 前两名的并排读数。整行、在周战报之后
               ——它是「两段会话」的粒度，跟下面按天/按项目的网格不是同一层。 */}
-          <SessionComparePanel inputs={inputs} />
+          <LensSlot id="session-compare" visible={lensVisible}>
+            <SessionComparePanel inputs={inputs} />
+          </LensSlot>
 
           {/* 成本归因（Issue #429）：会话对比回答「两段会话差多少」，这张卡
               回答「这一段为什么贵」——先比量级，再解释贵的来源，顺序读得通。
               与对比面板同一层粒度（单个会话），所以紧挨着它。 */}
-          <CostAttributionPanel inputs={inputs} />
+          <LensSlot id="cost-attribution" visible={lensVisible}>
+            <CostAttributionPanel inputs={inputs} />
+          </LensSlot>
 
           {/* 两列网格：单列文档流下仪表盘比视口高 43%，「按项目分布」「按模型分布」
           「活跃时段」三块因此从来没进过首屏，也没进过任何一张归档截图。 */}
           <div className={styles.board}>
+            <LensSlot id="distribution-row" visible={lensVisible}>
             <Panel
               title="每日 Token 消耗"
               actions={
@@ -1751,11 +1819,13 @@ export function UsageOverviewPage({
                 height={170}
               />
             </Panel>
+            </LensSlot>
 
             {/* F2 擂台（Round CC）：「按项目分布」升级为可切换面板——默认仍是
                 原来的横向条形图，点「对比」整块换成左右镜像的对垒视图。标题与
                 actions 是同一视觉单元，切换必须连标题一起换，所以整块面板由
                 ProjectArenaPanel 渲染。 */}
+            <LensSlot id="distribution-row" visible={lensVisible}>
             <ProjectArenaPanel
               inputs={inputs}
               days={days}
@@ -1763,64 +1833,78 @@ export function UsageOverviewPage({
               projects={range.topProjects}
               projectSources={projectSources}
             />
+            </LensSlot>
 
             {/* F6 项目卡片（Round CC）：一张卡一段读数 + 14 天走势，半宽列读不全；
                 整行插在分布与日历之间——「先看分布、再挑一个项目看细读数」。 */}
-            <div className={styles.compactionRow}>
-              <ProjectCardsPanel inputs={inputs} days={days} />
-            </div>
+            <LensSlot id="project-cards" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <ProjectCardsPanel inputs={inputs} days={days} />
+              </div>
+            </LensSlot>
 
             {/* D4 指纹雷达｜D8 工作习惯（Round DD）：两张半宽卡并排。
                 窄窗（<=1080px）各自整行——雷达 176px + 右侧读数在单列里放不下。 */}
-            <div className={styles.halfPanel}>
-              <FingerprintPanel inputs={inputs} />
-            </div>
-            <div className={styles.halfPanel}>
-              <WorkHabitsPanel inputs={inputs} now={readouts.now} />
-            </div>
+            <LensSlot id="fingerprint-habits" visible={lensVisible}>
+              <div className={styles.halfPanel}>
+                <FingerprintPanel inputs={inputs} />
+              </div>
+            </LensSlot>
+            <LensSlot id="fingerprint-habits" visible={lensVisible}>
+              <div className={styles.halfPanel}>
+                <WorkHabitsPanel inputs={inputs} now={readouts.now} />
+              </div>
+            </LensSlot>
 
             {/* 消耗日历（Issue #187）：53 列的网格不可能塞进半宽列。它是全应用
                 最具传播力的一张图，占住整行；聚合依赖只有 `inputs`——7/30/90
                 区间选择器与它正交（面板脚注声明）。 */}
-            <div className={styles.compactionRow}>
-              <UsageCalendarPanel
-                inputs={inputs}
-                now={calendarNow}
-                anomalyDays={anomalyByDay}
-                onOpenSession={onOpenSession}
-                drillRequest={dayDrill}
-                onDrillHandled={() => setDayDrill(null)}
-              />
-            </div>
+            <LensSlot id="usage-calendar" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <UsageCalendarPanel
+                  inputs={inputs}
+                  now={calendarNow}
+                  anomalyDays={anomalyByDay}
+                  onOpenSession={onOpenSession}
+                  drillRequest={dayDrill}
+                  onDrillHandled={() => setDayDrill(null)}
+                />
+              </div>
+            </LensSlot>
 
             {/* 成本热点日历（Issue #476）：消耗日历回答「哪天贵」，这张网格回答
                 「钱在哪几天、集中在哪个项目」。紧随消耗日历、整行——日 × 项目
                 的二维网格需要宽度，半宽列会退回成看不清的色点阵。窗口跟随上方
                 区间选择器（与消耗日历固定 365 天不同），口径写在面板脚注里。 */}
-            <div className={styles.compactionRow}>
-              <CostHeatmapPanel
-                inputs={inputs}
-                days={days}
-                now={readouts.now}
-                scanning={scanning}
-                onOpenSession={onOpenSession}
-              />
-            </div>
+            <LensSlot id="cost-heatmap" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <CostHeatmapPanel
+                  inputs={inputs}
+                  days={days}
+                  now={readouts.now}
+                  scanning={scanning}
+                  onOpenSession={onOpenSession}
+                />
+              </div>
+            </LensSlot>
 
             {/* D7 会话甘特（Round DD）：一行一会话，重叠看得见。整行。
                 吃窗口化 `shapeInputs`（Issue #365）：横轴刻度密度按区间档位
                 选（`days`），若喂全历史 `inputs`，30 天档会给 300 天的数据
                 排出 43 个周刻度、标签互相压字；按区间裁剪后区间外的会话也
                 自然离场。 */}
-            <div className={styles.compactionRow}>
-              <SessionGanttPanel
-                inputs={shapeInputs}
-                days={days}
-                now={readouts.now}
-                onOpenSession={onOpenSession}
-              />
-            </div>
+            <LensSlot id="session-gantt" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <SessionGanttPanel
+                  inputs={shapeInputs}
+                  days={days}
+                  now={readouts.now}
+                  onOpenSession={onOpenSession}
+                />
+              </div>
+            </LensSlot>
 
+            <LensSlot id="model-row" visible={lensVisible}>
             <Panel
               title="按模型分布"
               actions={
@@ -1886,98 +1970,113 @@ export function UsageOverviewPage({
                 </>
               )}
             </Panel>
+            </LensSlot>
 
             {/* H6 模型跷跷板：紧贴「按模型分布」——占比看「总量在谁那」，
                 跷跷板看「逐月此消彼长」。窗口覆盖 ≥2 个自然月才渲染
                 （一根条不成画）。数据与迁移共用 migration.windowed（同窗口
                 只筛一遍）。 */}
-            {seesawMonthCount >= 2 ? (
-              <Panel
-                title="模型跷跷板"
-                actions={<ProvenanceBadge provenance="logged" />}
-              >
-                <ModelSeesawPanel
-                  sessions={migration.windowed}
-                  months={seesawMonthCount}
-                  now={readouts.now}
-                />
-              </Panel>
-            ) : null}
+            <LensSlot id="model-row" visible={lensVisible}>
+              {seesawMonthCount >= 2 ? (
+                <Panel
+                  title="模型跷跷板"
+                  actions={<ProvenanceBadge provenance="logged" />}
+                >
+                  <ModelSeesawPanel
+                    sessions={migration.windowed}
+                    months={seesawMonthCount}
+                    now={readouts.now}
+                  />
+                </Panel>
+              ) : null}
+            </LensSlot>
 
             {/* F1 Token 流向（三层 Sankey）紧贴「按模型分布」：先看模型占比，再看
                 「哪个项目把 token 喂给了哪个模型、哪类计数器」。整行同
                 compactionRow 形态——三层图在单列里会挤扁，44px 的行容不下它。 */}
-            <div className={styles.compactionRow}>
-              <FlowDiagramPanel diagram={flow} />
-            </div>
+            <LensSlot id="flow" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <FlowDiagramPanel diagram={flow} />
+              </div>
+            </LensSlot>
 
             {/* P1-3：活跃时段与会话形状并排——两者都是「活动 / 会话的形状」，
                 半宽各一格；窄窗（≤1080px）由 `.halfPanel` 收回整行。此前活跃
                 时段独占半行、右侧整块空白，形状却整行，白白多一行高度。 */}
-            <div className={styles.halfPanel}>
-              <Panel
-                title="活跃时段（周 × 小时）"
-                actions={
-                  <SegmentedControl
-                    items={ACTIVITY_ITEMS}
-                    value={activityView}
-                    onChange={setActivityView}
-                    ariaLabel="活跃时段视图"
-                  />
-                }
-              >
-                {activityView === "clock" ? (
-                  <ActivityClockPanel clock={clock} />
-                ) : (
-                  <Heatmap counts={range.hourly} ariaLabel="活跃时段热力图" />
-                )}
-              </Panel>
-            </div>
+            <LensSlot id="activity-shape" visible={lensVisible}>
+              <div className={styles.halfPanel}>
+                <Panel
+                  title="活跃时段（周 × 小时）"
+                  actions={
+                    <SegmentedControl
+                      items={ACTIVITY_ITEMS}
+                      value={activityView}
+                      onChange={setActivityView}
+                      ariaLabel="活跃时段视图"
+                    />
+                  }
+                >
+                  {activityView === "clock" ? (
+                    <ActivityClockPanel clock={clock} />
+                  ) : (
+                    <Heatmap counts={range.hourly} ariaLabel="活跃时段热力图" />
+                  )}
+                </Panel>
+              </div>
+            </LensSlot>
 
             {/* I1/I3/I9/I10 会话形状卡（Round II）：与活跃时段同一行（P1-3）；
                 四档里最后一档就是工具配方，与下方工具普查相邻最顺。本组件
                 内部实现不改（标签 / 柱宽由另一项修复负责），这里只调整挂载
                 位置与容器 class。 */}
-            <div className={styles.halfPanel}>
-              <SessionShapePanel inputs={shapeInputs} />
-            </div>
+            <LensSlot id="activity-shape" visible={lensVisible}>
+              <div className={styles.halfPanel}>
+                <SessionShapePanel inputs={shapeInputs} />
+              </div>
+            </LensSlot>
 
             {/* 请求固定开销（Issue #420）：紧贴「工具与 Skill」之前——读者从
                 「每次请求携带了多少」直接滑到「实际调用了多少」。扫描中整卡
                 不渲染（渐进扫描的半份数据会把「还没扫到」误判成 0 次调用），
                 也不要留下空的 .compactionRow（网格 gap 会多出 12px 空洞）。 */}
-            {!scanning && setupTax.status === "ok" ? (
-              <div className={styles.compactionRow}>
-                <SetupTaxCard tax={setupTax} />
-              </div>
-            ) : null}
+            <LensSlot id="setup-tax" visible={lensVisible}>
+              {!scanning && setupTax.status === "ok" ? (
+                <div className={styles.compactionRow}>
+                  <SetupTaxCard tax={setupTax} />
+                </div>
+              ) : null}
+            </LensSlot>
 
             {/* 工具与 skill（N3）住活跃时段之后、压缩统计之前（design 裁决 10）：
                 「量级主体 → 配置清单 → 现场（会话）」是一条横向叙事，整行同
                 compactionRow 形态（复用同一个类——两处整行容器不该有两个名字）。 */}
-            <div className={styles.compactionRow}>
-              <ToolCensusPanel
-                census={census}
-                days={days}
-                sessionsInWindow={range.kpi.sessions}
-                toolFacts={toolFacts}
-                calendarRows={calendarRows}
-                onOpenSession={onOpenSession}
-              />
-            </div>
+            <LensSlot id="tool-census" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <ToolCensusPanel
+                  census={census}
+                  days={days}
+                  sessionsInWindow={range.kpi.sessions}
+                  toolFacts={toolFacts}
+                  calendarRows={calendarRows}
+                  onOpenSession={onOpenSession}
+                />
+              </div>
+            </LensSlot>
 
             {/* 压缩统计住满第三行整行（design §4）：两列网格里塞半宽会留空洞，
                 这块面板本来就是一条横向叙事。G7 上下文峰值分位挂它底部（页面在
                 memo 里按窗口算好 ContextQuantiles 传进来，组件保持哑组件）。 */}
-            <div className={styles.compactionRow}>
-              <CompactionStatsPanel
-                stats={compaction}
-                days={days}
-                quantiles={contextQuantilesWindow}
-                cacheHealth={cacheHealth}
-                onOpenSession={onOpenSession}
-              />
-            </div>
+            <LensSlot id="compaction" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <CompactionStatsPanel
+                  stats={compaction}
+                  days={days}
+                  quantiles={contextQuantilesWindow}
+                  cacheHealth={cacheHealth}
+                  onOpenSession={onOpenSession}
+                />
+              </div>
+            </LensSlot>
           </div>
         </>
       )}

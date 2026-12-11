@@ -457,6 +457,17 @@
   margin-top: var(--sp-3);
 }
 
+/* 空视角的空态（Issue #481）：占一块通栏面板的高度并居中，既不白屏，
+   也不让一句说明贴在页顶孤零零地悬着。 */
+.lensEmpty {
+  display: grid;
+  min-height: 320px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+
 @media (max-width: 1080px) {
   .halfPanel {
     grid-column: 1 / -1;
