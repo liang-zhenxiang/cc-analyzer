@@ -19,6 +19,7 @@ import { MultiComparePanel } from "./MultiComparePanel";
 import { PromptRhythmPanel } from "./PromptRhythmPanel";
 import { PromptProfilePanel } from "./PromptProfilePanel";
 import { ToolEcosystemPanel } from "./ToolEcosystemPanel";
+import { Skeleton } from "../../components/Skeleton";
 import styles from "./LabView.module.css";
 
 /**
@@ -46,7 +47,8 @@ export function LabView({
   onOpenSession,
   hourlyTokens,
   sampleDays,
-  scanning
+  scanning,
+  hydrating
 }: {
   inputs: readonly UsageSessionInput[];
   days: number;
@@ -58,6 +60,12 @@ export function LabView({
   /** 窗口内有逐小时读数的天数——少于 3 天时推演卡不给滑杆。 */
   sampleDays: number;
   scanning: boolean;
+  /**
+   * 第二段（Issue #455）正在补载正文。提问画像 / 提示节奏读消息正文，
+   * 文件足迹读工具输入里的路径——投影里都没有，回填前保持等待态，
+   * 不把「还没读到」显示成「没有内容」。
+   */
+  hydrating: boolean;
 }) {
   return (
     <section className={styles.lab} aria-label="数据实验室" data-probe="lab-view">
@@ -148,7 +156,11 @@ export function LabView({
         </div>
 
         <div className={`${styles.card} ${styles.footprint}`} data-lab-card="footprint">
-          <ProjectFootprintPanel inputs={inputs} days={days} now={now} plan={plan} />
+          {hydrating ? (
+            <Skeleton variant="table" rows={4} label="正在补载正文" />
+          ) : (
+            <ProjectFootprintPanel inputs={inputs} days={days} now={now} plan={plan} />
+          )}
         </div>
 
         {/* I4 多选对照：与工具生态同一维度叙事（讲其中几个），但表格要 4 列
@@ -167,13 +179,21 @@ export function LabView({
         </div>
 
         <div className={`${styles.card} ${styles.scatter}`} data-lab-card="scatter">
-          <PromptRhythmPanel inputs={inputs} days={days} now={now} onOpenSession={onOpenSession} />
+          {hydrating ? (
+            <Skeleton variant="table" rows={4} label="正在补载正文" />
+          ) : (
+            <PromptRhythmPanel inputs={inputs} days={days} now={now} onOpenSession={onOpenSession} />
+          )}
         </div>
 
         {/* I5 提问画像：实验室档末尾——提示节奏讲「多久问一次」，这里讲
             「问的是什么形状」。整行，五档标签才排得开。 */}
         <div className={`${styles.card} ${styles.profile}`} data-lab-card="profile">
-          <PromptProfilePanel inputs={inputs} days={days} now={now} />
+          {hydrating ? (
+            <Skeleton variant="table" rows={4} label="正在补载正文" />
+          ) : (
+            <PromptProfilePanel inputs={inputs} days={days} now={now} />
+          )}
         </div>
       </div>
     </section>

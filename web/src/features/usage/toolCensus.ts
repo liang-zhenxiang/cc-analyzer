@@ -1,7 +1,17 @@
 import type { SessionRecord, ParsedSession } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { sessionTitle } from "../sessions/metadataCache";
+import {
+  classifyRecordTool,
+  classifyToolUse,
+  type ToolBucketKey
+} from "../sessions/toolClassification";
 import { addLocalDays, dayStartOf, type UsageSessionInput } from "./usageAggregations";
+
+// 分桶规则上移到 sessions 层（Issue #455）：投影与完整解析共用同一份判定。
+// 这里原样再导出，既有测试与页面 import 的路径保持不变。
+export { classifyToolUse };
+export type { ToolBucketKey };
 
 /**
  * 跨会话工具普查（N3，design.md §1）。四桶分口径 + 两个计数口径并列：
@@ -16,46 +26,6 @@ import { addLocalDays, dayStartOf, type UsageSessionInput } from "./usageAggrega
  * 并入所在会话；独立子会话文件（childSessionPath 链接形态）按普通会话各算
  * 一次——两种形态不在同一份数据里共存，无重叠。
  */
-
-/** 分桶标识：先命中先归（研究报告 §2 的可编码规则，逐字实现）。 */
-export type ToolBucketKey =
-  | { kind: "builtin"; toolName: string }
-  | { kind: "skill"; skillName: string }
-  | { kind: "mcp"; server: string; toolName: string }
-  | { kind: "subagent"; subagentType: string };
-
-/** 字段缺省时的兜底名（与 subagentType 的 "(unknown)" 同一约定）。 */
-const UNKNOWN_LABEL = "(unknown)";
-
-/**
- * 一次 tool_use 的分桶判定。判定顺序**先命中先归**（与研究报告 §2 逐字一致）：
- * mcp__ 前缀 → Agent/Task → Skill → 内置。`input` 是 `unknown`（磁盘边界），
- * 安全取值：对象且字段为 string 才认，任何形态都不 throw。
- */
-export function classifyToolUse(name: string, input: unknown): ToolBucketKey {
-  // 实测 mcp__<server>__<tool> 的 split("__") 恒 3 段（server 可含单下划线）；
-  // 段数 <3 的畸形名整个名字当工具名，server 后仅有的一段（缺则兜底）。
-  if (name.startsWith("mcp__")) {
-    const parts = name.split("__");
-    const server = parts[1] && parts[1].length > 0 ? parts[1] : UNKNOWN_LABEL;
-    const toolName = parts.length >= 3 ? parts.slice(2).join("__") : name;
-    return { kind: "mcp", server, toolName };
-  }
-  // Task 是旧名/别名（本机 0 次）；parseJsonl 的 toolCategory 同款两认。
-  if (name === "Agent" || name === "Task") {
-    return { kind: "subagent", subagentType: stringField(input, "subagent_type") ?? UNKNOWN_LABEL };
-  }
-  if (name === "Skill") {
-    return { kind: "skill", skillName: stringField(input, "skill") ?? UNKNOWN_LABEL };
-  }
-  return { kind: "builtin", toolName: name };
-}
-
-function stringField(input: unknown, key: string): string | null {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
-  const value = (input as Record<string, unknown>)[key];
-  return typeof value === "string" && value.length > 0 ? value : null;
-}
 
 /** 一条工具调用事实：readSession 一趟产出，之后只与窗口聚合打交道。 */
 export type ToolCallFact = {
@@ -88,18 +58,27 @@ export type ToolCallFact = {
  * 静默丢四成调用）。未配对的 tool_use 也算：调用确实发起过，与错误聚合的
  * 分母口径一致。
  */
-export function extractToolCalls(parsed: ParsedSession): ToolCallFact[] {
+export function extractToolCalls(parsed: Pick<ParsedSession, "records" | "sidechainMessages">): ToolCallFact[] {
   const facts: ToolCallFact[] = [];
   const consume = (record: SessionRecord) => {
     if (record.kind !== "tool" || !record.toolName) return;
+    const key = classifyRecordTool(record);
+    if (!key) return;
     const fact: ToolCallFact = {
-      key: classifyToolUse(record.toolName, record.toolInput),
+      key,
       timestamp: record.timestamp,
       sidechain: record.isSidechain === true
     };
-    const structured = record.structuredResult;
-    if (structured && structured.toolName === "Agent" && structured.totalToolUseCount != null) {
-      fact.agentToolUseCount = structured.totalToolUseCount;
+    // 投影记录带派生字段；完整解析记录带结构化结果。两条来源同一个数字。
+    const agentToolUseCount =
+      record.agentToolUseCount ??
+      (record.structuredResult &&
+      record.structuredResult.toolName === "Agent" &&
+      record.structuredResult.totalToolUseCount != null
+        ? record.structuredResult.totalToolUseCount
+        : undefined);
+    if (agentToolUseCount != null) {
+      fact.agentToolUseCount = agentToolUseCount;
     }
     // 只有配对了 tool_result 的调用才带耗时与错误观测；unmatched 的 tool_use
     // 停留在「发起过」这一层（census 照旧计入，toolHealth 不把它当成功）。

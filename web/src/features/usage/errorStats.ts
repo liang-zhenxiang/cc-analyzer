@@ -1,5 +1,6 @@
 import type { ParsedSession, SessionRecord } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
+import { isWaitRejectionRecord } from "../sessions/toolRejection";
 import { addLocalDays, dayStartOf, type UsageSessionInput } from "./usageAggregations";
 
 /**
@@ -102,12 +103,12 @@ export const ANOMALY_RULE_TEXT =
   `异常日 = 归一数超过窗口中位数 ${ANOMALY_MULTIPLIER} 倍且当日错误 ≥ ${ANOMALY_MIN_ERRORS} 条`;
 
 /**
- * 「等用户输入」不算失败（Issue #146 口径）。排除是白名单文本规则，仅此一条：
- * AskUserQuestion 的拒绝文案是平台固定文案，可靠；其他工具的语义拒绝（若出现）
- * v1 不猜。
+ * 「等用户输入」不算失败（Issue #146 口径）。判定搬到 `sessions/toolRejection.ts`：
+ * 投影不落 `toolResult` 正文，但会带上同一条判定的布尔结果（Issue #455）。
  */
-const WAIT_TOOL_NAME = "AskUserQuestion";
-const WAIT_REJECTION_TEXT = "user doesn't want to proceed";
+function isWaitRejection(record: SessionRecord): boolean {
+  return isWaitRejectionRecord(record);
+}
 
 /** preview 上限与截断规则：首行（平台固定文案）+ 200 字符封顶。 */
 const PREVIEW_LIMIT = 200;
@@ -115,13 +116,6 @@ const PREVIEW_LIMIT = 200;
 function previewOf(text: string): string {
   const firstLine = text.split("\n", 1)[0] ?? "";
   return firstLine.slice(0, PREVIEW_LIMIT);
-}
-
-function isWaitRejection(record: SessionRecord): boolean {
-  return (
-    record.toolName === WAIT_TOOL_NAME &&
-    (record.toolResult ?? "").includes(WAIT_REJECTION_TEXT)
-  );
 }
 
 function dayFactsOf(days: Map<number, ErrorDayFacts>, dayStart: number): ErrorDayFacts {
@@ -137,7 +131,10 @@ function dayFactsOf(days: Map<number, ErrorDayFacts>, dayStart: number): ErrorDa
  * 从一个已解析会话提取错误事件与逐日分母（含 sidechainMessages，design §3：
  * 实测 35.4% 的工具错误在子链，只看主链会静默丢三分之一）。
  */
-export function extractErrorEvents(parsed: ParsedSession, meta: SessionMeta): ErrorSessionFacts {
+export function extractErrorEvents(
+  parsed: Pick<ParsedSession, "records" | "sidechainMessages" | "path">,
+  meta: SessionMeta
+): ErrorSessionFacts {
   const events: ErrorEvent[] = [];
   const days = new Map<number, ErrorDayFacts>();
   const path = parsed.path;
