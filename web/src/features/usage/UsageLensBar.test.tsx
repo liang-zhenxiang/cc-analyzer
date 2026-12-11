@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { UsageLensBar } from "./UsageLensBar";
+import { UsageLensEditor, UsageLensTrigger } from "./UsageLensBar";
 import {
   MAX_LENS_NAME_LENGTH,
   MAX_LENS_VIEWS,
@@ -15,10 +15,15 @@ import {
   resolveVisibleSections
 } from "./usageLens";
 
-/** 展开状态由页面持有，测试用同款受控包装。 */
+/** 入口在页头、编辑区按需挂载——测试用同款受控包装。 */
 function Harness() {
   const [editing, setEditing] = useState(false);
-  return <UsageLensBar editing={editing} onEditingChange={setEditing} />;
+  return (
+    <>
+      <UsageLensTrigger editing={editing} onEditingChange={setEditing} />
+      {editing ? <UsageLensEditor onClose={() => setEditing(false)} /> : null}
+    </>
+  );
 }
 
 function renderBar() {
@@ -50,11 +55,10 @@ afterEach(() => {
 });
 
 describe("UsageLensBar", () => {
-  it("没有激活视角时只有安静的「视角 / 全部板块」，没有编辑区与退出按钮", () => {
+  it("没有激活视角时只有「视角」入口，没有编辑区与退出按钮", () => {
     renderBar();
     expect(toggleButton()).toHaveTextContent("视角");
     expect(document.querySelector('[data-probe="usage-lens-active"]')).toBeNull();
-    expect(document.body).toHaveTextContent("全部板块");
     expect(document.querySelector('[data-probe="usage-lens-editor"]')).toBeNull();
     expect(document.querySelector('[data-probe="usage-lens-exit"]')).toBeNull();
   });

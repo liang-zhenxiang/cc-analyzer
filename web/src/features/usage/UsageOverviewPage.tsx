@@ -128,7 +128,7 @@ import { ProjectArenaPanel } from "./ProjectArenaPanel";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
 import { Skeleton } from "../../components/Skeleton";
 import { LensSlot } from "./LensSlot";
-import { UsageLensBar } from "./UsageLensBar";
+import { UsageLensEditor, UsageLensTrigger } from "./UsageLensBar";
 import { resolveVisibleSections, useUsageLens } from "./usageLens";
 import styles from "./UsageOverviewPage.module.css";
 
@@ -1298,6 +1298,15 @@ export function UsageOverviewPage({
                 onChange={(next) => setDays(toRange(next))}
                 ariaLabel="时间范围"
               />
+              {/* 视角入口紧跟时间范围之后（Issue #481）：它只占页头行内
+                  一小段，不能在 1440 下把页头挤成两行。编辑区在页头之后
+                  按需挂载，关闭时页面上不留任何占高度的元素。 */}
+              {view === "usage" ? (
+                <UsageLensTrigger
+                  editing={lensEditing}
+                  onEditingChange={setLensEditing}
+                />
+              ) : null}
             </>
           ) : null}
         </div>
@@ -1386,10 +1395,10 @@ export function UsageOverviewPage({
         </p>
       ) : null}
 
-      {/* 视角工具条只属于「用量」档，且不受视角自身过滤——否则激活一个
-          空视角后就没有入口改回来了。 */}
-      {view === "usage" ? (
-        <UsageLensBar editing={lensEditing} onEditingChange={setLensEditing} />
+      {/* 视角编辑区只在展开时存在：页头之后、用量档第一块之前。样式是
+          行内卡片，不是 fixed 浮层（WKWebView 的 PDF 不画 fixed）。 */}
+      {view === "usage" && lensEditing ? (
+        <UsageLensEditor onClose={() => setLensEditing(false)} />
       ) : null}
 
       {view === "errors" ? (

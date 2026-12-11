@@ -9,13 +9,13 @@ import { test, expect, calendarScenario } from "./fixtures";
  *
  * 流程：默认全量 → 新建只含「KPI + 消耗日历」→ 成本热点日历从 DOM 消失 →
  * 刷新后视角仍生效 → 退出视角恢复全部。另有 960px + 130% 字号的几何断言：
- * 工具条与编辑区不撑宽文档，checklist 收成一列。
+ * 页头入口与编辑区不撑宽文档，checklist 收成一列。
  */
 
 const USAGE_TAB = "用量总览";
 const READY = 30_000;
 
-const BAR = '[data-probe="usage-lens-bar"]';
+const TRIGGER = '[data-probe="usage-lens-trigger"]';
 const TOGGLE = '[data-probe="usage-lens-toggle"]';
 const EDITOR = '[data-probe="usage-lens-editor"]';
 const NAME = '[data-probe="usage-lens-name"]';
@@ -46,8 +46,8 @@ test.describe("用量页 · 保存的视角", () => {
   }) => {
     await openUsage(page);
 
-    // 默认：工具条安静地存在，两块参照面板都在场。
-    await expect(page.locator(BAR)).toBeVisible();
+    // 默认：页头入口安静地存在，两块参照面板都在场。
+    await expect(page.locator(TRIGGER)).toBeVisible();
     await expect(page.locator(ACTIVE)).toHaveCount(0);
     await expect(page.locator(COST_HEATMAP)).toBeVisible();
     await expect(page.getByRole("table", { name: CALENDAR_TABLE })).toBeVisible();
@@ -86,7 +86,7 @@ test.describe("用量页 · 保存的视角", () => {
     await expect(page.locator(COST_HEATMAP)).toBeVisible({ timeout: READY });
   });
 
-  test("960px 窄窗 + 130% 字号：工具条与编辑区不横向溢出，checklist 收成一列", async ({
+  test("960px 窄窗 + 130% 字号：入口与编辑区不横向溢出，checklist 收成一列", async ({
     page
   }) => {
     await page.setViewportSize({ width: 960, height: 900 });
@@ -103,18 +103,18 @@ test.describe("用量页 · 保存的视角", () => {
 
     const geometry = await page.evaluate(() => {
       const doc = document.documentElement;
-      const bar = document.querySelector('[data-probe="usage-lens-bar"]') as HTMLElement;
+      const trigger = document.querySelector('[data-probe="usage-lens-trigger"]') as HTMLElement;
       const editor = document.querySelector('[data-probe="usage-lens-editor"]') as HTMLElement;
       const grid = editor.querySelector('[class*="sectionGrid"]') as HTMLElement;
       return {
         doc: [doc.scrollWidth, doc.clientWidth] as const,
-        bar: [bar.scrollWidth, bar.clientWidth] as const,
+        trigger: [trigger.scrollWidth, trigger.clientWidth] as const,
         editor: [editor.scrollWidth, editor.clientWidth] as const,
         columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length
       };
     });
     expect(geometry.doc[0]).toBeLessThanOrEqual(geometry.doc[1]);
-    expect(geometry.bar[0]).toBeLessThanOrEqual(geometry.bar[1]);
+    expect(geometry.trigger[0]).toBeLessThanOrEqual(geometry.trigger[1]);
     expect(geometry.editor[0]).toBeLessThanOrEqual(geometry.editor[1]);
     expect(geometry.columns).toBe(1);
   });

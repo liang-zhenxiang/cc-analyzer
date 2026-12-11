@@ -1788,12 +1788,13 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
     });
   }
 
-  it("没有激活视角：工具条在场，全部板块照常渲染，空态不出现", async () => {
+  it("没有激活视角：页头入口在场，全部板块照常渲染，空态不出现", async () => {
     renderPage(lensBridges("default"));
     await screen.findByRole("region", { name: "用量总览" });
 
-    expect(document.querySelector('[data-probe="usage-lens-bar"]')).not.toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-trigger"]')).not.toBeNull();
     expect(document.querySelector('[data-probe="usage-lens-active"]')).toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-editor"]')).toBeNull();
     expect(document.querySelector('[data-probe="kpi-today"]')).not.toBeNull();
     expect(document.querySelector('[data-probe="cost-heatmap"]')).not.toBeNull();
     expect(
@@ -1821,7 +1822,7 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
     expect(document.querySelector('[data-probe="usage-lens-empty"]')).toBeNull();
   });
 
-  it("通过工具条新建视角后，页面立即按勾选过滤", async () => {
+  it("通过页头入口新建视角后，页面立即按勾选过滤", async () => {
     renderPage(lensBridges("create"));
     await screen.findByRole("region", { name: "用量总览" });
     expect(document.querySelector('[data-probe="cost-heatmap"]')).not.toBeNull();
@@ -1849,7 +1850,7 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
     );
   }, 15_000);
 
-  it("空视角给如实空态，编辑入口能把工具条展开", async () => {
+  it("空视角给如实空态，编辑入口能把编辑区展开", async () => {
     applyLensStore(createLensView(emptyLensStore(), { name: "空的", sections: [] }));
     renderPage(lensBridges("empty"));
     await screen.findByRole("region", { name: "用量总览" });

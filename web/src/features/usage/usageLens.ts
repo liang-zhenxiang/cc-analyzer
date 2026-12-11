@@ -240,7 +240,7 @@ export function resolveVisibleSections(store: LensStore): Set<string> | null {
   return new Set(active.sections);
 }
 
-// ---- 模块级订阅（页面与工具条共用同一份状态） ----
+// ---- 模块级订阅（页面、页头入口与编辑区共用同一份状态） ----
 
 let currentLens: LensStore | null = null;
 const listeners = new Set<() => void>();
@@ -268,7 +268,7 @@ export function subscribeLens(listener: () => void): () => void {
   };
 }
 
-/** 页面与工具条共用的响应式读数。 */
+/** 页面、页头入口与编辑区共用的响应式读数。 */
 export function useUsageLens(): LensStore {
   return useSyncExternalStore(subscribeLens, getLensStore, getLensStore);
 }

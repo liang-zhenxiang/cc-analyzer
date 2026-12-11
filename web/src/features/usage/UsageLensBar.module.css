@@ -1,42 +1,38 @@
-/* 「保存的视角」工具条（Issue #481）。
-   仪表盘语言：一条有发丝线边界的浅台阶，不用阴影、不加浮层。
-   颜色 / 间距 / 字号全部走既有令牌，所有交互控件复用 Button / TextInput，
-   焦点环因此沿用项目统一几何，不在这里新增第二条规则。 */
+/* 「保存的视角」入口与编辑区（Issue #481）。
+   入口是页头行内的一枚按钮 + 紧凑的视角名 / 退出，不新增一行；
+   编辑区是页头之后按需挂载的行内卡片。颜色 / 间距 / 字号全部走既有令牌，
+   所有交互控件复用 Button / TextInput，焦点环因此沿用项目统一几何。 */
 
-.bar {
-  display: flex;
+.trigger {
+  display: inline-flex;
   min-width: 0;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--bg-subtle);
-}
-
-.main {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2) var(--sp-3);
+  gap: var(--sp-1);
 }
 
-.activeName {
+/* 入口按页头的宽度预算收紧：1440 下页头必须保持单行，所以「视角」按钮与
+   「退出视角」都用更小的水平内边距；视角名只留 ~4 个字的宽度，完整名字在
+   title 与编辑区里。 */
+.trigger .triggerButton {
+  padding: 0 var(--sp-1);
+}
+
+/* 页头里只留紧凑的一眼：完整名字在 title 上，不在页头换行。 */
+.trigger .activeName {
   min-width: 0;
-  overflow-wrap: anywhere;
+  max-width: 56px;
+  overflow: hidden;
   color: var(--text);
   font-size: var(--fs-sm);
   font-weight: 600;
   line-height: var(--lh-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.hint {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-tertiary);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
+.trigger .triggerExit {
+  flex: 0 0 auto;
+  padding: 0 var(--sp-1);
 }
 
 .editor {
@@ -44,8 +40,10 @@
   min-width: 0;
   flex-direction: column;
   gap: var(--sp-3);
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--border);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
 }
 
 .group {
