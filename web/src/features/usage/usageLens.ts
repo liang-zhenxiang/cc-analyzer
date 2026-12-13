@@ -34,6 +34,7 @@ export const USAGE_SECTIONS: readonly UsageSection[] = [
   { id: "story-log", name: "故事线" },
   { id: "weekly-digest", name: "周战报" },
   { id: "cross-source", name: "跨来源对比" },
+  { id: "cross-timeline", name: "跨来源时间轴" },
   { id: "session-compare", name: "会话对比" },
   { id: "cost-attribution", name: "成本归因" },
   { id: "distribution-row", name: "每日消耗 · 项目分布" },

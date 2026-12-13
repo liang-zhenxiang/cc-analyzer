@@ -1,0 +1,479 @@
+/* 跨来源时间轴（Issue #491）的样式。
+   颜色只从 --chart-1 / --chart-2（及其 -soft）取：本图内部的系列顺序，与
+   「跨来源对比」一致；不借 --cat-*，不用 --accent 表示来源。斜纹表示来源
+   （Codex），与「未定价」的 --warning 斜纹是两回事。 */
+
+.root {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.content {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.intro {
+  display: grid;
+  gap: 2px;
+}
+
+.introTitle {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: 600;
+}
+
+.introMeta {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* ── 日期带 ─────────────────────────────────────────────────────────── */
+
+.bandBlock {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.bandHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.bandTitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.bandMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 90 天时横向滚动，滚动收在面板内部；`position: relative` 让 offsetLeft 以它为
+   基准，默认把选中日滚进视野时不会连带滚动页面。 */
+.band {
+  position: relative;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-width: 0;
+  padding: 1px 1px var(--sp-2);
+  gap: var(--sp-1);
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  scroll-snap-type: x proximity;
+}
+
+.day {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 1px;
+  min-width: 78px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  scroll-snap-align: center;
+}
+
+.day:hover {
+  background: var(--bg-active);
+}
+
+.day[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.day:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.dayTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1);
+}
+
+.dayDate {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dayWeekday {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.dayTokens {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.daySessions {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 3px 是数据刻度，不是间距；装饰条，读屏读 day 的完整 aria-label。 */
+.daySplit {
+  display: flex;
+  overflow: hidden;
+  width: 100%;
+  height: 3px;
+  margin-top: 1px;
+  border-radius: 2px;
+  background: var(--bg-active);
+}
+
+.daySplitClaude,
+.daySplitCodex {
+  display: block;
+  flex: 0 0 auto;
+  height: 100%;
+}
+
+.daySplitClaude {
+  background: var(--chart-1);
+}
+
+.daySplitCodex {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--chart-2) 0 2px,
+    var(--chart-2-soft) 2px 4px
+  );
+}
+
+/* ── 主图 ───────────────────────────────────────────────────────────── */
+
+.chartHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.chartTitle {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.chartMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--r-sm);
+}
+
+.chart:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* Codex 的斜纹：--chart-2-soft 打底 + --chart-2 斜线。大面积仍是 soft，
+   实色只走线与描边，与其它图表的墨量保持同一档。 */
+.hatchBase {
+  fill: var(--chart-2-soft);
+}
+
+.hatchLine {
+  stroke: var(--chart-2);
+  stroke-width: 1;
+}
+
+.barClaude {
+  fill: var(--chart-1);
+  shape-rendering: crispEdges;
+}
+
+.barCodex {
+  stroke: var(--chart-2);
+  stroke-width: 0.75;
+  shape-rendering: crispEdges;
+}
+
+.laneLabel {
+  fill: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.laneMeta {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+.laneSwatchClaude {
+  fill: var(--chart-1);
+}
+
+.laneSwatchCodex {
+  stroke: var(--chart-2);
+  stroke-width: 0.75;
+}
+
+.hourTick {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 游标：竖带很淡，竖线用 accent 标出当前时间列；读数在下方常显。 */
+.cursorBand {
+  fill: var(--accent-soft);
+}
+
+.cursorLine {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  shape-rendering: crispEdges;
+}
+
+.hit {
+  fill: transparent;
+  pointer-events: all;
+  cursor: crosshair;
+}
+
+/* ── 常显读数 ───────────────────────────────────────────────────────── */
+
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+}
+
+.readoutWhen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.readoutDay {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutRange {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutHint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutSources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+}
+
+.readoutSource {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.readoutSourceName {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.readoutValue {
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutUnit {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutSessions {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.swatchClaude,
+.swatchCodex {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-xs);
+}
+
+.swatchClaude {
+  background: var(--chart-1);
+}
+
+.swatchCodex {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--chart-2) 0 2px,
+    var(--chart-2-soft) 2px 4px
+  );
+  box-shadow: inset 0 0 0 1px var(--chart-2);
+}
+
+/* ── 图例 / 说明 ────────────────────────────────────────────────────── */
+
+.legendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-1) var(--sp-3);
+  list-style: none;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.legendMeta {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.singleNote {
+  margin: 0;
+  padding: var(--sp-2);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 高对比度：实色柱补 1px 文字色描边；色块补内描边；选中日期格再补一圈。 */
+[data-contrast="high"] .barClaude,
+[data-contrast="high"] .barCodex {
+  stroke: var(--text);
+  stroke-width: 1;
+}
+
+[data-contrast="high"] .swatchClaude,
+[data-contrast="high"] .swatchCodex {
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+/* SVG 的 rect 不吃 box-shadow：泳道色块用描边补轮廓。 */
+[data-contrast="high"] .laneSwatchClaude,
+[data-contrast="high"] .laneSwatchCodex {
+  stroke: var(--text);
+  stroke-width: 1;
+}
+
+[data-contrast="high"] .day[aria-selected="true"] {
+  outline: 1px solid var(--text);
+  outline-offset: -1px;
+}
+
+/* 窄容器：读数与来源各自换行，不让长数字把面板撑宽。 */
+@container (max-width: 720px) {
+  .readout {
+    align-items: flex-start;
+  }
+
+  .readoutSources {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
