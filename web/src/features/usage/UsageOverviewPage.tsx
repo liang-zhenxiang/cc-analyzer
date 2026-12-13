@@ -97,6 +97,7 @@ import { storyLog } from "./storyLog";
 import { todayReadingOf } from "./todayReading";
 import { WeeklyDigestPanel } from "./WeeklyDigestPanel";
 import { CrossSourcePanel } from "./CrossSourcePanel";
+import { CrossTimelinePanel } from "./CrossTimelinePanel";
 import { CodexSessionsPanel } from "./CodexSessionsPanel";
 import { SessionComparePanel } from "./SessionComparePanel";
 import { CostAttributionPanel } from "./CostAttributionPanel";
@@ -1864,6 +1865,19 @@ export function UsageOverviewPage({
               codexSessionsEntryRef={codexSessionsEntryRef}
             />
             {codexSessionsOpen ? <CodexSessionsPanel onClose={closeCodexSessions} /> : null}
+          </LensSlot>
+
+          {/* 跨来源统一时间轴（Issue #491）：紧接「跨来源对比」。对比回答
+              「这些量落在哪个工具」，时间轴回答「同一天里两个工具怎么交替」。
+              它也是全宽面板（144 个时间桶 × 两条泳道在半宽列里会挤成噪点），
+              纯 Claude / 纯 Codex 时由组件自己降级成单泳道并说明。 */}
+          <LensSlot id="cross-timeline" visible={lensVisible}>
+            <CrossTimelinePanel
+              inputs={inputs}
+              days={days}
+              now={readouts.now}
+              scanning={scanning}
+            />
           </LensSlot>
 
           {/* D1 会话对比（Round DD）：token 前两名的并排读数。整行、在周战报之后
