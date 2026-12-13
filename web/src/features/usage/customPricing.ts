@@ -85,12 +85,29 @@ export function sanitizeCustomPricing(raw: unknown): CustomPricingState {
   return { models };
 }
 
+/**
+ * 取本机存储；Node / SSR / Playwright 收集阶段没有 `localStorage`，此时返回
+ * null，调用方把它当作「没有自定义价」。不能在默认参数里直接写 `localStorage`
+ * ——默认参数在函数调用时求值，Node 下会抛 `ReferenceError`，而这条路径会从
+ * 纯计价函数（`estimateCost` → `priceForModel`）被触发。
+ */
+function getLocalStorage(): Storage | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
 /** 读取持久化状态；缺失 / 坏 JSON / 存储不可读都回退为空。 */
 export function loadCustomPricing(
-  storage: Pick<Storage, "getItem"> = localStorage
+  storage?: Pick<Storage, "getItem">
 ): CustomPricingState {
+  const target = storage ?? getLocalStorage();
+  if (target === null) return emptyCustomPricing();
   try {
-    const raw = storage.getItem(CUSTOM_PRICING_STORAGE_KEY);
+    const raw = target.getItem(CUSTOM_PRICING_STORAGE_KEY);
     if (!raw) return emptyCustomPricing();
     return sanitizeCustomPricing(JSON.parse(raw));
   } catch {
@@ -133,10 +150,14 @@ export function subscribeCustomPricing(listener: () => void): () => void {
 
 function commit(next: CustomPricingState): CustomPricingState {
   current = next;
-  try {
-    localStorage.setItem(CUSTOM_PRICING_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // 存储不可写时内存值仍然生效，与其它本机偏好同一条降级路径。
+  // Node / SSR 没有 localStorage：内存值仍然生效，只跳过持久化。
+  const storage = getLocalStorage();
+  if (storage !== null) {
+    try {
+      storage.setItem(CUSTOM_PRICING_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // 存储不可写时内存值仍然生效，与其它本机偏好同一条降级路径。
+    }
   }
   notify();
   return next;
@@ -180,10 +201,13 @@ export function useCustomPricing(): CustomPricingState {
 /** 清空内存状态与持久化副本，让下一条用例从「没有自定义价」开始。 */
 export function resetCustomPricingForTest(): void {
   current = emptyCustomPricing();
-  try {
-    localStorage.removeItem(CUSTOM_PRICING_STORAGE_KEY);
-  } catch {
-    // 忽略存储失败。
+  const storage = getLocalStorage();
+  if (storage !== null) {
+    try {
+      storage.removeItem(CUSTOM_PRICING_STORAGE_KEY);
+    } catch {
+      // 忽略存储失败。
+    }
   }
   notify();
 }

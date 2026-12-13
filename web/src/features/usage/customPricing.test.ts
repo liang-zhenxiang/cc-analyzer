@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CUSTOM_PRICING_STORAGE_KEY,
   __reloadCustomPricingForTest,
@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   localStorage.clear();
   resetCustomPricingForTest();
 });
@@ -90,6 +91,31 @@ describe("customPricing · 校验与读取", () => {
     __reloadCustomPricingForTest();
     expect(getCustomPricing()).toEqual({ models: {} });
     expect(isCustomPriced("deepseek-chat")).toBe(false);
+  });
+
+  it("没有 localStorage（Node / SSR / Playwright 收集阶段）时退化为「没有自定义价」且不抛错", () => {
+    // Playwright 的 Node 收集阶段会直接调用纯计价函数；默认参数里直接写
+    // `localStorage` 会在那里抛 ReferenceError。这里把它遮蔽成 undefined。
+    vi.stubGlobal("localStorage", undefined);
+    resetCustomPricingForTest();
+
+    expect(() => getCustomPricing()).not.toThrow();
+    expect(getCustomPricing()).toEqual({ models: {} });
+    expect(loadCustomPricing()).toEqual({ models: {} });
+    expect(isCustomPriced("deepseek-chat")).toBe(false);
+    expect(estimateCost(TOTALS, "deepseek-chat")).toEqual({ unknownModel: true });
+
+    // 内存保存仍然可用，只是不写存储。
+    expect(setCustomPrice("deepseek-chat", PRICE)).toBe(true);
+    expect(getCustomPrice("deepseek-chat")).toEqual(PRICE);
+
+    vi.unstubAllGlobals();
+    // 恢复 jsdom 的 localStorage 后，正常持久化路径仍然成立。
+    resetCustomPricingForTest();
+    expect(setCustomPrice("glm-4", PRICE)).toBe(true);
+    expect(JSON.parse(localStorage.getItem(CUSTOM_PRICING_STORAGE_KEY) ?? "{}")).toMatchObject({
+      models: { "glm-4": PRICE }
+    });
   });
 });
 
