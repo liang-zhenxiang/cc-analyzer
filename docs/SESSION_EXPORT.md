@@ -27,6 +27,7 @@ JSON 与 NDJSON 的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON
   "version": 1,
   "generatedAt": "2026-12-04T09:00:00.000Z",
   "range": { "days": 30, "start": "2026-11-05", "end": "2026-12-04" },
+  "customPricingModels": ["deepseek-chat"],
   "sessions": [ { } ]
 }
 ```
@@ -38,7 +39,20 @@ JSON 与 NDJSON 的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON
 | `generatedAt` | string (ISO) | 导出时刻 |
 | `range.days` | number | 窗口长度（自然日） |
 | `range.start` / `range.end` | string (`YYYY-MM-DD`) | 窗口首末本地日历日，**含**首末两天 |
+| `customPricingModels` | string[] | 本次导出里实际出现、且命中本机自定义价的模型 id；去重、排序稳定。没有自定义价时是空数组 |
 | `sessions` | array | 会话对象数组，见下 |
+
+### 自定义价的导出口径（Issue #487）
+
+自定义模型单价（设置 →「计费窗口 → 模型定价」）**只存本机**，不随导出离开
+这台机器。导出文件只在顶层列出**模型 id**：
+
+- 只列本次导出内容里实际出现过的模型；没有自定义价时是 `[]`，字段仍然存在；
+- 排序是代码单元序（与运行环境的区域设置无关），同一个输入每次得到同一个数组；
+- 该字段只含模型 id，不包含任何单价或价格来源；读方若需要金额，直接用会话
+  对象里的 `costUsd`（它已经按自定义价优先、内置快照其次的口径算好）；
+- CSV 的表头与列序不变，也不新增列——自定义价的线索只在 JSON / NDJSON 的
+  会话对象金额与这个顶层字段里。
 
 ## 会话对象（v1 冻结）
 
@@ -51,7 +65,7 @@ JSON 与 NDJSON 的**会话对象完全相同**：NDJSON 的第 N 行就是 JSON
 | `durationMs` | number | null | 首末记录间隔；单记录会话量不出跨度为 `null` |
 | `models` | string[] | 窗口内出现过的模型，去重、按首次出现顺序 |
 | `tokens` | object | `{ input, output, cacheCreation, cacheRead }` 四类计数 |
-| `costUsd` | number | null | 按离线定价快照估算；`null` = 无法定价（**不是 0**） |
+| `costUsd` | number | null | 按单价估算（本机自定义价优先，其次离线定价快照）；`null` = 无法定价（**不是 0**） |
 | `pricingAsOf` | string | 定价快照日期（`YYYY-MM-DD`） |
 | `messages` | number | 用户 + 助手消息数（不含 compact summary） |
 | `toolCalls` | number | 工具调用总数（含内联 sidechain） |

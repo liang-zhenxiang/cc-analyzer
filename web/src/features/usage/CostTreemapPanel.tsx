@@ -17,6 +17,7 @@ import type { SessionMeta } from "../sessions/metadataCache";
 import { fitLabel, textWidth } from "./charts/labels";
 import { labWindow } from "./constellation";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import {
   buildCostTreemap,
   layoutTreemap,
@@ -501,10 +502,17 @@ export function CostTreemapPanel({ inputs, days, now, onOpenSession }: Props) {
   const [wrapEl, setWrapEl] = useState<HTMLDivElement | null>(null);
   const hitRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const cost = useMemo(() => buildCostTreemap(inputs, "cost", days, now), [inputs, days, now]);
+  const customPricing = useCustomPricing();
+  const cost = useMemo(
+    () => buildCostTreemap(inputs, "cost", days, now),
+    [inputs, days, now, customPricing]
+  );
   const tokens = useMemo(() => buildCostTreemap(inputs, "token", days, now), [inputs, days, now]);
   const treemap = mode === "cost" ? cost : tokens;
-  const facts = useMemo(() => buildSessionFacts(inputs, days, now), [inputs, days, now]);
+  const facts = useMemo(
+    () => buildSessionFacts(inputs, days, now),
+    [inputs, days, now, customPricing]
+  );
 
   const windowStats = useMemo(() => {
     const { startTs, endTs } = labWindow(days, now);

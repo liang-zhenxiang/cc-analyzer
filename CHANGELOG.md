@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **自定义模型价格（只存本机）**：设置 →「计费窗口」新增「模型定价」，可按模型 id 填输入 / 输出 / 缓存写入 / 缓存读取四个单价（USD / 百万 token），支持新增、覆盖、编辑与删除。填过的模型才计价，自定义价优先于内置定价快照；没填的模型仍显示「未定价」，绝不按 $0 计。KPI、成本口径、周战报、项目卡片、日历、成本热点与会话账单都走同一套计价解析（`estimateCost` / `priceForModel`），不另抄价目表，并在 KPI 与单会话账单上标注「含自定义价」。单价只写本机 `localStorage`（`cca-custom-pricing-v1`），不联网、不上传；会话数据 JSON 顶层新增 `customPricingModels`（只带本次实际命中的模型 id、不带单价），CSV 表头与列序不变（Issue #487）。
+
 ## [0.63.0] - 2026-12-12
 
 本轮主题：**数字先到，正文随后**——冷启动先读纯数字投影，正文在后台补载，不再为了第一眼数字等完整解析。

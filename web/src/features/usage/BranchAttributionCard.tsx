@@ -16,6 +16,7 @@ import {
   type PrRow
 } from "./branchAttribution";
 import { loadBranchHidden, saveBranchHidden } from "./branchPrivacy";
+import { useCustomPricing } from "./customPricing";
 import type { UsageSessionInput } from "./usageAggregations";
 import styles from "./BranchAttributionCard.module.css";
 
@@ -142,9 +143,10 @@ export function BranchAttributionCard({
   const backRef = useRef<HTMLButtonElement | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
 
+  const customPricing = useCustomPricing();
   const model: BranchAttribution = useMemo(
     () => buildBranchAttribution(inputs, days, now, activeKey),
-    [inputs, days, now, activeKey]
+    [inputs, days, now, activeKey, customPricing]
   );
 
   const [hidden, setHidden] = useState<boolean>(loadBranchHidden);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button, IconButton } from "../../components/Button";
 import { Icon } from "../../components/Icon";
 import { SegmentedControl } from "../../components/SegmentedControl";
@@ -51,7 +51,14 @@ import {
 } from "../archive/autoArchive";
 import { exportArchiveBundle, importArchiveBundle } from "../archive/bundleStore";
 import type { ImportFailure } from "../archive/bundle";
-import { formatBytes, formatDateTime, formatRelativeTime } from "../../lib/format";
+import { formatBytes, formatDateTime, formatRelativeTime, formatUsd } from "../../lib/format";
+import {
+  removeCustomPrice,
+  setCustomPrice,
+  useCustomPricing,
+  type CustomModelPrice,
+  type CustomPriceKey
+} from "../usage/customPricing";
 import {
   DEFAULT_FONT_SCALE,
   FONT_SCALES,
@@ -967,6 +974,289 @@ function LimitAlertSection({
   );
 }
 
+type PriceDraft = {
+  model: string;
+  input: string;
+  output: string;
+  cacheCreation: string;
+  cacheRead: string;
+};
+
+const CUSTOM_PRICE_FIELDS: ReadonlyArray<{ key: CustomPriceKey; label: string }> = [
+  { key: "input", label: "输入" },
+  { key: "output", label: "输出" },
+  { key: "cacheCreation", label: "缓存写入" },
+  { key: "cacheRead", label: "缓存读取" }
+];
+
+function emptyPriceDraft(): PriceDraft {
+  return { model: "", input: "", output: "", cacheCreation: "", cacheRead: "" };
+}
+
+function draftOf(model: string, price: CustomModelPrice): PriceDraft {
+  return {
+    model,
+    input: String(price.input),
+    output: String(price.output),
+    cacheCreation: String(price.cacheCreation),
+    cacheRead: String(price.cacheRead)
+  };
+}
+
+/**
+ * 单价显示：常规金额沿用 `formatUsd`，但 0 < 单价 < $0.01 时保留 4 位小数。
+ * `formatUsd` 会把 $0.0028 印成 `$0.00` —— 那是一个「看起来免费」的假零，
+ * 而用户明明填了非零价。只有这一窄档偏离既有格式。
+ */
+function formatPriceRate(value: number): string {
+  if (Number.isFinite(value) && value > 0 && value < 0.01) {
+    return `$${value.toFixed(4)}`;
+  }
+  return formatUsd(value);
+}
+
+/**
+ * 表单 → 单价的校验。错误用一句可读中文说明，不把 `NaN` 或「非法值」
+ * 原样丢给用户。小数最多 4 位，多出的部分四舍五入——金额显示仍走 `formatUsd`。
+ */
+function parsePriceDraft(
+  draft: PriceDraft
+): { model: string; price: CustomModelPrice } | { error: string } {
+  const model = draft.model.trim();
+  if (model === "") return { error: "请填写模型 id（例如 deepseek-chat）。" };
+  const price: Partial<CustomModelPrice> = {};
+  for (const field of CUSTOM_PRICE_FIELDS) {
+    const text = draft[field.key].trim();
+    if (text === "") return { error: `请填写「${field.label}」单价。` };
+    const value = Number(text);
+    if (!Number.isFinite(value)) return { error: `「${field.label}」必须是数字。` };
+    if (value < 0) return { error: `「${field.label}」不能为负数。` };
+    price[field.key] = Math.round(value * 10_000) / 10_000;
+  }
+  return { model, price: price as CustomModelPrice };
+}
+
+/**
+ * 「模型定价」小节（Issue #487）。
+ *
+ * 住在「计费窗口」组内、紧挨订阅计划与预算：这几项都在回答「这些 token
+ * 按什么价格折算」。列表负责查看 / 编辑 / 删除，下方表单负责新增；同一
+ * 模型再次保存就是覆盖，按钮与提示会明确说出来。
+ *
+ * 只写本机 localStorage；未填的模型仍是「未定价」，绝不在这里替用户猜价。
+ */
+function CustomPricingSection() {
+  const customPricing = useCustomPricing();
+  const models = Object.entries(customPricing.models).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
+  const existing = new Set(models.map(([model]) => model));
+  const [addDraft, setAddDraft] = useState<PriceDraft>(emptyPriceDraft);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<PriceDraft>(emptyPriceDraft);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const pendingId = addDraft.model.trim();
+  const willOverwrite = pendingId !== "" && existing.has(pendingId);
+
+  function submitAdd(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parsed = parsePriceDraft(addDraft);
+    if ("error" in parsed) {
+      setAddError(parsed.error);
+      return;
+    }
+    const overwrote = existing.has(parsed.model);
+    if (!setCustomPrice(parsed.model, parsed.price)) {
+      setAddError("保存失败：单价不合法。");
+      return;
+    }
+    setAddDraft(emptyPriceDraft());
+    setAddError(null);
+    setNotice(
+      overwrote
+        ? `已覆盖 ${parsed.model} 的自定义价。`
+        : `已保存 ${parsed.model} 的自定义价。`
+    );
+  }
+
+  function startEdit(model: string, price: CustomModelPrice) {
+    setEditing(model);
+    setEditDraft(draftOf(model, price));
+    setEditError(null);
+    setNotice(null);
+  }
+
+  function submitEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (editing === null) return;
+    const parsed = parsePriceDraft(editDraft);
+    if ("error" in parsed) {
+      setEditError(parsed.error);
+      return;
+    }
+    if (!setCustomPrice(parsed.model, parsed.price)) {
+      setEditError("保存失败：单价不合法。");
+      return;
+    }
+    setEditing(null);
+    setEditError(null);
+    setNotice(`已更新 ${parsed.model} 的自定义价。`);
+  }
+
+  function deletePrice(model: string) {
+    removeCustomPrice(model);
+    if (editing === model) setEditing(null);
+    setEditError(null);
+    setNotice(`已删除 ${model} 的自定义价。`);
+  }
+
+  function priceFields(draft: PriceDraft, prefix: string, onChange: (key: CustomPriceKey, value: string) => void) {
+    return (
+      <div className={styles.priceGrid}>
+        {CUSTOM_PRICE_FIELDS.map((field) => (
+          <label className={styles.priceField} key={field.key}>
+            <span className={styles.priceFieldLabel}>{field.label}</span>
+            <TextInput
+              type="number"
+              min={0}
+              step="0.0001"
+              inputMode="decimal"
+              aria-label={`${prefix}${field.label}单价`}
+              value={draft[field.key]}
+              onChange={(event) => onChange(field.key, event.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <h4 className={styles.sectionTitle}>模型定价</h4>
+      <p className={styles.note}>
+        为内置快照没有覆盖的模型填写单价（USD / 百万 token，四类 token 分开计价）。
+        只存本机；未填的模型仍显示「未定价」，不会按 0 计。
+      </p>
+      {models.length === 0 ? (
+        <p className={styles.hint} data-probe="custom-pricing-empty">
+          还没有自定义价。未填的模型仍显示「未定价」。
+        </p>
+      ) : (
+        <ul className={styles.priceList} data-probe="custom-pricing-list">
+          {models.map(([model, price]) =>
+            editing === model ? (
+              <li className={styles.priceItem} key={model}>
+                <form
+                  className={styles.priceForm}
+                  data-probe="custom-price-edit"
+                  noValidate
+                  onSubmit={submitEdit}
+                >
+                  <span className={styles.priceModel} title={model}>
+                    {model}
+                  </span>
+                  {priceFields(editDraft, `${model} `, (key, value) =>
+                    setEditDraft((draft) => ({ ...draft, [key]: value }))
+                  )}
+                  {editError ? (
+                    <p className={styles.alert} role="alert">
+                      {editError}
+                    </p>
+                  ) : null}
+                  <div className={styles.priceActions}>
+                    <Button type="submit" variant="primary">
+                      保存
+                    </Button>
+                    <Button type="button" onClick={() => setEditing(null)}>
+                      取消
+                    </Button>
+                  </div>
+                </form>
+              </li>
+            ) : (
+              <li className={styles.priceItem} key={model} data-probe="custom-price-row">
+                <div className={styles.priceHead}>
+                  <span className={styles.priceModel} title={model}>
+                    {model}
+                  </span>
+                  <span className={styles.priceTag}>自定义价</span>
+                </div>
+                <dl className={styles.priceRates}>
+                  {CUSTOM_PRICE_FIELDS.map((field) => (
+                    <div key={field.key}>
+                      <dt>{field.label}</dt>
+                      <dd>{formatPriceRate(price[field.key])}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className={styles.priceActions}>
+                  <Button type="button" onClick={() => startEdit(model, price)}>
+                    编辑
+                  </Button>
+                  <Button type="button" variant="danger" onClick={() => deletePrice(model)}>
+                    删除
+                  </Button>
+                </div>
+              </li>
+            )
+          )}
+        </ul>
+      )}
+
+      <form
+        className={styles.priceForm}
+        data-probe="custom-price-add"
+        noValidate
+        onSubmit={submitAdd}
+      >
+        <span className={styles.priceAddTitle}>新增模型</span>
+        <label className={styles.priceField}>
+          <span className={styles.priceFieldLabel}>模型 id</span>
+          <TextInput
+            type="text"
+            aria-label="模型 id"
+            placeholder="例如 deepseek-chat"
+            autoComplete="off"
+            spellCheck={false}
+            value={addDraft.model}
+            onChange={(event) =>
+              setAddDraft((draft) => ({ ...draft, model: event.target.value }))
+            }
+          />
+        </label>
+        {priceFields(addDraft, "", (key, value) =>
+          setAddDraft((draft) => ({ ...draft, [key]: value }))
+        )}
+        {addError ? (
+          <p className={styles.alert} role="alert">
+            {addError}
+          </p>
+        ) : null}
+        {willOverwrite ? (
+          <p className={styles.hint}>该模型已有自定义价，保存会覆盖原有单价。</p>
+        ) : null}
+        <div className={styles.priceActions}>
+          <Button type="submit" variant="primary">
+            {willOverwrite ? "覆盖单价" : "保存单价"}
+          </Button>
+        </div>
+      </form>
+      {notice ? (
+        <p className={styles.readout} role="status" data-probe="custom-pricing-notice">
+          {notice}
+        </p>
+      ) : null}
+      <span className={styles.hint}>
+        同名模型再次保存即覆盖；删除后该模型回到「未定价」。单价只存本机，不联网、不上传。
+      </span>
+    </>
+  );
+}
+
 export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   // H9 数据体检：入口在本面板 footer，报告在独立浮层（§2-⑥ 侧栏装不下
   // 逐项明细）。取数在点开时现算（useCollectHealthSnapshot），不做轮询；
@@ -1234,6 +1524,9 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           </span>
         </label>
       </div>
+      {/* 模型定价紧挨计费窗口的预算：两者都在回答「这些 token 按什么价格
+          折算」。它只影响估算成本，不改任何 token 统计口径。 */}
+      <CustomPricingSection />
       {/* 越线提醒紧跟预算：它决定「什么时候告知」，而预算决定「有没有百分比」。
           官方读数其后，解释这个百分比从哪来。 */}
       <LimitAlertSection official={officialLimits} plan={plan} />

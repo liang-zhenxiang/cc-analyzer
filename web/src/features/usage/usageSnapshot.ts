@@ -19,6 +19,7 @@ import {
 import { PLAN_LIMITS_AS_OF, type PlanId } from "./planLimits";
 import type { FableShare } from "./fableShare";
 import { estimateCost, PRICING_AS_OF } from "./pricingSnapshot";
+import { isCustomPriced } from "./customPricing";
 import { formatDayLabel, totalsSum } from "./usageAggregations";
 import type { RangeAggregate, UsageSlice } from "./usageAggregations";
 import type { BillingBlock } from "./billingWindow";
@@ -803,8 +804,17 @@ export function usageSnapshotHtml(input: UsageSnapshotInput): string {
   const cost = costOf(range.models);
   const empty = range.kpi.sessions === 0;
 
+  // 自定义价只存本机：快照里只写「哪些模型用了自定义价」，不写单价。
+  // 只有本次区间实际出现的模型才算——空清单时整句不出现。
+  const customModels = [...range.models.keys()].filter(isCustomPriced).sort();
+  const customNote =
+    customModels.length > 0
+      ? `含自定义价模型：${customModels.join("、")}。`
+      : "";
+
   const costNote =
     `² 估算成本按定价快照（${PRICING_AS_OF}）折算，不是账单。` +
+    customNote +
     (cost.hasUnknown
       ? `部分会话未知价 · 约 ${formatTokenCount(cost.unknownTokens)} token 未计入。`
       : "");

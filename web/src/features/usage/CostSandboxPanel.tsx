@@ -17,6 +17,7 @@ import {
 } from "./costSandbox";
 import type { UsageSessionInput } from "./usageAggregations";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import primitives from "./charts/chartPrimitives.module.css";
 import styles from "./CostSandboxPanel.module.css";
 
@@ -60,7 +61,11 @@ function deltaText(delta: number): string {
 
 export function CostSandboxPanel({ inputs, days, now }: Props) {
   const fontScale = useFontScale();
-  const baseline = useMemo(() => buildSandboxBaseline(inputs, days, now), [inputs, days, now]);
+  const customPricing = useCustomPricing();
+  const baseline = useMemo(
+    () => buildSandboxBaseline(inputs, days, now),
+    [inputs, days, now, customPricing]
+  );
   const defaults = useMemo(() => initialLevers(baseline), [baseline]);
 
   // 覆盖值是「用户推过这一杆」的唯一状态；区间变化时由钳制自动落回合法范围，

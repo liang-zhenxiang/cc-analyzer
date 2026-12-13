@@ -181,6 +181,15 @@
 
 /* ---------------- 收据 ---------------- */
 
+/* 「含自定义价」：与口径标签同一套纯文字语言，不新造颜色或底色。 */
+.customTag {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
 .receipt {
   margin: 0;
 }

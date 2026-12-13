@@ -5,6 +5,7 @@ import { formatShortStamp, formatUsd } from "../../lib/format";
 import { useFontScale } from "../settings/fontScale";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import { buildHallOfFame, type HallEntry } from "./hallOfFame";
 import type { UsageSessionInput } from "./usageAggregations";
 import styles from "./HallOfFamePanel.module.css";
@@ -38,9 +39,10 @@ export function HallOfFamePanel({
   const fontScale = useFontScale();
   // 130% 字号下前十缩到前七：榜单行折行会破坏「10 行」的读法。
   const limit = fontScale >= 1.3 ? 7 : 10;
+  const customPricing = useCustomPricing();
   const hall = useMemo(
     () => buildHallOfFame(inputs, days, now, { limit }),
-    [inputs, days, now, limit]
+    [inputs, days, now, limit, customPricing]
   );
 
   const actions = (

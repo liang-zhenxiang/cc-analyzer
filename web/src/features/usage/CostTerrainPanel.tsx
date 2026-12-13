@@ -5,6 +5,7 @@ import { formatUsd } from "../../lib/format";
 import { useFontScale } from "../settings/fontScale";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import { WEEKDAY_LABELS } from "./charts/chartPrimitives";
 import {
   TERRAIN_BOTTOM,
@@ -42,9 +43,10 @@ export function CostTerrainPanel({
   const fontScale = useFontScale();
   // 130% 字号下刻度从 3h 放缓到 6h；字号只改字，标签数量由数据层收敛。
   const hourTickStep = fontScale >= 1.3 ? 6 : 3;
+  const customPricing = useCustomPricing();
   const terrain = useMemo(
     () => buildCostTerrain(inputs, days, now, { hourTickStep }),
-    [inputs, days, now, hourTickStep]
+    [inputs, days, now, hourTickStep, customPricing]
   );
   const [hovered, setHovered] = useState<string | null>(null);
 

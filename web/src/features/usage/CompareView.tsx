@@ -16,6 +16,7 @@ import { GridLine, formatAxisValue, niceAxisMax } from "./charts/chartPrimitives
 import primitiveStyles from "./charts/chartPrimitives.module.css";
 import { usageTokens } from "./projectArena";
 import { estimateCost } from "./pricingSnapshot";
+import { useCustomPricing } from "./customPricing";
 import {
   addLocalDays,
   dayStartOf,
@@ -861,15 +862,28 @@ export function CompareView({
   onChangeB: (preset: CompareBPreset) => void;
   projectPaths: ReadonlyMap<string, string>;
 }) {
-  const statsA = useMemo(() => statsForRange(inputs, rangeA, now), [inputs, rangeA, now]);
-  const statsB = useMemo(() => statsForRange(inputs, rangeB, now), [inputs, rangeB, now]);
-  const costA = useMemo(() => costDetailForRange(inputs, rangeA, now), [inputs, rangeA, now]);
-  const costB = useMemo(() => costDetailForRange(inputs, rangeB, now), [inputs, rangeB, now]);
+  const customPricing = useCustomPricing();
+  const statsA = useMemo(
+    () => statsForRange(inputs, rangeA, now),
+    [inputs, rangeA, now, customPricing]
+  );
+  const statsB = useMemo(
+    () => statsForRange(inputs, rangeB, now),
+    [inputs, rangeB, now, customPricing]
+  );
+  const costA = useMemo(
+    () => costDetailForRange(inputs, rangeA, now),
+    [inputs, rangeA, now, customPricing]
+  );
+  const costB = useMemo(
+    () => costDetailForRange(inputs, rangeB, now),
+    [inputs, rangeB, now, customPricing]
+  );
   const dailyA = useMemo(() => dailyTokensForRange(inputs, rangeA, now), [inputs, rangeA, now]);
   const dailyB = useMemo(() => dailyTokensForRange(inputs, rangeB, now), [inputs, rangeB, now]);
   const modelRows = useMemo(
     () => modelDistribution(inputs, rangeA, rangeB, now),
-    [inputs, rangeA, rangeB, now]
+    [inputs, rangeA, rangeB, now, customPricing]
   );
 
   // 并集：A 的 Top5 ∪ B 的 Top5。占比用完整分布（limit=Infinity），不是

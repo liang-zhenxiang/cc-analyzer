@@ -1,14 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   classRate,
   estimateCost,
   MODEL_PRICING,
   PRICING_AS_OF,
+  priceForModel,
   pricingFamilyFor,
   type CostEstimate,
   type ModelFamily,
   type PricingRateKey
 } from "./pricingSnapshot";
+import {
+  resetCustomPricingForTest,
+  setCustomPrice
+} from "./customPricing";
 
 const FAMILIES: readonly ModelFamily[] = ["opus", "sonnet", "haiku"];
 const RATE_KEYS: readonly PricingRateKey[] = ["input", "output", "cacheWrite", "cacheRead"];
@@ -128,5 +133,73 @@ describe("pricingSnapshot", () => {
         expect(pricingFamilyFor(MODEL_OF[family])).toBe(family);
       }
     }
+  });
+});
+
+describe("pricingSnapshot · 自定义价优先（Issue #487）", () => {
+  afterEach(() => {
+    resetCustomPricingForTest();
+  });
+
+  it("自定义价命中时走用户单价，四类 token 分开乘", () => {
+    setCustomPrice("deepseek-chat", {
+      input: 1,
+      output: 2,
+      cacheCreation: 3,
+      cacheRead: 0.5
+    });
+    const result = estimateCost(
+      { input: 1_000_000, output: 2_000_000, cacheCreation: 3_000_000, cacheRead: 4_000_000 },
+      "deepseek-chat"
+    );
+    // 1 + 4 + 9 + 2 = 16
+    expect(usdOf(result)).toBeCloseTo(16, 12);
+    expect(priceForModel("deepseek-chat")).toMatchObject({
+      source: "custom",
+      family: null
+    });
+  });
+
+  it("同名自定义价覆盖内置快照，但没填的模型行为逐字不变", () => {
+    setCustomPrice("claude-sonnet-4-5-20250929", {
+      input: 100,
+      output: 0,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    expect(
+      usdOf(
+        estimateCost(
+          { input: 1_000_000, output: 1_000_000, cacheCreation: 0, cacheRead: 0 },
+          "claude-sonnet-4-5-20250929"
+        )
+      )
+    ).toBeCloseTo(100, 12);
+
+    // 另一个 sonnet 版本没有自定义价，仍按内置快照。
+    expect(
+      usdOf(
+        estimateCost(
+          { input: 1_000_000, output: 1_000_000, cacheCreation: 0, cacheRead: 0 },
+          "claude-sonnet-4-20250514"
+        )
+      )
+    ).toBeCloseTo(18, 12);
+  });
+
+  it("两者都没有时仍是 unknownModel，绝不按 0 计", () => {
+    setCustomPrice("deepseek-chat", {
+      input: 1,
+      output: 1,
+      cacheCreation: 1,
+      cacheRead: 1
+    });
+    expect(
+      estimateCost(
+        { input: 9_000_000, output: 9_000_000, cacheCreation: 9_000_000, cacheRead: 9_000_000 },
+        "gemini-3-pro"
+      )
+    ).toEqual({ unknownModel: true });
+    expect(priceForModel("gemini-3-pro")).toBeNull();
   });
 });

@@ -16,10 +16,15 @@ import type {
 import { usageSnapshotFileName, usageSnapshotHtml } from "./usageSnapshot";
 import type { UsageSnapshotInput } from "./usageSnapshot";
 import snapshotSource from "./usageSnapshot.ts?raw";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 import type { WeeklyWindow } from "./weeklyWindow";
 
 const NOW = new Date(2026, 9, 11, 14, 30).getTime();
 const DAY = 24 * 60 * 60 * 1000;
+
+afterEach(() => {
+  resetCustomPricingForTest();
+});
 
 function totals(input: number, output = 0, cacheCreation = 0, cacheRead = 0): UsageTotals {
   return { input, output, cacheCreation, cacheRead };
@@ -685,6 +690,7 @@ test("生成器只消费预算好的结果：聚合与窗口模块只能以类�
     "../sessions/exportTypes": false,
     "./planLimits": false,
     "./pricingSnapshot": false,
+    "./customPricing": false,
     "./usageAggregations": false,
     "./charts/chartPrimitives": false,
     "./billingWindow": true,
@@ -715,4 +721,24 @@ test("落款用 generatedAt（缺省回落到 now）：窗口时刻与文档时�
   const legacy = parse(usageSnapshotHtml(base()));
   expect(legacy.querySelector(".meta")?.textContent).toContain(formatDateTime(NOW));
   expect(legacy.querySelector(".foot")?.textContent).toContain(formatDateTime(NOW));
+});
+
+test("存在自定义价时口径句点名模型；没有时整句不出现（Issue #487）", () => {
+  const plain = parse(usageSnapshotHtml(base()));
+  expect(plain.querySelector(".readouts-note")?.textContent ?? "").not.toContain(
+    "含自定义价"
+  );
+
+  setCustomPrice("claude-sonnet-4-5-20250929", {
+    input: 1,
+    output: 2,
+    cacheCreation: 3,
+    cacheRead: 0.5
+  });
+  const custom = parse(usageSnapshotHtml(base()));
+  // 快照里只出现模型 id，不出现任何单价。
+  expect(custom.querySelector(".readouts-note")?.textContent ?? "").toContain(
+    "含自定义价模型：claude-sonnet-4-5-20250929"
+  );
+  expect(custom.body.textContent ?? "").not.toContain("$0.50");
 });

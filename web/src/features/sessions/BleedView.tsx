@@ -3,6 +3,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Panel } from "../../components/Panel";
 import { ScrollArea } from "../../components/ScrollArea";
 import { ProvenanceBadge } from "../usage/ProvenanceBadge";
+import { useCustomPricing } from "../usage/customPricing";
 import { formatTokenCount, formatUsd } from "../../lib/format";
 import type { ParsedSession } from "./types";
 import {
@@ -114,7 +115,8 @@ function sortNote(report: BleedReport): string {
 }
 
 export function BleedView({ parsed }: { parsed: ParsedSession }) {
-  const report = useMemo(() => buildBleedReport(parsed), [parsed]);
+  const customPricing = useCustomPricing();
+  const report = useMemo(() => buildBleedReport(parsed), [parsed, customPricing]);
   const headline = bleedHeadline(report);
 
   // 两种空态是**不同的事实**，不能合并成一句（design §2.5）：

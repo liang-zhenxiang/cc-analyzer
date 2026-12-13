@@ -113,12 +113,13 @@ test(
   expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
   // 用量页是路由级懒加载：首次进入要等它的 chunk 到位（测试环境里首次
   // transform 也比一次同步渲染慢）。全量并行下 5s 会被 CPU 争用吃掉，
-  // 给足超时；用例级超时仍是 15s。
+  // 给足超时；Issue #487 后用量页又多了一批成本面板订阅，整页挂载成本
+  // 略增，用例级超时放宽到 30s。
   expect(
-    await screen.findByRole("region", { name: "用量总览" }, { timeout: 15_000 })
+    await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
   ).toBeInTheDocument();
   },
-  15_000
+  30_000
 );
 
 test("设置里开大屏模式：根容器带上 data-kiosk，Esc 退出", async () => {
@@ -154,18 +155,23 @@ test("switches analyzer and monitor tabs", async () => {
   expect(localStorage.getItem("cca-workspace-tab")).toBe("monitor");
 });
 
-test("switches to the usage overview tab and persists the choice", async () => {
-  const user = userEvent.setup();
-  render(<AppShell bridges={bridges} />);
+test(
+  "switches to the usage overview tab and persists the choice",
+  async () => {
+    const user = userEvent.setup();
+    render(<AppShell bridges={bridges} />);
 
-  await user.click(screen.getByRole("tab", { name: "用量总览" }));
-  expect(screen.getByRole("tab", { name: "用量总览", selected: true })).toBeInTheDocument();
-  expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
-  // 假目录里有一份会话，页面进仪表盘而不是空态。懒加载页面给足首次到达时间。
-  expect(
-    await screen.findByRole("region", { name: "用量总览" }, { timeout: 5000 })
-  ).toBeInTheDocument();
-});
+    await user.click(screen.getByRole("tab", { name: "用量总览" }));
+    expect(screen.getByRole("tab", { name: "用量总览", selected: true })).toBeInTheDocument();
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
+    // 假目录里有一份会话，页面进仪表盘而不是空态。懒加载页面给足首次到达时间；
+    // 全量 12 路并行时 5s 会被 jsdom 的整页挂载吃掉（Issue #487 后页面更重）。
+    expect(
+      await screen.findByRole("region", { name: "用量总览" }, { timeout: 20_000 })
+    ).toBeInTheDocument();
+  },
+  20_000
+);
 
 test("falls back to the analyzer when the stored tab is unknown", () => {
   window.localStorage.setItem("cca-workspace-tab", "bogus");

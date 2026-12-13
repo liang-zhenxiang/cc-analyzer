@@ -28,6 +28,7 @@ import {
 } from "./replayModel";
 import type { ParsedSession } from "./types";
 import { useReplayClock } from "./useReplayClock";
+import { useCustomPricing } from "../usage/customPricing";
 import styles from "./ReplayView.module.css";
 
 /** Both the lane and the clock use this mode; mixing them would break the inverse. */
@@ -453,11 +454,15 @@ function TransportIcon({ name, size = 16 }: { name: "start" | "prev" | "play" | 
 }
 
 export function ReplayView({ parsed }: { parsed: ParsedSession }) {
+  const customPricing = useCustomPricing();
   const rows = useMemo(
     () => buildLogRows(parsed.records, parsed.turns, parsed.compactEvents ?? []),
     [parsed]
   );
-  const film = useMemo(() => buildReplayFilm(rows, parsed.records), [rows, parsed.records]);
+  const film = useMemo(
+    () => buildReplayFilm(rows, parsed.records),
+    [rows, parsed.records, customPricing]
+  );
   const rowById = useMemo(() => {
     const map = new Map<string, LogRow>();
     for (const row of rows) map.set(row.id, row);
