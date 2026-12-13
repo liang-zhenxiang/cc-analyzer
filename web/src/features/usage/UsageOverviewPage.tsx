@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBridges } from "../../api/bridges";
 import { useNotifications } from "../../app/NotificationProvider";
 import { Button } from "../../components/Button";
@@ -97,6 +97,7 @@ import { storyLog } from "./storyLog";
 import { todayReadingOf } from "./todayReading";
 import { WeeklyDigestPanel } from "./WeeklyDigestPanel";
 import { CrossSourcePanel } from "./CrossSourcePanel";
+import { CodexSessionsPanel } from "./CodexSessionsPanel";
 import { SessionComparePanel } from "./SessionComparePanel";
 import { CostAttributionPanel } from "./CostAttributionPanel";
 import { EquivalentsToggle } from "./EquivalentsToggle";
@@ -409,6 +410,20 @@ export function UsageOverviewPage({
   const [exportingCard, setExportingCard] = useState(false);
   // G10：对比浮层是纯前端产物，开关状态住页面（浮层本身无状态可存）。
   const [compareOpen, setCompareOpen] = useState(false);
+  // Codex 会话只读面板（Issue #489）：入口在「跨来源对比」的 actions 区。
+  // 状态住页面，是为了让面板与入口变兄弟节点（全宽展开，不套进对比面板）。
+  // 与 `compareOpen` 的浮层不同——面板在文档流里，WKWebView 的 createPDF
+  // 不会漏画 `position: fixed` 之外的普通块。
+  const [codexSessionsOpen, setCodexSessionsOpen] = useState(false);
+  const codexSessionsEntryRef = useRef<HTMLButtonElement>(null);
+  const toggleCodexSessions = useCallback(() => {
+    setCodexSessionsOpen((open) => !open);
+  }, []);
+  const closeCodexSessions = useCallback(() => {
+    setCodexSessionsOpen(false);
+    // 收起后把焦点还回入口：入口一直挂载着，不需要等下一帧。
+    codexSessionsEntryRef.current?.focus();
+  }, []);
   // Issue #425：会话数据导出浮层。与「导出快照」并列的第二个出口——前者给
   // 人看（HTML），这里给脚本（JSON / NDJSON / CSV 契约）。
   const [sessionExportOpen, setSessionExportOpen] = useState(false);
@@ -1840,7 +1855,15 @@ export function UsageOverviewPage({
               「这些量落在哪个工具」——它是全宽面板（双轨与双栏在半宽下会挤），
               纯 Claude 用户看不到它（组件内部整块返回 null）。 */}
           <LensSlot id="cross-source" visible={lensVisible}>
-            <CrossSourcePanel inputs={inputs} days={days} now={readouts.now} />
+            <CrossSourcePanel
+              inputs={inputs}
+              days={days}
+              now={readouts.now}
+              codexSessionsOpen={codexSessionsOpen}
+              onToggleCodexSessions={toggleCodexSessions}
+              codexSessionsEntryRef={codexSessionsEntryRef}
+            />
+            {codexSessionsOpen ? <CodexSessionsPanel onClose={closeCodexSessions} /> : null}
           </LensSlot>
 
           {/* D1 会话对比（Round DD）：token 前两名的并排读数。整行、在周战报之后

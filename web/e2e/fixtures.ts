@@ -271,7 +271,10 @@ const CODEX_FIXTURE_NEWEST_DAY = Date.UTC(2026, 11, 1);
 export function codexScenario(overrides: Partial<MockScenario> = {}): MockScenario {
   const offset = offsetToYesterday(CODEX_FIXTURE_NEWEST_DAY);
   const content = shiftDays(fixture("codex-rollout.jsonl"), offset);
-  const base = emptyScenario(overrides);
+  // Issue #489：Codex 会话面板按 `mtime ≥ now − 90d` 收窄扫描。夹具正文
+  // 平移到昨天，mtime 也得跟着「最近」——否则默认的固定旧值会让「近 90 天」
+  // 一条都不剩。需要旧 mtime 的用例仍可用 overrides 覆盖。
+  const base = emptyScenario({ statMtimeMs: Date.now(), ...overrides });
   return {
     ...base,
     updater: { currentVersion: APP_VERSION, ...overrides.updater },

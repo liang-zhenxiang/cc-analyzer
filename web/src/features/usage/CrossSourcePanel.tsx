@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useMemo, type RefObject } from "react";
+import { Button } from "../../components/Button";
 import { Panel } from "../../components/Panel";
 import { formatDayLabel, dayStartOf } from "./usageAggregations";
 import type { UsageSessionInput } from "./usageAggregations";
@@ -307,12 +308,21 @@ function ModelColumns({ sides }: { sides: readonly CrossSourceSide[] }) {
 export function CrossSourcePanel({
   inputs,
   days,
-  now
+  now,
+  codexSessionsOpen = false,
+  onToggleCodexSessions,
+  codexSessionsEntryRef
 }: {
   inputs: readonly UsageSessionInput[];
   days: number;
   /** 页面唯一的读数时钟，与周战报、计费卡同源。 */
   now: number;
+  /** 「Codex 会话」入口的展开态；只影响 aria-expanded，不改变读数。 */
+  codexSessionsOpen?: boolean;
+  /** 入口回调。缺省（单测 / 纯 Claude）时不渲染入口。 */
+  onToggleCodexSessions?: () => void;
+  /** 收起面板后由页面把焦点还回这里。 */
+  codexSessionsEntryRef?: RefObject<HTMLButtonElement | null>;
 }) {
   // 只按本地日取整：读数时钟每 30 秒跳动时，面板只在跨日时重算。
   const today = dayStartOf(now);
@@ -337,6 +347,21 @@ export function CrossSourcePanel({
         ariaLabel="跨来源对比"
         actions={
           <span className={styles.actions}>
+            {/* Codex 会话入口（Issue #489）：只在面板真的存在 Codex 数据时
+                出现。纯 Claude 用户看不到这枚按钮，也不会多出一个空入口。 */}
+            {comparison.hasCodex && onToggleCodexSessions ? (
+              <Button
+                ref={codexSessionsEntryRef}
+                type="button"
+                variant="secondary"
+                data-probe="codex-sessions-entry"
+                aria-expanded={codexSessionsOpen}
+                aria-controls="codex-sessions-panel"
+                onClick={onToggleCodexSessions}
+              >
+                Codex 会话
+              </Button>
+            ) : null}
             <span className={styles.scope}>{`近 ${comparison.days} 天`}</span>
             {/* 估算口径圆点只在至少一侧有金额时出现；两侧都未定价时没有
                 可解释的金额，「按定价快照估算」会变成一句空话。 */}

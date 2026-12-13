@@ -1,15 +1,19 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import styles from "./Button.module.css";
 
 export function Button({
   variant = "secondary",
   className,
+  ref,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
+  /** React 19 允许函数组件接收 ref；入口按钮靠它把焦点还回去。 */
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button
+      ref={ref}
       {...props}
       className={[styles.button, styles[variant], className].filter(Boolean).join(" ")}
     />

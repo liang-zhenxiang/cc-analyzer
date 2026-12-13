@@ -1,0 +1,398 @@
+/* Codex 会话只读面板（Issue #489）的样式。
+   颜色沿用跨来源对比的本图系列令牌：Codex = --chart-2 / --chart-2-soft。
+   来源身份永远有可见文字（项目、模型、标题），颜色只是第二通道。 */
+
+.root {
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.content {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.intro,
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.progressWrap {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.progress {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 列表：一行一会话。行是按钮，点击 / Enter / Space 展开详情。 */
+.list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-1);
+  list-style: none;
+}
+
+.listItem {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+
+.row {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  grid-template-columns: minmax(120px, 1.1fr) minmax(0, 2.4fr) auto;
+  gap: var(--sp-1) var(--sp-3);
+  padding: var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out);
+}
+
+.row:hover {
+  background: var(--bg-active);
+}
+
+.row:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.row[aria-expanded="true"] {
+  background: var(--bg-active);
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+/* 项目名收窄到省略号；完整名在可访问名与 title 里。 */
+.rowProject {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowDetails {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-3);
+}
+
+.rowStart,
+.rowCalls {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 模型名可以省略，但调用数与 token 不收缩——它们是这一行最关键的量。 */
+.rowModels {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowTokens {
+  flex: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 展开区：与消耗日历的展开语言一致——内嵌底色 + 发丝边框，不套第二层卡。 */
+.detail {
+  display: grid;
+  margin: 0 var(--sp-2) var(--sp-2);
+  padding: var(--sp-3);
+  gap: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+}
+
+.meta {
+  display: grid;
+  margin: 0;
+  /* 132px 在 960 + 130% 下会把「2026-12-12 12:13」截成「12:…」；160px
+     让六项折成两行而不是把时间读残。完整值仍在 dd 的 title 里。 */
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.metaItem {
+  min-width: 0;
+}
+
+.metaItem dt {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.metaItem dd {
+  overflow: hidden;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 详情底是 --bg-inset：--text-tertiary 在普通浅色主题的 inset 上低于正文
+   对比度门槛，所以这里用 secondary。 */
+.privacy {
+  margin: 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.section {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+.sectionTitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.totals {
+  display: grid;
+  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.totals > div {
+  min-width: 0;
+}
+
+.totals dt {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.totals dd {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.totalCell dd {
+  font-weight: 600;
+}
+
+/* 时间线随 viewBox 缩放，窄容器不横向滚动；柱高与轴刻度由组件算好。 */
+.timelineWrap {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.timeline {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.timelineBar {
+  fill: var(--chart-2-soft);
+  stroke: var(--chart-2);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.switchLine {
+  stroke: var(--text-tertiary);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.switchDot {
+  fill: var(--text-secondary);
+}
+
+.timelineAxis {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+}
+
+.truncatedNote,
+.noSwitch {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.switches {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-1) var(--sp-3);
+  list-style: none;
+}
+
+.switchItem {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--sp-1);
+}
+
+.switchTime {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.switchModels {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 90 天窗口里可能跨年：日期带年，表格宽了在容器内部横向滚动。 */
+.dayTableWrap {
+  overflow-x: auto;
+}
+
+.dayTable {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.dayTable th,
+.dayTable td {
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.dayTable th:first-child,
+.dayTable td:first-child {
+  text-align: left;
+}
+
+.dayCaption {
+  padding-bottom: var(--sp-1);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+}
+
+/* 高对比度：半透明 -soft 填充在纯白 / 纯黑上靠加粗描边区分。 */
+[data-contrast="high"] .timelineBar {
+  stroke-width: 2;
+}
+
+[data-contrast="high"] .switchLine {
+  stroke: var(--text);
+}
+
+[data-contrast="high"] .switchDot {
+  fill: var(--text);
+}
+
+/* 窄容器：行折成两行（项目 + token 一行，时间 / 模型 / 调用一行）。 */
+@container (max-width: 640px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "project tokens"
+      "details details";
+  }
+
+  .rowProject {
+    grid-area: project;
+  }
+
+  .rowDetails {
+    grid-area: details;
+  }
+
+  .rowTokens {
+    grid-area: tokens;
+  }
+}
