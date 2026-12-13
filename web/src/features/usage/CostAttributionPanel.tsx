@@ -11,6 +11,7 @@ import {
   type CostAttributionRow
 } from "./costAttribution";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import type { UsageSessionInput } from "./usageAggregations";
 import styles from "./CostAttributionPanel.module.css";
 
@@ -64,7 +65,11 @@ function Row({ row, outlier }: { row: CostAttributionRow; outlier: boolean }) {
 }
 
 export function CostAttributionPanel({ inputs }: { inputs: readonly UsageSessionInput[] }) {
-  const options = useMemo(() => costSessionOptions(inputs), [inputs]);
+  const customPricing = useCustomPricing();
+  const options = useMemo(
+    () => costSessionOptions(inputs),
+    [inputs, customPricing]
+  );
   // 存储用户的选择（inputs 下标）；区间或扫描进度变化后，下标可能失效，
   // 由下面的 safe 逻辑回退到默认会话，不需要 effect 同步。
   const [chosenIndex, setChosenIndex] = useState<number | null>(null);
@@ -77,7 +82,7 @@ export function CostAttributionPanel({ inputs }: { inputs: readonly UsageSession
 
   const attribution = useMemo(
     () => buildCostAttribution(inputs, selectedIndex),
-    [inputs, selectedIndex]
+    [inputs, selectedIndex, customPricing]
   );
 
   if (options.length === 0) {

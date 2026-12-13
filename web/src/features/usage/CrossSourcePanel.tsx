@@ -8,6 +8,7 @@ import {
   formatUsd
 } from "../../lib/format";
 import { PRICING_AS_OF } from "./pricingSnapshot";
+import { useCustomPricing } from "./customPricing";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import { sourcePercentLabel } from "./sourceProvenance";
 import { cappedAxisTicks } from "./charts/BarChart";
@@ -315,9 +316,10 @@ export function CrossSourcePanel({
 }) {
   // 只按本地日取整：读数时钟每 30 秒跳动时，面板只在跨日时重算。
   const today = dayStartOf(now);
+  const customPricing = useCustomPricing();
   const comparison = useMemo(
     () => buildCrossSourceComparison(inputs, days, today),
-    [inputs, days, today]
+    [inputs, days, today, customPricing]
   );
 
   // 纯 Claude 用户看不到这张面板：没有 region、没有空态、没有 0% 条。

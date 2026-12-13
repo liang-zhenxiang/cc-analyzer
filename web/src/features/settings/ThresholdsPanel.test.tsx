@@ -21,6 +21,12 @@ import {
   resetAlertThresholdForTest
 } from "../usage/alertSettings";
 import { TRAY_ENABLED_KEY, TRAY_SOURCE_KEY } from "../usage/useTrayReadout";
+import {
+  CUSTOM_PRICING_STORAGE_KEY,
+  __reloadCustomPricingForTest,
+  getCustomPrice,
+  resetCustomPricingForTest
+} from "../usage/customPricing";
 
 type BridgeOptions = {
   /** Source transcripts keyed by file name, as the fake ~/.claude scan sees them. */
@@ -118,6 +124,7 @@ beforeEach(() => {
   localStorage.clear();
   resetThresholds();
   resetArchiveTask();
+  resetCustomPricingForTest();
   localStorage.clear();
 });
 
@@ -1256,5 +1263,194 @@ describe("计费窗口 section · 越线提醒（Issue #436）", () => {
     // 等官方读数那一次异步读取落定，避免在 loading 状态下断言。
     await screen.findByText(/尚未收到官方读数|正在读取本机快照/);
     expect(screen.queryByText(/没有分母，不会提醒/)).toBeNull();
+  });
+});
+
+describe("模型定价（Issue #487）", () => {
+  function addForm(): HTMLElement {
+    const form = document.querySelector<HTMLElement>('[data-probe="custom-price-add"]');
+    if (!form) throw new Error("找不到新增模型表单");
+    return form;
+  }
+
+  function notice(): HTMLElement {
+    const node = document.querySelector<HTMLElement>('[data-probe="custom-pricing-notice"]');
+    if (!node) throw new Error("找不到模型定价的保存提示");
+    return node;
+  }
+
+  async function fillAddForm(
+    user: ReturnType<typeof userEvent.setup>,
+    model: string,
+    values: { input: string; output: string; cacheCreation: string; cacheRead: string }
+  ) {
+    const form = addForm();
+    await user.type(within(form).getByLabelText("模型 id"), model);
+    await user.type(within(form).getByLabelText("输入单价"), values.input);
+    await user.type(within(form).getByLabelText("输出单价"), values.output);
+    await user.type(within(form).getByLabelText("缓存写入单价"), values.cacheCreation);
+    await user.type(within(form).getByLabelText("缓存读取单价"), values.cacheRead);
+  }
+
+  test("新增模型：四个单价写进本机存储并显示在列表里", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    expect(screen.getByRole("heading", { name: "模型定价", level: 4 })).toBeInTheDocument();
+    expect(screen.getByText(/还没有自定义价/)).toBeInTheDocument();
+
+    await fillAddForm(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+    await user.click(within(addForm()).getByRole("button", { name: "保存单价" }));
+
+    expect(getCustomPrice("deepseek-chat")).toEqual({
+      input: 1,
+      output: 2,
+      cacheCreation: 3,
+      cacheRead: 0.5
+    });
+    const stored = JSON.parse(
+      localStorage.getItem(CUSTOM_PRICING_STORAGE_KEY) ?? "{}"
+    ) as { models: Record<string, unknown> };
+    expect(stored.models["deepseek-chat"]).toEqual({
+      input: 1,
+      output: 2,
+      cacheCreation: 3,
+      cacheRead: 0.5
+    });
+
+    const row = document.querySelector<HTMLElement>('[data-probe="custom-price-row"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("deepseek-chat");
+    expect(row?.textContent).toContain("$1.00");
+    expect(row?.textContent).toContain("$0.50");
+    expect(screen.queryByText(/还没有自定义价/)).toBeNull();
+    expect(notice()).toHaveTextContent("已保存 deepseek-chat");
+  });
+
+  test("同一模型再次保存明确提示覆盖，并且真的覆盖", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await fillAddForm(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+    await user.click(within(addForm()).getByRole("button", { name: "保存单价" }));
+
+    await fillAddForm(user, "deepseek-chat", {
+      input: "9",
+      output: "9",
+      cacheCreation: "9",
+      cacheRead: "9"
+    });
+    expect(within(addForm()).getByText(/保存会覆盖原有单价/)).toBeInTheDocument();
+    await user.click(within(addForm()).getByRole("button", { name: "覆盖单价" }));
+
+    expect(getCustomPrice("deepseek-chat")?.input).toBe(9);
+    expect(notice()).toHaveTextContent("已覆盖 deepseek-chat");
+  });
+
+  test("编辑与删除：键盘可达，保存后立即生效", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await fillAddForm(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+    await user.click(within(addForm()).getByRole("button", { name: "保存单价" }));
+
+    await user.click(screen.getByRole("button", { name: "编辑" }));
+    const edit = document.querySelector<HTMLElement>('[data-probe="custom-price-edit"]');
+    expect(edit).not.toBeNull();
+    const input = within(edit as HTMLElement).getByLabelText("deepseek-chat 输入单价");
+    await user.clear(input);
+    await user.type(input, "5");
+    await user.click(within(edit as HTMLElement).getByRole("button", { name: "保存" }));
+
+    expect(getCustomPrice("deepseek-chat")?.input).toBe(5);
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    expect(getCustomPrice("deepseek-chat")).toBeNull();
+    expect(screen.getByText(/还没有自定义价/)).toBeInTheDocument();
+    expect(notice()).toHaveTextContent("已删除 deepseek-chat");
+  });
+
+  test("键盘提交：在表单里按 Enter 也能保存", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await fillAddForm(user, "glm-4", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "4"
+    });
+    // 焦点停在最后一个输入框；Enter 走表单的原生提交语义。
+    await user.keyboard("{Enter}");
+
+    expect(getCustomPrice("glm-4")).toEqual({
+      input: 1,
+      output: 2,
+      cacheCreation: 3,
+      cacheRead: 4
+    });
+  });
+
+  test("校验：空 id、空单价、负数都给出可读错误且不保存", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    await user.click(within(addForm()).getByRole("button", { name: "保存单价" }));
+    expect(within(addForm()).getByRole("alert")).toHaveTextContent("请填写模型 id");
+
+    await user.type(within(addForm()).getByLabelText("模型 id"), "deepseek-chat");
+    await user.type(within(addForm()).getByLabelText("输入单价"), "-5");
+    await user.click(within(addForm()).getByRole("button", { name: "保存单价" }));
+    expect(within(addForm()).getByRole("alert")).toHaveTextContent("不能为负数");
+    expect(getCustomPrice("deepseek-chat")).toBeNull();
+  });
+
+  test("坏存储回退：当作没有自定义价，面板照常打开", () => {
+    localStorage.setItem(CUSTOM_PRICING_STORAGE_KEY, "{not json");
+    __reloadCustomPricingForTest();
+
+    renderPanel(createBridges().bridges);
+
+    expect(screen.getByRole("heading", { name: "模型定价", level: 4 })).toBeInTheDocument();
+    expect(screen.getByText(/还没有自定义价/)).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-probe="custom-price-row"]')).toHaveLength(0);
+  });
+});
+
+describe("模型定价 · 单价显示精度（Issue #487）", () => {
+  test("小于 1 美分的非零单价保留 4 位小数，不印成 $0.00", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    const form = document.querySelector<HTMLElement>('[data-probe="custom-price-add"]');
+    if (!form) throw new Error("找不到新增模型表单");
+    await user.type(within(form).getByLabelText("模型 id"), "deepseek-chat");
+    await user.type(within(form).getByLabelText("输入单价"), "0.14");
+    await user.type(within(form).getByLabelText("输出单价"), "0.28");
+    await user.type(within(form).getByLabelText("缓存写入单价"), "0.014");
+    await user.type(within(form).getByLabelText("缓存读取单价"), "0.0028");
+    await user.click(within(form).getByRole("button", { name: "保存单价" }));
+
+    const row = document.querySelector<HTMLElement>('[data-probe="custom-price-row"]');
+    expect(row?.textContent).toContain("$0.14");
+    expect(row?.textContent).toContain("$0.28");
+    expect(row?.textContent).toContain("$0.01");
+    expect(row?.textContent).toContain("$0.0028");
+    expect(row?.textContent).not.toMatch(/\$0\.00(?![0-9])/);
   });
 });

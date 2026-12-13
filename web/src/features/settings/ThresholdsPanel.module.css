@@ -366,3 +366,127 @@
   gap: var(--sp-2);
   margin-top: var(--sp-1);
 }
+
+/* ---------------- 模型定价（Issue #487）----------------
+
+   设置面板只有 420px 宽，130% 字号下四个单价并排会挤成两行字。这里用
+   2×2 网格：每格 minmax(0, 1fr)，输入框 100% 宽，长模型 id 允许断行。
+   全部只用既有间距 / 边框 / 颜色令牌。 */
+.priceList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.priceItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+}
+
+.priceHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.priceModel {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+  overflow-wrap: anywhere;
+}
+
+.priceTag {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+/* 四个单价是数据：等宽数字、两列排开，值不会被标签挤成第二个词。 */
+.priceRates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+}
+
+.priceRates div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.priceRates dt {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.priceRates dd {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-sm);
+  white-space: nowrap;
+}
+
+.priceForm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.priceAddTitle {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.priceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.priceField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.priceFieldLabel {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 单价输入框撑满格子（TextInput 自己已是 width:100%，这里只需允许收缩）。 */
+.priceField input {
+  min-width: 0;
+}
+
+.priceActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}

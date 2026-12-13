@@ -1,6 +1,6 @@
 import type { SessionRecord } from "../sessions/types";
 import type { CostStateRecord } from "../sessions/costState";
-import { PRICING_AS_OF, classRate, pricingFamilyFor } from "./pricingSnapshot";
+import { PRICING_AS_OF, priceForModel } from "./pricingSnapshot";
 import { addLocalDays, dayStartOf } from "./usageAggregations";
 import type { SubscriptionState } from "../settings/subscription";
 
@@ -11,8 +11,9 @@ import type { SubscriptionState } from "../settings/subscription";
  * （记录 / 计算 / 无法定价）是互斥的登记，不是同一个数的三种精度：
  *
  * - `recorded`：产生会话的工具自己写下了总额（日志里的 `cost-state`）。
- * - `calculated`：没有记录，但模型在定价快照里，可以按四类 token 折算。
- * - `unpriced`：没有记录，模型不在快照里，金额未知。
+ * - `calculated`：没有记录，但模型有可用单价（本机自定义价，或内置定价快照），
+ *   可以按四类 token 折算。
+ * - `unpriced`：没有记录，模型也没有可用单价，金额未知。
  *
  * 三条不能违反的口径（设计规格 §0.5 / §4 / §12）：
  *
@@ -55,8 +56,10 @@ export type CostSessionFact = {
   pricedTokens: number;
   /** 模型不在快照里的 token 之和。 */
   unpricedTokens: number;
-  /** 按定价快照折算的美元（只含 pricedTokens）。 */
+  /** 按单价折算的美元（自定义价优先，其次定价快照；只含 pricedTokens）。 */
   calculatedUsd: number;
+  /** 其中走本机自定义价的 token 数（已包含在 `pricedTokens` 里）。 */
+  customPricedTokens: number;
   /** 无法定价的调用次数（与 `CostLedger.unpricedCalls` 同口径）。 */
   unpricedCalls: number;
   /** 该会话的计价截止日期；直接透传 `PRICING_AS_OF`。 */
@@ -144,6 +147,7 @@ export function summarizeSessionCost(
   let pricedTokens = 0;
   let unpricedTokens = 0;
   let calculatedUsd = 0;
+  let customPricedTokens = 0;
   let unpricedCalls = 0;
 
   for (const record of records) {
@@ -160,19 +164,22 @@ export function summarizeSessionCost(
       classTokens.input + classTokens.output + classTokens.cacheWrite + classTokens.cacheRead;
     tokens += callTokens;
 
-    const family = pricingFamilyFor(record.model ?? "");
-    if (!family) {
+    // 计价优先级与 `estimateCost` 完全一致：自定义价（精确 id）优先，其次
+    // 内置快照族价；两者都没有才是「无法定价」，绝不按 0 计。
+    const price = priceForModel(record.model ?? "");
+    if (!price) {
       unpricedTokens += callTokens;
       unpricedCalls += 1;
       continue;
     }
 
     pricedTokens += callTokens;
+    if (price.source === "custom") customPricedTokens += callTokens;
     calculatedUsd +=
-      (classTokens.input / TOKENS_PER_PRICE_UNIT) * classRate(family, "input") +
-      (classTokens.output / TOKENS_PER_PRICE_UNIT) * classRate(family, "output") +
-      (classTokens.cacheWrite / TOKENS_PER_PRICE_UNIT) * classRate(family, "cacheWrite") +
-      (classTokens.cacheRead / TOKENS_PER_PRICE_UNIT) * classRate(family, "cacheRead");
+      (classTokens.input / TOKENS_PER_PRICE_UNIT) * price.rates.input +
+      (classTokens.output / TOKENS_PER_PRICE_UNIT) * price.rates.output +
+      (classTokens.cacheWrite / TOKENS_PER_PRICE_UNIT) * price.rates.cacheWrite +
+      (classTokens.cacheRead / TOKENS_PER_PRICE_UNIT) * price.rates.cacheRead;
   }
 
   return {
@@ -181,6 +188,7 @@ export function summarizeSessionCost(
     pricedTokens,
     unpricedTokens,
     calculatedUsd,
+    customPricedTokens,
     unpricedCalls,
     pricingAsOf: PRICING_AS_OF
   };

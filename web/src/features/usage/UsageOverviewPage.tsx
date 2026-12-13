@@ -14,6 +14,7 @@ import { useOfficialLimits } from "./useOfficialLimits";
 import { useLimitAlerts } from "./useLimitAlerts";
 import { useAnomalyAlerts } from "./useAnomalyAlerts";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
+import { isCustomPriced, useCustomPricing } from "./customPricing";
 import { csvFileName } from "./csvExport";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import { useUsageOverview } from "./useUsageOverview";
@@ -450,6 +451,9 @@ export function UsageOverviewPage({
   // 付费方式是用户在本机的声明（日志里没有），只影响「是否挂一枚订阅标签」，
   // 不参与任何金额或占比计算。
   const subscription = useSubscription();
+  // 自定义模型价格（Issue #487）：订阅只为让本页的读数在设置改动后立刻
+  // 重算；价格本身仍只通过 `estimateCost` / `priceForModel` 读取。
+  const customPricing = useCustomPricing();
 
   useEffect(() => {
     try {
@@ -624,14 +628,20 @@ export function UsageOverviewPage({
       }
     }
     return { usd, hasUnknown, unknownTokens };
-  }, [range]);
+  }, [range, customPricing]);
+  // 本窗口实际命中自定义价的模型 id（去重、排序稳定）。只用于读数旁的
+  // 口径标注，不改变任何金额计算。
+  const customPricedModels = useMemo(
+    () => [...range.models.keys()].filter(isCustomPriced).sort(),
+    [range, customPricing]
+  );
 
   // 成本口径带（Issue #422）：与 KPI 的「估算成本」同一窗口、同一份 inputs。
   // 基数是 token，不是美元——记录金额与折算金额测的是同一批 token，不能
   // 相加或相除。订阅状态只是透传，不改变任何数值。
   const costProvenance = useMemo(
     () => buildCostProvenance(inputs, days, readouts.now, subscription),
-    [inputs, days, readouts.now, subscription]
+    [inputs, days, readouts.now, subscription, customPricing]
   );
   const costBasisNote = useMemo(() => {
     const base =
@@ -1780,6 +1790,11 @@ export function UsageOverviewPage({
               第一格固定为今天，其余为所选时间范围（近 {days} 天）。Tokens 总量、会话数、
               消息数读自本机日志{sourceProvenance ? "（Claude Code 与 Codex）" : ""}；
               估算成本按定价快照（{PRICING_AS_OF}）折算，不是账单。
+              {customPricedModels.length > 0 ? (
+                <span data-probe="kpi-custom-pricing">
+                  {` 含自定义价模型：${customPricedModels.join("、")}。`}
+                </span>
+              ) : null}
               {cost.hasUnknown
                 ? ` 部分会话未知价 · 约 ${formatTokenCount(cost.unknownTokens)} token 未计入`
                 : ""}{" "}

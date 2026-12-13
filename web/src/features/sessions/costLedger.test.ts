@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { RecordKind, SessionRecord, SessionUsage } from "./types";
 import { PRICING_AS_OF, classRate } from "../usage/pricingSnapshot";
+import { resetCustomPricingForTest, setCustomPrice } from "../usage/customPricing";
 import {
   LEDGER_CLASS_ORDER,
   MISSING_MODEL_LABEL,
@@ -705,5 +706,82 @@ describe("classUnitPrice · 单价三态（§2.4）", () => {
       // 空态下单价格只能是 —，不能是 $0.00。
       expect(formatLedgerRate(null, false)).toBe("—");
     }
+  });
+});
+
+describe("buildCostLedger · 自定义价（Issue #487）", () => {
+  afterEach(() => {
+    resetCustomPricingForTest();
+  });
+
+  it("第三方模型命中自定义价：四类分开计价，family 仍是 null 但不再是「定价未知」", () => {
+    setCustomPrice("deepseek-chat", {
+      input: 1,
+      output: 2,
+      cacheCreation: 3,
+      cacheRead: 0.5
+    });
+    const ledger = buildCostLedger([
+      call(
+        "r1",
+        {
+          inputTokens: 1_000_000,
+          outputTokens: 2_000_000,
+          cacheCreationTokens: 3_000_000,
+          cacheReadTokens: 4_000_000
+        },
+        "deepseek-chat",
+        T0
+      )
+    ]);
+
+    expect(ledger.hasCustomPricing).toBe(true);
+    expect(ledger.customModels).toEqual(["deepseek-chat"]);
+    expect(ledger.models[0]).toMatchObject({
+      model: "deepseek-chat",
+      family: null,
+      custom: true,
+      usd: 16
+    });
+    expect(ledger.totalUsd).toBeCloseTo(16, 12);
+    expect(ledger.unpricedCalls).toBe(0);
+    expect(ledger.unpricedModels).toEqual([]);
+    // 单档自定义价直接给出价目，不带 ≈。
+    expect(classUnitPrice(ledger, "input")).toMatchObject({
+      kind: "rate-custom",
+      value: 1
+    });
+  });
+
+  it("自定义价覆盖同名内置模型：族名保留，金额走用户单价", () => {
+    setCustomPrice(SONNET, {
+      input: 100,
+      output: 0,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    const ledger = buildCostLedger([
+      call("r1", { inputTokens: 1_000_000, outputTokens: 1_000_000 }, SONNET, T0)
+    ]);
+
+    expect(ledger.models[0].family).toBe("sonnet");
+    expect(ledger.models[0].custom).toBe(true);
+    expect(ledger.totalUsd).toBeCloseTo(100, 12);
+    expect(ledger.hasCustomPricing).toBe(true);
+  });
+
+  it("没填自定义价的未知模型仍按「定价未知」处理，不混进自定义清单", () => {
+    setCustomPrice("deepseek-chat", {
+      input: 1,
+      output: 1,
+      cacheCreation: 1,
+      cacheRead: 1
+    });
+    const ledger = buildCostLedger([
+      call("r1", { inputTokens: 1_000_000 }, "gemini-3-pro", T0)
+    ]);
+    expect(ledger.hasCustomPricing).toBe(false);
+    expect(ledger.models[0].usd).toBeNull();
+    expect(ledger.unpricedModels).toEqual(["gemini-3-pro"]);
   });
 });

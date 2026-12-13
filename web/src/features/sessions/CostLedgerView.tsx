@@ -18,6 +18,7 @@ import {
 } from "./costLedger";
 import type { ParsedSession } from "./types";
 import { CostBasisTag, SubscriptionTag } from "../usage/CostBasisTag";
+import { useCustomPricing } from "../usage/customPricing";
 import { summarizeSessionCost } from "../usage/costProvenance";
 import {
   SUBSCRIPTION_TAG,
@@ -56,7 +57,7 @@ const NO_COST_STATE =
 const ONLY_RECORDED = "这段会话只有工具记录的成本；没有可定价的 token 可以按快照折算。";
 
 const ONLY_UNPRICED =
-  "这段会话的模型都不在定价快照里；没有可折算的金额，也没有成本记录。";
+  "这段会话的模型都没有可用单价（内置快照与自定义价都没有）；没有可折算的金额，也没有成本记录。";
 
 /** 订阅脚注：三态各一句，未声明不等于按量付费。 */
 const SUBSCRIPTION_NOTES: Record<SubscriptionState, string> = {
@@ -91,10 +92,13 @@ function moneySpeech(usd: number | null): string {
  */
 function SessionCostProvenance({ parsed }: { parsed: ParsedSession }) {
   const subscription = useSubscription();
+  // 自定义价改变时这行金额要立刻重算；订阅状态本身不参与计价。
+  const customPricing = useCustomPricing();
   const fact = useMemo(
     () => summarizeSessionCost(parsed.records, parsed.costState ?? null),
-    [parsed]
+    [parsed, customPricing]
   );
+  const customPriced = fact.customPricedTokens > 0;
 
   const showsRecorded = fact.recorded !== null;
   const showsCalculated = fact.pricedTokens > 0;
@@ -105,7 +109,9 @@ function SessionCostProvenance({ parsed }: { parsed: ParsedSession }) {
       ? PROVENANCE_CONTRACT
       : ONLY_RECORDED
     : showsCalculated
-      ? NO_COST_STATE
+      ? customPriced
+        ? "本会话日志没有成本记录（cost-state），因此只有「按单价折算」一种口径（含自定义价）。"
+        : NO_COST_STATE
       : ONLY_UNPRICED;
 
   const recordedSubline = fact.recorded
@@ -154,23 +160,27 @@ function SessionCostProvenance({ parsed }: { parsed: ParsedSession }) {
         {showsCalculated ? (
           <div className={styles.provenanceRow} data-probe="cost-basis" data-basis="calculated">
             <dt className={styles.provenanceLabel}>
-              <span>按定价快照折算</span>
+              <span>{customPriced ? "按单价折算（含自定义价）" : "按定价快照折算"}</span>
               <CostBasisTag basis="calculated" />
             </dt>
             <dd className={styles.provenanceValue}>
               <span
                 className={styles.provenanceAmount}
                 data-basis-amount={fact.calculatedUsd}
-                aria-label={`按定价快照折算，${moneySpeech(
-                  fact.calculatedUsd
-                )}，口径：计算，定价快照 ${fact.pricingAsOf}`}
+                aria-label={`${
+                  customPriced ? "按单价折算（含自定义价）" : "按定价快照折算"
+                }，${moneySpeech(fact.calculatedUsd)}，口径：计算，定价快照 ${
+                  fact.pricingAsOf
+                }`}
               >
                 {formatLedgerUsd(fact.calculatedUsd)}
               </span>
               <SubscriptionTag state={subscription} />
             </dd>
             <dd className={styles.provenanceSub}>
-              {`四类 token × 单价 · 定价快照 ${fact.pricingAsOf}`}
+              {`四类 token × 单价 · ${customPriced ? "含自定义价 · " : ""}定价快照 ${
+                fact.pricingAsOf
+              }`}
             </dd>
           </div>
         ) : null}
@@ -222,6 +232,9 @@ function rateSpeech(label: string, price: LedgerUnitPrice): string {
   if (price.kind === "weighted") {
     return `${label}加权均价 ${price.value.toFixed(2)} 美元每百万 token，按各模型实际用量加权`;
   }
+  if (price.kind === "rate-custom") {
+    return `${label}单价 ${price.value.toFixed(2)} 美元每百万 token（自定义价）`;
+  }
   return `${label}单价 ${price.value.toFixed(2)} 美元每百万 token（${
     FAMILY_LABELS[price.family]
   } 档）`;
@@ -257,7 +270,11 @@ export function CostLedgerView({
   /** 点「最贵五次」的时刻跳回日志并定位该条记录；不新建跳转通道。 */
   onLocateInLog: (recordId: string) => void;
 }) {
-  const ledger = useMemo(() => buildCostLedger(parsed.records), [parsed]);
+  const customPricing = useCustomPricing();
+  const ledger = useMemo(
+    () => buildCostLedger(parsed.records),
+    [parsed, customPricing]
+  );
 
   // 状态 1：一次带 usage 的模型调用都没有。这与「有调用但定价未知」是
   // 两件事——后者 token 量真实存在，画成空态等于把数据藏起来。
@@ -305,7 +322,9 @@ function LedgerCard({
 
   const hasReceipt = ledger.pricedCalls > 0;
   const byKey = new Map(ledger.classes.map((line) => [line.key, line]));
-  const unpricedModelRows = ledger.models.filter((line) => line.family === null).length;
+  const unpricedModelRows = ledger.models.filter(
+    (line) => line.family === null && !line.custom
+  ).length;
   const topCalls = ledger.topCalls;
   // 状态 6：所有调用都是 $0.00（有 usage 但四类 token 全 0）时，排序毫无意义，
   // 与其画五条并列零，不如直说没有先后。
@@ -341,6 +360,11 @@ function LedgerCard({
         ariaLabel="会话账单"
         actions={
           <>
+            {ledger.hasCustomPricing ? (
+              <span className={styles.customTag} data-probe="cost-custom-pricing">
+                含自定义价
+              </span>
+            ) : null}
             <CsvExportButton
               filename={csvFileName("top-calls", Date.now())}
               headers={["时刻", "模型", "输入", "输出", "缓存写入", "缓存读取", "小计（美元）"]}
@@ -483,9 +507,10 @@ function LedgerCard({
                   </thead>
                   <tbody>
                     {ledger.models.map((line) => {
-                      const priced = line.family !== null;
-                      const meta =
-                        line.family !== null
+                      const priced = line.family !== null || line.custom;
+                      const meta = line.custom
+                        ? `· 自定义价 · ${line.calls} 次调用`
+                        : line.family !== null
                           ? `· ${FAMILY_LABELS[line.family]} 档 · ${line.calls} 次调用`
                           : `· 定价未知 · ${line.calls} 次调用`;
                       return (

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { setSubscription } from "../settings/subscription";
 import { UsageOverviewPage } from "./UsageOverviewPage";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 import {
   USAGE_SECTIONS,
   applyLensStore,
@@ -257,6 +258,7 @@ function kpiTile(label: string): HTMLElement {
 afterEach(() => {
   vi.restoreAllMocks();
   setSubscription(false);
+  resetCustomPricingForTest();
   window.localStorage.clear();
   // 模块级视角缓存必须一起清：只清 localStorage 会让下一个用例继续
   // 读到上一个用例激活的视角，页面看起来「少了几个板块」。
@@ -566,6 +568,46 @@ describe("UsageOverviewPage", () => {
     );
     // The known model is still priced; the unknown one's tokens are named.
     expect(within(dashboard).getByText(/约 44,200 token 未计入/)).toBeInTheDocument();
+  });
+
+  it("自定义价改变 KPI 成本并挂出「含自定义价」（Issue #487）", async () => {
+    const bridges = createUsageBridges({
+      [`${PROJECTS_ROOT}/-repo-custom-pricing/aaa.jsonl`]: sessionJsonl(
+        "custom-2",
+        "deepseek-chat",
+        6 * 3_600_000
+      )
+    });
+
+    renderPage(bridges);
+    const dashboard = await screen.findByRole("region", { name: "用量总览" });
+    // 还没填价：成本不把未知模型算成 0，脚注明说「部分会话未知价」。
+    await waitFor(() =>
+      expect(within(dashboard).getByText(/部分会话未知价/)).toBeInTheDocument()
+    );
+    expect(within(kpiTile("估算成本")).getByText("$0.00")).toBeInTheDocument();
+    expect(document.querySelector('[data-probe="kpi-custom-pricing"]')).toBeNull();
+
+    // 在设置里保存一个单价（这里直接写同一个 store，等价于设置面板的保存）。
+    // 1,000 input token × $100 / 百万 = $0.10。
+    act(() => {
+      setCustomPrice("deepseek-chat", {
+        input: 100,
+        output: 0,
+        cacheCreation: 0,
+        cacheRead: 0
+      });
+    });
+
+    await waitFor(() =>
+      expect(within(kpiTile("估算成本")).getByText("$0.10")).toBeInTheDocument()
+    );
+    expect(document.querySelector('[data-probe="kpi-custom-pricing"]')).toHaveTextContent(
+      "含自定义价"
+    );
+    expect(
+      within(dashboard).getByText(/含自定义价模型：deepseek-chat/)
+    ).toBeInTheDocument();
   });
 
   it("只有计算口径时不渲染成本口径带：与 KPI 脚注重复的信息不占首屏", async () => {

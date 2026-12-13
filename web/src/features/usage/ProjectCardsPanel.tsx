@@ -4,6 +4,7 @@ import { ProvenanceBadge } from "./ProvenanceBadge";
 import { formatRelativeTime, formatTokenCount, formatUsd } from "../../lib/format";
 import { buildProjectCards, CARD_LIMIT, SPARKLINE_DAYS } from "./projectCards";
 import { projectSeasons, type ProjectSeasonRow } from "./projectSeasons";
+import { useCustomPricing } from "./customPricing";
 import type { UsageSessionInput } from "./usageAggregations";
 import styles from "./ProjectCardsPanel.module.css";
 
@@ -116,13 +117,18 @@ export function ProjectCardsPanel({
 }) {
   const [mountedNow] = useState(() => Date.now());
   const stamp = now ?? mountedNow;
+  const customPricing = useCustomPricing();
   const cards = useMemo(
     () => buildProjectCards(inputs, days, limit, stamp),
-    [inputs, days, limit, stamp]
+    // 自定义价改变时项目卡里的成本读数要立刻重算。
+    [inputs, days, limit, stamp, customPricing]
   );
   // G8 季节：模型口径是 monthSpanOf 全历史窗口（与 G4/G6 同一条月几何），
   // 与卡片 30/90 天窗口正交——季节是项目的生命周期，不该跟着区间选择伸缩。
-  const seasons = useMemo(() => seasonIndex(projectSeasons(inputs, stamp)), [inputs, stamp]);
+  const seasons = useMemo(
+    () => seasonIndex(projectSeasons(inputs, stamp)),
+    [inputs, stamp, customPricing]
+  );
 
   return (
     <Panel

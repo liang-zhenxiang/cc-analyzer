@@ -40,7 +40,7 @@
  */
 
 import type { CodexRollout } from "./parseCodexRollout";
-import { pricingFamilyFor } from "../usage/pricingSnapshot";
+import { priceForModel } from "../usage/pricingSnapshot";
 
 export type HealthInput = {
   /** 扫描到的会话数（>0 才有「体检」可言）。 */
@@ -276,7 +276,8 @@ function reportOf(checks: HealthCheck[]): HealthReport {
  */
 export function codexHealthReport(input: CodexHealthInput): HealthReport {
   const attemptedUsageRecords = input.tokenEvents + input.skippedUsageRecords;
-  const unpriced = input.models.filter((model) => pricingFamilyFor(model) === null);
+  // 自定义价（Issue #487）也算「有价格」：只列两者都没有的模型。
+  const unpriced = input.models.filter((model) => priceForModel(model) === null);
 
   const checks: HealthCheck[] = [
     {

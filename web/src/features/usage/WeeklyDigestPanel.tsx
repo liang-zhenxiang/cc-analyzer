@@ -3,6 +3,7 @@ import { Panel } from "../../components/Panel";
 import { formatShortStamp, formatTokenCount, formatUsd } from "../../lib/format";
 import type { UsageSessionInput } from "./usageAggregations";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import { peakMinute } from "./peakMinute";
 import {
   buildWeeklyDigest,
@@ -75,7 +76,11 @@ export function WeeklyDigestPanel({
   /** 页面那份读数时钟——「本周」由它决定，组件自己不取时间。 */
   now: number;
 }) {
-  const digest = useMemo(() => buildWeeklyDigest(inputs, now), [inputs, now]);
+  const customPricing = useCustomPricing();
+  const digest = useMemo(
+    () => buildWeeklyDigest(inputs, now),
+    [inputs, now, customPricing]
+  );
   const peak = useMemo(() => peakMinute(inputs), [inputs]);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 

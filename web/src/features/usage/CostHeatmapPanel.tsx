@@ -17,6 +17,7 @@ import {
 } from "../../lib/format";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { PRICING_AS_OF } from "./pricingSnapshot";
+import { useCustomPricing } from "./customPricing";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import {
   buildCostHeatmap,
@@ -244,9 +245,10 @@ export function CostHeatmapPanel({
   onOpenSession?: (session: SessionMeta) => void;
 }) {
   const todayStart = useMemo(() => dayStartOf(now), [now]);
+  const customPricing = useCustomPricing();
   const heatmap = useMemo(
     () => buildCostHeatmap(inputs, days, todayStart),
-    [inputs, days, todayStart]
+    [inputs, days, todayStart, customPricing]
   );
 
   const rowCount = heatmap.rows.length;

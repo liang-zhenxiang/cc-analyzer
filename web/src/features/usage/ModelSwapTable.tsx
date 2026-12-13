@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { formatModelId, formatUsd } from "../../lib/format";
 import type { UsageSessionInput } from "./usageAggregations";
 import { modelShiftBreakdown, SHIFT_TARGETS, type ModelShiftRow } from "./modelShiftPricing";
+import { useCustomPricing } from "./customPricing";
 import styles from "./ModelSwapTable.module.css";
 
 /**
@@ -23,7 +24,8 @@ function sumOrNull(values: Array<number | null>): number | null {
 }
 
 export function ModelSwapTable({ sessions }: { sessions: readonly UsageSessionInput[] }) {
-  const rows = useMemo(() => modelShiftBreakdown(sessions), [sessions]);
+  const customPricing = useCustomPricing();
+  const rows = useMemo(() => modelShiftBreakdown(sessions), [sessions, customPricing]);
 
   if (rows.length === 0) {
     return <p className={styles.empty}>本窗口没有可定价的调用，换模无从比较</p>;

@@ -9,6 +9,7 @@ import {
   type UsageSource
 } from "./usageAggregations";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
+import { isCustomPriced } from "./customPricing";
 import { CSV_BOM, toCsv } from "./csvExport";
 
 /**
@@ -140,6 +141,11 @@ export type SessionExport = {
   /** 导出时刻（ISO）。 */
   generatedAt: string;
   range: SessionExportRange;
+  /**
+   * 本次导出里**实际出现**、且命中本机自定义价的模型 id（去重、排序稳定）。
+   * Issue #487：自定义价只存本机，导出只带模型 id，不带任何单价。
+   */
+  customPricingModels: string[];
   sessions: SessionExportSession[];
 };
 
@@ -316,6 +322,15 @@ export function buildSessionExport(
     sessions.push(sessionOf(input, records, startTs));
   }
 
+  // 只列本次导出里真的出现过的模型；模型 id 的排序用代码单元序，跨机器、
+  // 跨平台都稳定（不依赖运行环境的区域设置）。
+  const customPricingModels = new Set<string>();
+  for (const session of sessions) {
+    for (const model of session.models) {
+      if (isCustomPriced(model)) customPricingModels.add(model);
+    }
+  }
+
   return {
     schema: SESSION_EXPORT_SCHEMA,
     version: SESSION_EXPORT_VERSION,
@@ -325,6 +340,7 @@ export function buildSessionExport(
       start: localDayString(startTs),
       end: localDayString(now)
     },
+    customPricingModels: [...customPricingModels].sort(),
     sessions
   };
 }

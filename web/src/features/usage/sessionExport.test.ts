@@ -15,6 +15,7 @@ import {
   toNdjson
 } from "./sessionExport";
 import { CSV_BOM, CSV_EOL } from "./csvExport";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 
 /**
  * 契约测试：这里钉的是 Issue #425 的**字段表本身**。
@@ -26,6 +27,10 @@ import { CSV_BOM, CSV_EOL } from "./csvExport";
 const NOW = new Date(2026, 11, 4, 9, 0, 0).getTime(); // 本地 2026-12-04 09:00
 const DAY = 86_400_000;
 const SENTINEL = "__SENTINEL_DO_NOT_EXPORT__";
+
+afterEach(() => {
+  resetCustomPricingForTest();
+});
 
 function record(
   overrides: Partial<SessionRecord> & Pick<SessionRecord, "timestamp" | "kind">
@@ -236,7 +241,14 @@ test("CSV：空窗口只有表头（仍是合法 CSV）", () => {
 test("顶层结构：schema、version、generatedAt、range 与会话数组", () => {
   const data = buildSessionExport([input()], 30, NOW);
 
-  expect(Object.keys(data)).toEqual(["schema", "version", "generatedAt", "range", "sessions"]);
+  expect(Object.keys(data)).toEqual([
+    "schema",
+    "version",
+    "generatedAt",
+    "range",
+    "customPricingModels",
+    "sessions"
+  ]);
   expect(data.schema).toBe(SESSION_EXPORT_SCHEMA);
   expect(data.schema).toBe("cc-analyzer.sessions");
   expect(data.version).toBe(SESSION_EXPORT_VERSION);
@@ -518,6 +530,8 @@ test("兼容承诺落在文档里：schema、字段表与 null 语义都写了",
   expect(doc).toContain(`version`);
   expect(doc).toContain("只增不减");
   expect(doc).toContain("新增字段不升版本");
+  // 顶层新增字段也要写进文档（Issue #487）。
+  expect(doc).toContain("customPricingModels");
   // 字段表必须逐字覆盖 v1 白名单，删文档或删字段都会红。
   for (const field of SESSION_EXPORT_FIELDS_V1) {
     expect(doc).toContain(`\`${field}\``);
@@ -529,4 +543,58 @@ test("兼容承诺落在文档里：schema、字段表与 null 语义都写了",
   expect(doc).toContain("空单元格");
   expect(doc).toContain("null");
   expect(doc).toContain("不是 0");
+});
+
+test("自定义价模型清单：只列本次出现的模型 id、排序稳定、不含单价（Issue #487）", () => {
+  setCustomPrice("glm-4", {
+    input: 3,
+    output: 3,
+    cacheCreation: 3,
+    cacheRead: 3
+  });
+  setCustomPrice("deepseek-chat", {
+    input: 1,
+    output: 2,
+    cacheCreation: 3,
+    cacheRead: 0.5
+  });
+  // 已填价但本次导出里没有出现的模型不该进清单。
+  setCustomPrice("not-in-export", {
+    input: 9,
+    output: 9,
+    cacheCreation: 9,
+    cacheRead: 9
+  });
+
+  const data = buildSessionExport(
+    [
+      input({
+        records: [
+          record({
+            kind: "assistant",
+            timestamp: NOW - 2_000,
+            model: "glm-4",
+            usage: usage(1_000_000, 0)
+          }),
+          record({
+            kind: "assistant",
+            timestamp: NOW - 1_000,
+            model: "deepseek-chat",
+            usage: usage(1_000_000, 0)
+          })
+        ]
+      })
+    ],
+    30,
+    NOW
+  );
+
+  expect(data.customPricingModels).toEqual(["deepseek-chat", "glm-4"]);
+  // 金额按自定义价算：1M input × $1 + 1M input × $3 = $4。
+  expect(data.sessions[0]!.costUsd).toBeCloseTo(4, 12);
+  // 顶层新增字段不升版本；会话对象字段表一个都没动。
+  expect(data.version).toBe(1);
+  expect(Object.keys(data.sessions[0]!)).toEqual([...SESSION_EXPORT_FIELDS_V1]);
+
+  resetCustomPricingForTest();
 });

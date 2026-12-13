@@ -1,8 +1,9 @@
 import {
   PRICING_AS_OF,
   classRate,
-  pricingFamilyFor,
-  type ModelFamily
+  priceForModel,
+  type ModelFamily,
+  type ModelPrice
 } from "../usage/pricingSnapshot";
 import type { RecordKind, SessionRecord, SessionUsage } from "./types";
 
@@ -45,8 +46,10 @@ export type LedgerClassLine = {
 
 export type LedgerModelLine = {
   model: string;
-  /** null = 定价未知。 */
+  /** null = 没有内置族；第三方模型即使有自定义价也仍是 null。 */
   family: ModelFamily | null;
+  /** 该模型是否使用本机自定义价（Issue #487）。 */
+  custom: boolean;
   /** 带 usage 的调用数。 */
   calls: number;
   tokens: Record<LedgerClassKey, number>;
@@ -81,6 +84,10 @@ export type CostLedger = {
   /** 一次可定价调用都没有时为 null。 */
   totalUsd: number | null;
   pricedCalls: number;
+  /** 本会话是否有任何一次调用使用本机自定义价（Issue #487）。 */
+  hasCustomPricing: boolean;
+  /** 使用自定义价的模型 id，去重、按首次出现顺序。 */
+  customModels: string[];
   /**
    * 算不进账的模型调用：**缺 usage + 缺 model / 未收录 family 合并成一个数**。
    *
@@ -138,6 +145,8 @@ const TOKENS_PER_PRICE_UNIT = 1_000_000;
 type ModelAccumulator = {
   model: string;
   family: ModelFamily | null;
+  /** 解析出的四类单价；null = 定价未知。 */
+  price: ModelPrice | null;
   /** 首次出现序号，用于排序并列时保持日志顺序。 */
   order: number;
   calls: number;
@@ -214,8 +223,8 @@ function insertTopCall(kept: LedgerCallLine[], call: LedgerCallLine): void {
  * 以为「这个模型花了很少」，而事实是「不知道它花了多少」。
  */
 function compareModelAccumulators(a: ModelAccumulator, b: ModelAccumulator): number {
-  const aPriced = a.family !== null;
-  const bPriced = b.family !== null;
+  const aPriced = a.price !== null;
+  const bPriced = b.price !== null;
   if (aPriced !== bPriced) return aPriced ? -1 : 1;
   if (aPriced && bPriced && b.usd !== a.usd) return b.usd - a.usd;
   return a.order - b.order;
@@ -236,8 +245,11 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
   const models = new Map<string, ModelAccumulator>();
   const unpricedModels: string[] = [];
   const unpricedSeen = new Set<string>();
+  const customModels: string[] = [];
+  const customSeen = new Set<string>();
   const topCalls: LedgerCallLine[] = [];
 
+  let hasCustomPricing = false;
   let pricedCalls = 0;
   let unpricedCalls = 0;
   let unpricedTokens = 0;
@@ -289,14 +301,17 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
 
     // 口径 3：缺 model 视为未知模型（占位名可见、可计数，绝不静默丢弃）。
     const model = modelLabelOf(record.model);
-    // `family` 是模型名的纯函数，所以同一次扫描里不需要第二遍归组。
-    const family = pricingFamilyFor(model);
+    // 计价优先级与 `estimateCost` 一致：自定义价（精确 id）先于内置族价。
+    // `price === null` 才是真正「定价未知」，绝不按 0 计。
+    const price = priceForModel(model);
+    const family = price?.family ?? null;
 
     let entry = models.get(model);
     if (!entry) {
       entry = {
         model,
         family,
+        price,
         order: order++,
         calls: 0,
         tokens: emptyClasses(),
@@ -309,7 +324,7 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
     entry.calls += 1;
     for (const key of LEDGER_CLASS_ORDER) entry.tokens[key] += tokens[key];
 
-    if (!family) {
+    if (entry.price === null) {
       // 口径 3：定价未知 → 该调用金额是 null（不是 0），不进 totalUsd、不进
       // classes[].usd。它的 token 只进 models[].tokens 与 unpricedTokens，
       // 不进 classes[].tokens——否则收据会变成「有量、算不出钱」，
@@ -325,16 +340,22 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
       continue;
     }
 
+    if (entry.price.source === "custom" && !customSeen.has(model)) {
+      hasCustomPricing = true;
+      customSeen.add(model);
+      customModels.push(model);
+    }
+
     entry.pricedCalls += 1;
     pricedCalls += 1;
 
-    // 口径 1：单价只从 `classRate` 取（它读 `MODEL_PRICING`）。本模块不抄
+    // 口径 1：单价来自 `priceForModel`（自定义价或内置快照）。本模块不抄
     // 价目表——第二张表一定会和 `PRICING_AS_OF` 漂移，而漂移的价目表比没有
-    // 价目表更危险。
+    // 价目表更危险。自定义价只存本机，同样只通过这一个入口读取。
     let usd = 0;
     for (const key of LEDGER_CLASS_ORDER) {
       classTokens[key] += tokens[key];
-      const amount = (tokens[key] / TOKENS_PER_PRICE_UNIT) * classRate(family, key);
+      const amount = (tokens[key] / TOKENS_PER_PRICE_UNIT) * entry.price.rates[key];
       classUsd[key] += amount;
       usd += amount;
     }
@@ -373,6 +394,7 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
   const modelLines: LedgerModelLine[] = sortedModels.map((entry) => ({
     model: entry.model,
     family: entry.family,
+    custom: entry.price?.source === "custom",
     calls: entry.calls,
     tokens: entry.tokens,
     // 该模型一次可定价调用都没有 → 金额未知。`$0.00` 会抹掉真实支出。
@@ -394,9 +416,9 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
   //   cache.inputTokens === classes[input].tokens
   let savedUsd = 0;
   for (const entry of sortedModels) {
-    if (!entry.family) continue;
-    const inputRate = classRate(entry.family, "input");
-    const readRate = classRate(entry.family, "cacheRead");
+    if (!entry.price) continue;
+    const inputRate = entry.price.rates.input;
+    const readRate = entry.price.rates.cacheRead;
     savedUsd +=
       (entry.tokens.cacheRead / TOKENS_PER_PRICE_UNIT) * (inputRate - readRate);
   }
@@ -416,6 +438,8 @@ export function buildCostLedger(records: readonly SessionRecord[]): CostLedger {
     models: modelLines,
     totalUsd: pricedUsd,
     pricedCalls,
+    hasCustomPricing,
+    customModels,
     unpricedCalls,
     unpricedTokens,
     unpricedModels,
@@ -533,6 +557,8 @@ export function formatSharePercent(share: number, tokens: number): string {
 export type LedgerUnitPrice =
   | { kind: "none"; value: null }
   | { kind: "rate"; value: number; family: ModelFamily }
+  /** 唯一一档是本机自定义价：金额由用户填的价目直接给出，不带 ≈。 */
+  | { kind: "rate-custom"; value: number }
   | { kind: "weighted"; value: number };
 
 export function classUnitPrice(ledger: CostLedger, key: LedgerClassKey): LedgerUnitPrice {
@@ -543,22 +569,30 @@ export function classUnitPrice(ledger: CostLedger, key: LedgerClassKey): LedgerU
   // 没有量就没有单价：不是「$0.00」，是「无从谈起」。
   if (tokens <= 0 || !line) return { kind: "none", value: null };
 
-  // 该科目真正有量的可定价档位（同一 family 的多个模型只算一档）。
+  // 该科目真正有量的可定价档位。自定义价按模型算一档：两个自定义模型即使
+  // 单价相同，也没有「同一个价目表」可供断言，按加权处理更保守。
   const families = new Set<ModelFamily>();
+  const customModels = new Set<string>();
   for (const entry of ledger.models) {
-    if (!entry.family) continue;
-    if (entry.tokens[key] > 0) families.add(entry.family);
+    if (entry.tokens[key] <= 0) continue;
+    if (entry.custom) customModels.add(entry.model);
+    else if (entry.family) families.add(entry.family);
   }
 
   const value = (line.usd / tokens) * TOKENS_PER_PRICE_UNIT;
+  const tiers = families.size + customModels.size;
 
-  if (families.size === 1) {
-    const [family] = [...families];
-    // 单档时 `usd / tokens` 就是价目，取表里的原文而非除出来的浮点数。
-    return { kind: "rate", value: classRate(family, key), family };
+  if (tiers === 1) {
+    if (families.size === 1 && customModels.size === 0) {
+      const [family] = [...families];
+      // 单档时 `usd / tokens` 就是价目，取表里的原文而非除出来的浮点数。
+      return { kind: "rate", value: classRate(family, key), family };
+    }
+    // 唯一一档是自定义价：单模型时 `usd / tokens × 1M` 精确等于用户填的单价。
+    return { kind: "rate-custom", value };
   }
 
-  // `families.size === 0` 只在「classes 有量、models 里却没有对应档位」时出现，
+  // `tiers === 0` 只在「classes 有量、models 里却没有对应档位」时出现，
   // 由 `buildCostLedger` 的不变量排除（classes 只累加可定价 token）。真发生了
   // 也该给出可用的均价而不是把有量的行印成 `—`，所以并回 weighted。
   return { kind: "weighted", value };

@@ -12,6 +12,7 @@ import {
   type EchoSession
 } from "./echoTopics";
 import { ProvenanceBadge } from "./ProvenanceBadge";
+import { useCustomPricing } from "./customPricing";
 import {
   dayStartOf,
   formatDayLabel,
@@ -279,10 +280,11 @@ type Props = {
 };
 
 export function EchoPanel({ inputs, days, now, onOpenSession }: Props) {
+  const customPricing = useCustomPricing();
   const echo = useMemo(
     // 第 4 个参数必须是面板自己的 `days`——默认 30 会让 7/90 天档位失效。
     () => buildEchoGroups(inputs, now, ECHO_THRESHOLD, days),
-    [inputs, days, now]
+    [inputs, days, now, customPricing]
   );
   const stats = useMemo(() => windowStatsOf(inputs, days, now), [inputs, days, now]);
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set());

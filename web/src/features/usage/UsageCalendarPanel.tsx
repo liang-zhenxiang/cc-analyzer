@@ -31,6 +31,7 @@ import {
 } from "./calendarInsights";
 import { addLocalDays, dayStartOf, type UsageSessionInput } from "./usageAggregations";
 import { buildUsageCalendar, type CalendarDayFacts } from "./usageCalendar";
+import { useCustomPricing } from "./customPricing";
 import styles from "./UsageCalendarPanel.module.css";
 
 /** 面板脚注：窗口正交（Issue 原话「固定滚动 12 个月，不随区间选择器变」）。 */
@@ -336,7 +337,11 @@ export function UsageCalendarPanel({
    */
   anomalyDays?: ReadonlyMap<number, AnomalyDay>;
 }) {
-  const calendar = useMemo(() => buildUsageCalendar(inputs, now), [inputs, now]);
+  const customPricing = useCustomPricing();
+  const calendar = useMemo(
+    () => buildUsageCalendar(inputs, now),
+    [inputs, now, customPricing]
+  );
   const todayStart = useMemo(() => dayStartOf(now), [now]);
   const windowStart = useMemo(() => addLocalDays(todayStart, -364), [todayStart]);
   // 一年洞察（Round V3）：与格子同一份 calendar、同一个 now 实例——重算时机

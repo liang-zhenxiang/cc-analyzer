@@ -5,7 +5,7 @@ import {
   type UsageSessionInput,
   type UsageTotals
 } from "./usageAggregations";
-import { estimateCost, pricingFamilyFor, type ModelFamily } from "./pricingSnapshot";
+import { estimateCost, priceForModel, type ModelFamily } from "./pricingSnapshot";
 
 /**
  * 成本沙盘（Round FF F4）的纯逻辑。
@@ -116,8 +116,8 @@ export function buildSandboxBaseline(
       if (!usage) continue;
       if (record.timestamp < startTs) continue;
       const model = record.model;
-      const family = model ? pricingFamilyFor(model) : null;
-      if (!model || family === null) {
+      const price = model ? priceForModel(model) : null;
+      if (!model || price === null) {
         callsUnpriced += 1;
         continue;
       }
@@ -128,7 +128,9 @@ export function buildSandboxBaseline(
         continue;
       }
       calls.push({ totals, model });
-      families.set(model, family);
+      // 自定义价模型可能没有内置族；它们仍计入当前成本，只是不参与
+      // 「换到最便宜内置档」的目标候选（没有族就没有可对齐的档位）。
+      if (price.family) families.set(model, price.family);
       currentUsd += estimate.usd;
       cacheableTokens += totals.cacheCreation + totals.cacheRead;
       cacheReadTokens += totals.cacheRead;
