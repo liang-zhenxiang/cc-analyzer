@@ -161,6 +161,9 @@ jobs:
           name: dist-windows
           path: |
             dist-windows/*.exe
+            # 更新包签名：缺了它 Windows 自动更新会校验失败（updater 的
+            # latest.json 指向 .exe，客户端强校验同名 .sig）。
+            dist-windows/*.sig
             dist-windows/*.zip
           if-no-files-found: error
           retention-days: 3
