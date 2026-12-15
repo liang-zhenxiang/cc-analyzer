@@ -16,43 +16,25 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
 
 # 顶层只给读：写权限由真正需要的 release job 在自己那里声明（最小权限），
-# 也让 zizmor 能确认用缓存的 build job 拿不到写权限
+# 也让 zizmor 能确认构建 job 拿不到写权限
 permissions:
   contents: read
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 三平台构建矩阵
+  # macOS 双架构（同一个 runner 串行构建）
   #
-  # 三个平台都走 tauri build：identifier、copyright、publisher、安装程序
-  # 形态这些 bundle 配置集中在 tauri.conf.json，产物因此天然一致——
-  # 不会出现「改了一处配置却只对某个平台生效」。
+  # 2026-12-15 的 v0.64.0 发布里，两个 macOS 矩阵任务同时排队，第二个
+  # （Intel）始终拿不到 runner：GitHub 返回的 job 详情是 runner_id=0、
+  # steps=[]，15 分钟后被平台取消，日志也取不到（BlobNotFound）。这不是
+  # 编译失败，而是 runner 分配问题。合并成一个 job 后只需抢一次 runner，
+  # 两个架构共用同一次分配；窗口内一次分配即可交付两套产物（Issue #497）。
   #
-  # macOS 的两个架构都在 arm64 runner 上完成：build-macos.sh 用
-  # rustup target add 拉起交叉编译目标，Intel 产物不需要单独的 Intel 机器。
-  # 签名身份是 tauri.conf.json 里的 "-"（ad-hoc），不依赖任何证书 Secret，
-  # 因此可以在公开 CI 里无人值守运行。
+  # 仍不走任何缓存：release 产物必须从干净源码与依赖构建。
   # ---------------------------------------------------------------------------
-  build:
-    name: 构建产物（${{ matrix.label }}）
-    strategy:
-      # 一个平台失败不连累其他平台——发布时能看到是哪个平台出了问题
-      fail-fast: false
-      matrix:
-        include:
-          - label: macOS Apple Silicon
-            os: macos-latest
-            dist: dist-arm64
-            script: build-arm64-macos.sh
-          - label: macOS Intel
-            os: macos-latest
-            dist: dist-intel
-            script: build-intel-macos.sh
-          - label: Windows x64
-            os: windows-latest
-            dist: dist-windows
-            script: build-windows.ps1
-    runs-on: ${{ matrix.os }}
+  build-macos:
+    name: 构建产物（macOS · Apple Silicon + Intel）
+    runs-on: macos-latest
     permissions:
       # 构建只读源码，不写回仓库（继承顶层 contents: read，显式写明以自证）
       contents: read
@@ -66,68 +48,120 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          # 刻意不用 npm 缓存（CI 的日常构建才用）：
-          # release 产物要分发给用户，缓存是「投毒的缓存 → 带毒的产物」的
-          # 供应链风险链一环。发布是低频操作，构建慢几分钟换产物
-          # 一定从干净源码与依赖构建，值得。
-          # 显式写 false 而不是省略：setup-node 新版默认启用缓存，
-          # 省略会在将来升级 action 版本时让缓存静默回归。
+          # 刻意不用 npm 缓存：release 产物要分发给用户，缓存是「投毒的缓存
+          # → 带毒的产物」的供应链风险链一环。
           package-manager-cache: false
           node-version: '22'
 
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
-      # 刻意不缓存 cargo（registry / target）：理由同上——
-      # release 产物不经过任何缓存路径，杜绝缓存投毒影响分发产物的可能。
-
       - name: 安装构建工具链
-        # 必须显式声明 bash：Windows runner 的默认 shell 是 PowerShell，
-        # 而这段是 bash 脚本——`set -euo pipefail` 在 PowerShell 里会被当成
-        # 命令执行并直接让步骤失败。macOS 的默认 shell 恰好就是 bash，
-        # 所以只在 Windows 上暴露（v0.2.1 首次发布就是这么挂的）。
         shell: bash
         run: |
           #!/usr/bin/env bash
           set -euo pipefail
-          # tauri CLI 来自根 package.json 的 devDependency，版本由
-          # package-lock.json 锁定——不在 lockfile 之外临时拉取，
-          # release 产物因此可复现，zizmor 的 adhoc-packages 也不报警
           npm install --no-audit --no-fund
           npx tauri --version
 
-      - name: 构建打包
+      - name: 构建 Apple Silicon
         env:
           # ${{ }} 不直接写进 run:，经 env 中转（表达式注入防线）
-          BUILD_SCRIPT: ${{ matrix.script }}
-          # 更新包签名（minisign）：私钥只在 GitHub Secrets，产物带 .sig，
-          # 客户端用 tauri.conf.json 里的公钥强校验。缺钥时 tauri 会跳过
-          # updater 产物——发布更新渠道的构建绝不能缺，所以放行失败。
+          BUILD_SCRIPT: build-arm64-macos.sh
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: bash
         run: |
           #!/usr/bin/env bash
           set -euo pipefail
-          # 打包脚本装好前端依赖后调用 tauri build（编译 Rust + 按 bundle 配置打包）
-          if [[ "$BUILD_SCRIPT" == *.ps1 ]]; then
-            powershell -ExecutionPolicy Bypass -File "scripts/$BUILD_SCRIPT"
-          else
-            "./scripts/$BUILD_SCRIPT"
-          fi
+          "./scripts/$BUILD_SCRIPT"
+
+      - name: 构建 Intel
+        env:
+          BUILD_SCRIPT: build-intel-macos.sh
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          "./scripts/$BUILD_SCRIPT"
+
+      - name: 上传 Apple Silicon 产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-arm64
+          path: |
+            dist-arm64/*.dmg
+            dist-arm64/*.zip
+            dist-arm64/*.tar.gz
+            dist-arm64/*.sig
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: 上传 Intel 产物
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist-intel
+          path: |
+            dist-intel/*.dmg
+            dist-intel/*.zip
+            dist-intel/*.tar.gz
+            dist-intel/*.sig
+          if-no-files-found: error
+          retention-days: 3
+
+  # ---------------------------------------------------------------------------
+  # Windows
+  # ---------------------------------------------------------------------------
+  build-windows:
+    name: 构建产物（Windows x64）
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repos
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          package-manager-cache: false
+          node-version: '22'
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+
+      # Windows runner 的默认 shell 是 PowerShell；这段是 bash 脚本，
+      # 必须显式声明 shell（v0.2.1 首次发布就是这么挂的）。
+      - name: 安装构建工具链
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          npm install --no-audit --no-fund
+          npx tauri --version
+
+      - name: 构建打包
+        env:
+          BUILD_SCRIPT: build-windows.ps1
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          powershell -ExecutionPolicy Bypass -File "scripts/$BUILD_SCRIPT"
 
       - name: 上传构建产物
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          # artifact 名用 dist 目录名（dist-arm64 / dist-intel / dist-windows），
-          # 汇总 job 按 dist-* 通配下载
-          name: ${{ matrix.dist }}
+          name: dist-windows
           path: |
-            ${{ matrix.dist }}/*.dmg
-            ${{ matrix.dist }}/*.exe
-            ${{ matrix.dist }}/*.zip
-            ${{ matrix.dist }}/*.tar.gz
-            ${{ matrix.dist }}/*.sig
+            dist-windows/*.exe
+            dist-windows/*.zip
           if-no-files-found: error
           retention-days: 3
 
@@ -139,7 +173,7 @@ jobs:
   # ---------------------------------------------------------------------------
   release:
     name: 创建 GitHub Release
-    needs: build
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     permissions:
       # 创建 Release 与上传产物需要写 contents；只给这一个 job
