@@ -110,6 +110,7 @@ export function ParseCoverageChip({
         ref={triggerRef}
         type="button"
         className={styles.chip}
+        data-probe="parse-coverage"
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => setOpen((current) => !current)}

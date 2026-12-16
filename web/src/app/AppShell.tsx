@@ -21,6 +21,7 @@ import { loadAutoCheck, loadChannel } from "../features/settings/updateChannel";
 import { BridgesProvider, useBridges } from "../api/bridges";
 import { useTrayReadout } from "../features/usage/useTrayReadout";
 import { LimitAlertWatcher } from "./LimitAlertWatcher";
+import { AlertInboxButton } from "../features/usage/AlertInboxButton";
 import type { Bridges } from "../api/types";
 import { RouteFallback } from "./RouteFallback";
 import styles from "./AppShell.module.css";
@@ -326,6 +327,14 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  // 提醒 → 日历某天的握手：与 `revealRequest` 同款（请求 + nonce，页面消费后
+  // 回调收口）。`UsageOverviewPage` 的展开状态仍住在日历面板内部。
+  const [usageDayRequest, setUsageDayRequest] = useState<{
+    dayStart: number;
+    nonce: number;
+  } | null>(null);
+  const usageDaySeq = useRef(0);
   const [revealRequest, setRevealRequest] = useState<{
     path: string;
     recordId: string | null;
@@ -341,6 +350,7 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
         setPaletteOpen((open) => !open);
         // 命令行里的「全局搜索」是搜索面板的入口；两层浮层叠着没有意义。
         setSearchOpen(false);
+        setInboxOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -359,7 +369,7 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
       if (event.key !== "?") return;
       // 另一层浮层开着时不抢：那时 `?` 是那个浮层的事（多数情况下正落在它的输入框里，
       // 但焦点也可能不在输入框上——两种都要挡住，否则速查卡会盖在设置面板上面）。
-      if (searchOpen || settingsOpen || paletteOpen) return;
+      if (searchOpen || settingsOpen || paletteOpen || inboxOpen) return;
       // `event.target` 可能是 `window`（脚本派发的键盘事件）或文档本身，
       // 那种情况下没有 `closest`——只对真正的元素做「是否在输入框里」判断。
       const target = event.target;
@@ -370,11 +380,12 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
         return;
       }
       event.preventDefault();
+      setInboxOpen(false);
       setSheetOpen((open) => !open);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [paletteOpen, searchOpen, settingsOpen]);
+  }, [paletteOpen, searchOpen, settingsOpen, inboxOpen]);
 
   /**
    * 进入大屏时收起两层浮层。
@@ -390,6 +401,7 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     setSearchOpen(false);
     setPaletteOpen(false);
     setSheetOpen(false);
+    setInboxOpen(false);
   }, [kioskOn]);
 
   /**
@@ -399,14 +411,14 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (searchOpen || settingsOpen || paletteOpen || sheetOpen) return;
+      if (searchOpen || settingsOpen || paletteOpen || sheetOpen || inboxOpen) return;
       if (!getKiosk()) return;
       event.preventDefault();
       setKiosk(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [searchOpen, settingsOpen, paletteOpen, sheetOpen]);
+  }, [searchOpen, settingsOpen, paletteOpen, sheetOpen, inboxOpen]);
 
   useEffect(() => {
     try {
@@ -423,6 +435,12 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
       // See readStoredMonitorView: persistence is optional.
     }
   }, [monitorView]);
+
+  // 切标签时收起提醒面板：它属于顶栏，不属于任何一页；留着会让「已经换了
+  // 页面、面板还悬在新页面上」看起来像没加载完。
+  useEffect(() => {
+    setInboxOpen(false);
+  }, [tab]);
 
   const exitFloatMode = useCallback(async () => {
     if (floatTransitionPending.current) return;
@@ -485,6 +503,21 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     setSheetOpen(true);
   }, []);
 
+  /**
+   * 铃铛面板与其他浮层互斥：两层同时开着会互相盖住，而且 Esc 的归属会变模糊。
+   * 打开提醒面板时收起其它层；关闭时只关自己。
+   */
+  const setInboxOpenExclusive = useCallback((next: boolean) => {
+    setInboxOpen(next);
+    if (!next) return;
+    setSearchOpen(false);
+    setSettingsOpen(false);
+    setPaletteOpen(false);
+    setSheetOpen(false);
+  }, []);
+
+  const closeUsageDayRequest = useCallback(() => setUsageDayRequest(null), []);
+
   return (
     <ThemeProvider>
       <BridgesProvider bridges={bridges}>
@@ -514,17 +547,36 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                         退出浮窗
                       </Button>
                     ) : null}
+                    <AlertInboxButton
+                      open={inboxOpen}
+                      onOpenChange={setInboxOpenExclusive}
+                      onOpenUsage={() => setTab("usage")}
+                      onOpenDay={(dayStart) => {
+                        usageDaySeq.current += 1;
+                        setTab("usage");
+                        setUsageDayRequest({
+                          dayStart,
+                          nonce: usageDaySeq.current
+                        });
+                      }}
+                    />
                     <IconButton
                       label="全局搜索"
                       aria-expanded={searchOpen}
-                      onClick={() => setSearchOpen((open) => !open)}
+                      onClick={() => {
+                        setInboxOpen(false);
+                        setSearchOpen((open) => !open);
+                      }}
                     >
                       <Icon name="search" size={16} />
                     </IconButton>
                     <IconButton
                       label="设置"
                       aria-expanded={settingsOpen}
-                      onClick={() => setSettingsOpen((open) => !open)}
+                      onClick={() => {
+                        setInboxOpen(false);
+                        setSettingsOpen((open) => !open);
+                      }}
                     >
                       <Icon name="settings" size={16} />
                     </IconButton>
@@ -551,6 +603,10 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                         />
                       ) : tab === "usage" ? (
                         <UsageOverviewPage
+                          // 提醒 → 日历某天的握手（Issue #501）：与页面内部
+                          // 「里程碑 → 日历」同一条下钻通道，面板消费后收口。
+                          dayRequest={usageDayRequest}
+                          onDayRequestHandled={closeUsageDayRequest}
                           // 压缩统计 top3 行的握手：切回会话分析并打开该会话
                           // （recordId 为 null = 只落到会话，不定位记录）。
                           onOpenSession={(session) => {
