@@ -376,12 +376,21 @@ function tokenClassValue(totals: UsageTotals, tokenClass: TokenClass): number {
 
 export function UsageOverviewPage({
   onOpenSession,
-  onRevealRecord
+  onRevealRecord,
+  dayRequest,
+  onDayRequestHandled
 }: {
   /** 压缩统计 top3 行的「打开会话」回调；缺省（单测）时行不可点。 */
   onOpenSession?: (session: SessionMeta) => void;
   /** 错误事件行的「跳回会话分析定位」回调（N1，与全局搜索的 onReveal 同款）。 */
   onRevealRecord?: (path: string, recordId: string | null) => void;
+  /**
+   * 外部请求展开日历某天（Issue #501 的提醒中心）：与页面内部的里程碑下钻
+   * 共用 `dayDrill` 通道，日历面板仍自持展开状态。
+   */
+  dayRequest?: { dayStart: number; nonce: number } | null;
+  /** 请求已消费的信号（AppShell 据此把 `dayRequest` 置回 null）。 */
+  onDayRequestHandled?: () => void;
 } = {}) {
   const { inputs, progress, scanning, hydrating, error, skipped, refresh, scannedAt, rootCheck } =
     useUsageOverview();
@@ -434,6 +443,15 @@ export function UsageOverviewPage({
   // 独立请求，第二次要能收起），面板消费后回调把它清掉。
   const [dayDrill, setDayDrill] = useState<{ dayStart: number; nonce: number } | null>(null);
   const dayDrillSeq = useRef(0);
+  // 外部（提醒中心）请求展开某天：切回「用量」档后把请求转进页面自己的
+  // `dayDrill`，再回调收口。不另造第二份下钻状态——日历面板只认一条通道。
+  useEffect(() => {
+    if (!dayRequest) return;
+    setView("usage");
+    dayDrillSeq.current += 1;
+    setDayDrill({ dayStart: dayRequest.dayStart, nonce: dayDrillSeq.current });
+    onDayRequestHandled?.();
+  }, [dayRequest, onDayRequestHandled]);
   // 报告落款要写版本号；取不到就留空（宁可少一行信息，也不写一个假版本）。
   const [appVersion, setAppVersion] = useState("");
   const bridges = useBridges();

@@ -1052,9 +1052,11 @@ mod gui_probe {
   }
   /* 上下文标签页（Round J）：曲线 SVG、压缩命中区、取证卡、被丢清单与解析
      覆盖率 chip 的原始事实。锚点刻意绕开 CSS Module 哈希类名——图表宿主靠
-     role/aria-label（曲线图是全站唯一的 role=img 区域），清单与取证卡靠组件
-     上的 data-probe 稳定属性（同 gauge 先例），覆盖率 chip 靠全站唯一的
-     aria-haspopup="dialog" 按钮。不在上下文视图时各子项为 null，判定在脚本。 */
+     role/aria-label（曲线图是全站唯一的 role=img 区域），清单、取证卡与覆盖率
+     chip 都靠组件上的 data-probe 稳定属性（同 gauge 先例）。chip 曾靠「全站
+     唯一的 aria-haspopup="dialog"」，Issue #501 的顶栏铃铛也是对话框触发器后
+     这条假设不再成立，改为自己的 data-probe。不在上下文视图时各子项为 null，
+     判定在脚本。 */
   var contextFacts = { chart: null, forensicCard: null, dropped: null, coverageChip: null };
   var chartHost = document.querySelector('div[role="img"][aria-label^="上下文压力"]');
   var chartSvg = chartHost ? chartHost.querySelector('svg') : null;
@@ -1123,7 +1125,7 @@ mod gui_probe {
       padHeights: padHeights
     };
   }
-  var coverageBtn = document.querySelector('button[aria-haspopup="dialog"]');
+  var coverageBtn = document.querySelector('[data-probe="parse-coverage"]');
   if (coverageBtn) {
     contextFacts.coverageChip = {
       text: (coverageBtn.textContent || '').replace(/\s+/g, ' ').trim(),
@@ -3229,13 +3231,13 @@ mod gui_probe {
         #[test]
         fn the_probe_reports_context_view_anchors() {
             // 上下文标签页（Round J）的锚点：曲线宿主（role=img + aria-label 前缀）、
-            // 压缩命中区（rect[data-event-id]）、取证卡与被丢清单（data-probe）、
-            // 覆盖率 chip（全站唯一的 aria-haspopup="dialog" 按钮）。
+            // 压缩命中区（rect[data-event-id]）、取证卡与被丢清单与覆盖率 chip
+            // （组件上的 data-probe 稳定属性）。
             assert!(PROBE_JS.contains("上下文压力"));
             assert!(PROBE_JS.contains("rect[data-event-id]"));
             assert!(PROBE_JS.contains("forensic-card"));
             assert!(PROBE_JS.contains("dropped-list"));
-            assert!(PROBE_JS.contains("aria-haspopup=\"dialog\""));
+            assert!(PROBE_JS.contains("[data-probe=\"parse-coverage\"]"));
             assert!(PROBE_JS.contains("declaredCount"));
             assert!(PROBE_JS.contains("padHeights"));
         }

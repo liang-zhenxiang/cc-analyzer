@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { AnomalyDay } from "./anomalyDays";
 import {
   anomalyAlertMessage,
+  anomalyDayStart,
   markAnomalyAlerted,
   pickAnomalyAlert,
   readAnomalyAlertedDates
@@ -46,11 +47,23 @@ export function useAnomalyAlerts({
     const alert = pickAnomalyAlert(anomalies, now, alerted);
     if (alert === null) return;
     deliveredRef.current.add(alert.date);
+    const message = anomalyAlertMessage(alert);
+    const dayStart = anomalyDayStart(alert.date);
     deliver([
       {
         title: ANOMALY_SYSTEM_TITLE,
-        message: anomalyAlertMessage(alert),
-        mark: () => markAnomalyAlerted(alert.date, now)
+        message,
+        mark: () => markAnomalyAlerted(alert.date, now),
+        history: {
+          id: `anomaly:${alert.date}`,
+          kind: "anomaly",
+          title: ANOMALY_SYSTEM_TITLE,
+          message,
+          ...(dayStart === null
+            ? {}
+            : { target: { type: "day" as const, dayStart } }),
+          at: now
+        }
       }
     ]);
   }, [anomalies, now, ready, deliver]);

@@ -2,6 +2,11 @@ import { useCallback } from "react";
 import { useNotifyBridge } from "../../api/bridges";
 import type { NotifyBridge } from "../../api/types";
 import { useNotifications } from "../../app/NotificationProvider";
+import {
+  recordInboxAlert,
+  type InboxAlertKind,
+  type InboxAlertTarget
+} from "./alertInbox";
 import { limitAlertMessage, markAlerted, type LimitAlert } from "./limitAlerts";
 
 /**
@@ -23,6 +28,21 @@ import { limitAlertMessage, markAlerted, type LimitAlert } from "./limitAlerts";
 
 const LIMIT_SYSTEM_TITLE = "CC Analyzer · 限额提醒";
 
+/**
+ * 提醒留档（Issue #501）：领域层给出身份与跳转目标，投递层负责在通知之前
+ * 入库一次。`at` 缺省取 `Date.now()`；调用方有更准确的时刻（如评估用的
+ * `now`）时可以传进来，单测因此不必伪造时钟。
+ */
+export type AlertHistoryEntry = {
+  /** 稳定身份（`limit-official:<windowKey>` / `anomaly:<YYYY-MM-DD>`）。 */
+  id: string;
+  kind: InboxAlertKind;
+  title: string;
+  message: string;
+  target?: InboxAlertTarget;
+  at?: number;
+};
+
 export type AlertDeliveryRequest = {
   /** 系统通知标题；前台 toast 不展示标题，但保持两通道同源。 */
   title: string;
@@ -32,6 +52,11 @@ export type AlertDeliveryRequest = {
    * 先落盘再去通知：即便通知发送失败，同一件事也不该在下一拍重来。
    */
   mark: () => void;
+  /**
+   * 可选的收件箱留档。无论前台 / 后台、通知成功 / 失败都会入库——
+   * 提醒的价值不取决于通知通道是否可用。
+   */
+  history?: AlertHistoryEntry;
 };
 
 /**
@@ -65,6 +90,21 @@ export function useAlertDelivery(): (alerts: readonly AlertDeliveryRequest[]) =>
       const foreground = document.visibilityState === "visible";
 
       for (const alert of alerts) {
+        // 先入库、再去重落盘、最后通知。入库与去重彼此独立：收件箱是给人
+        // 回看的档案，去重 key 是给提醒判定用的状态，任何一边写失败都不该
+        // 阻断另一边。
+        if (alert.history) {
+          recordInboxAlert({
+            id: alert.history.id,
+            at: alert.history.at ?? Date.now(),
+            kind: alert.history.kind,
+            title: alert.history.title,
+            message: alert.history.message,
+            read: false,
+            ...(alert.history.target ? { target: alert.history.target } : {})
+          });
+        }
+
         // 先落盘再去通知：即便通知发送失败，同一件事也不该在下一拍重来。
         // 各调用点读写各自的身份集合，先写者胜。
         alert.mark();
@@ -98,11 +138,25 @@ export function useLimitAlertDelivery(): (
   return useCallback(
     (alerts, now) => {
       deliver(
-        alerts.map((alert) => ({
-          title: LIMIT_SYSTEM_TITLE,
-          message: limitAlertMessage(alert),
-          mark: () => markAlerted(alert.windowKey, now)
-        }))
+        alerts.map((alert) => {
+          const message = limitAlertMessage(alert);
+          return {
+            title: LIMIT_SYSTEM_TITLE,
+            message,
+            mark: () => markAlerted(alert.windowKey, now),
+            history: {
+              id: `limit-${alert.source}:${alert.windowKey}`,
+              kind:
+                alert.source === "official"
+                  ? ("limit-official" as const)
+                  : ("limit-local" as const),
+              title: LIMIT_SYSTEM_TITLE,
+              message,
+              target: { type: "usage" as const },
+              at: now
+            }
+          };
+        })
       );
     },
     [deliver]

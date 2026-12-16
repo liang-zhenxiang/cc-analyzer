@@ -30,13 +30,17 @@ export function IconButton({
   label,
   className,
   children,
+  ref,
   ...props
 }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> & {
   label: string;
   children: ReactNode;
+  /** 与 Button 同款：入口按钮可以把焦点还回来（如提醒中心的铃铛）。 */
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <Button
+      ref={ref}
       type="button"
       {...props}
       variant="ghost"

@@ -34,6 +34,22 @@ export function anomalyAlertMessage(alert: AnomalyAlert): string {
 }
 
 /**
+ * 本地日 `YYYY-MM-DD` → 当天 00:00 的 epoch 毫秒（提醒跳转用）。
+ * 非法格式或日历上不存在的日期（如 `2026-02-31`）返回 null——宁可只标记
+ * 已读，也不跳到一个被 Date 静默滚到三月的日子。
+ */
+export function anomalyDayStart(date: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const at = new Date(year, month - 1, day).getTime();
+  return Number.isFinite(at) && isoDayOf(at) === date ? at : null;
+}
+
+/**
  * 挑出这一刻该提醒的异常日。纯函数：不读时钟、不碰 localStorage。
  *
  * `now` 只需落在「今天」的任意时刻——本地日边界由它推导。`alertedDates`
