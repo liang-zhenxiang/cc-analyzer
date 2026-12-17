@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import type { UsageSessionInput } from "./usageAggregations";
 import { CostHeatmapPanel } from "./CostHeatmapPanel";
+import { resetProjectBudgetsForTest, setProjectBudget } from "./projectBudgets";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 
 /** 本地 2026-12-09 中午：7 天窗口 = 12/03 → 12/09。 */
 const NOW = new Date(2026, 11, 9, 12, 0, 0).getTime();
@@ -66,6 +68,18 @@ function cellOf(container: HTMLElement, project: string, day: string): HTMLEleme
   expect(cell, `找不到 ${project} / ${day} 的格子`).not.toBeNull();
   return cell!;
 }
+
+beforeEach(() => {
+  localStorage.clear();
+  resetProjectBudgetsForTest();
+  resetCustomPricingForTest();
+});
+
+afterEach(() => {
+  localStorage.clear();
+  resetProjectBudgetsForTest();
+  resetCustomPricingForTest();
+});
 
 describe("CostHeatmapPanel", () => {
   it("渲染标题、口径、网格、图例与窗口合计；行序按成本降序", () => {
@@ -427,5 +441,155 @@ describe("CostHeatmapPanel", () => {
     const rowHeader = other.querySelector('[role="rowheader"]');
     expect(rowHeader?.getAttribute("title")).toContain("repo-p2");
     expect(rowHeader?.getAttribute("title")).toContain("repo-p1");
+  });
+});
+
+describe("CostHeatmapPanel 项目预算（Issue #503）", () => {
+  it("行标签旁显示紧凑预算状态，行 title 带完整句；未设预算的行不显示", () => {
+    setProjectBudget("-repo-a", 10);
+    const { container } = render(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "a", model: SONNET, usage: usage(1_000_000) })
+          ]),
+          input("-repo-b", [
+            record({ id: "b", timestamp: at(-1), model: HAIKU, usage: usage(1_000_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-probe="cost-heatmap-row"]')];
+    const rowA = rows.find((row) => row.getAttribute("data-project") === "-repo-a")!;
+    const rowB = rows.find((row) => row.getAttribute("data-project") === "-repo-b")!;
+
+    const mark = rowA.querySelector('[data-probe="heat-budget-mark"]') as HTMLElement;
+    expect(mark).not.toBeNull();
+    // 1M input sonnet = $3；预算 $10 → 30%。
+    expect(mark.textContent).toBe("预算 30%");
+    expect(mark).toHaveAttribute("data-over", "false");
+    const header = rowA.querySelector('[role="rowheader"]');
+    expect(header?.getAttribute("title")).toBe(
+      "repo-a；本月预算 $10.00，已花 $3.00，30%"
+    );
+
+    expect(rowB.querySelector('[data-probe="heat-budget-mark"]')).toBeNull();
+    expect(rowB.querySelector('[role="rowheader"]')?.getAttribute("title")).toBe("repo-b");
+  });
+
+  it("超预算：行标签上必须有可见文字「超预算」，title 说明超出多少", () => {
+    setProjectBudget("-repo-a", 2);
+    const { container } = render(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "a", model: SONNET, usage: usage(1_000_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+
+    const row = container.querySelector<HTMLElement>('[data-probe="cost-heatmap-row"]')!;
+    const mark = row.querySelector('[data-probe="heat-budget-mark"]') as HTMLElement;
+    expect(mark.textContent).toBe("超预算");
+    expect(mark).toHaveAttribute("data-over", "true");
+    expect(row.querySelector('[role="rowheader"]')?.getAttribute("title")).toContain(
+      "超预算，超出 $1.00"
+    );
+  });
+
+  it("未定价：部分未定价在 title 里标明仅计已定价部分，全部未定价不留 0%", () => {
+    setProjectBudget("-repo-a", 10);
+    const partial = render(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "known", model: SONNET, usage: usage(1_000_000) }),
+            record({ id: "unknown", model: UNPRICED, usage: usage(500_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+    const partialRow = partial.container.querySelector<HTMLElement>(
+      '[data-probe="cost-heatmap-row"]'
+    )!;
+    expect(partialRow.querySelector('[data-probe="heat-budget-mark"]')?.textContent).toBe(
+      "预算 30%"
+    );
+    expect(partialRow.querySelector('[role="rowheader"]')?.getAttribute("title")).toContain(
+      "仅计已定价部分"
+    );
+    partial.unmount();
+
+    const allUnpriced = render(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "u", model: UNPRICED, usage: usage(1_000_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+    const row = allUnpriced.container.querySelector<HTMLElement>(
+      '[data-probe="cost-heatmap-row"]'
+    )!;
+    const mark = row.querySelector('[data-probe="heat-budget-mark"]') as HTMLElement;
+    expect(mark.textContent).toBe("预算 未定价");
+    expect(row.textContent).not.toContain("预算 0%");
+    expect(row.querySelector('[role="rowheader"]')?.getAttribute("title")).toContain(
+      "未定价，无法计算进度"
+    );
+  });
+
+  it("自定义价改变后热点行预算读数立即重算", () => {
+    setProjectBudget("-repo-a", 10);
+    const { container, rerender } = render(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "a", model: UNPRICED, usage: usage(1_000_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+    expect(
+      container.querySelector('[data-probe="heat-budget-mark"]')?.textContent
+    ).toBe("预算 未定价");
+
+    // 给未定价模型填上自定义价 1 USD / 百万 input → $1 → 10%。
+    act(() => {
+      setCustomPrice(UNPRICED, {
+        input: 1,
+        output: 0,
+        cacheCreation: 0,
+        cacheRead: 0
+      });
+    });
+    // 重新渲染后读数更新。
+    rerender(
+      <CostHeatmapPanel
+        inputs={[
+          input("-repo-a", [
+            record({ id: "a", model: UNPRICED, usage: usage(1_000_000) })
+          ])
+        ]}
+        days={7}
+        now={NOW}
+      />
+    );
+    expect(
+      container.querySelector('[data-probe="heat-budget-mark"]')?.textContent
+    ).toBe("预算 10%");
   });
 });

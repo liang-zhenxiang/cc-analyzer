@@ -41,6 +41,29 @@
   outline-offset: var(--focus-ring-inset);
 }
 
+/* 可点卡片的内层按钮只承担正文（预算读数与编辑控件是它的兄弟节点，
+   不能把按钮 / 输入框嵌进 button 里）。几何仍由外层 .card 决定。 */
+.cardButton {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  align-content: start;
+  gap: var(--sp-1);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cardButton:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset);
+}
+
 .name {
   display: block;
   overflow: hidden;
@@ -161,4 +184,134 @@
   font-size: var(--fs-xs);
   line-height: 16px;
   overflow-wrap: break-word;
+}
+
+/* 项目月度预算（Issue #503）：进度条只用 --accent 填充 + 中性轨道；超预算
+   不着红，用文字 + 斜线贯穿表达。所有字都允许折行，240px 卡与 130% 不裁字。 */
+.budget {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+
+.budgetHead {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetLabel {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.budgetAmounts {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.budgetBar {
+  position: relative;
+  overflow: hidden;
+  height: 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.budgetFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--r-xs);
+  background: var(--accent);
+}
+
+/* 超预算：斜线贯穿进度条（不是红条）。长条上 45° 斜纹必须重复排列，
+   单条 45° 线只会在中间露出几像素，读不出「贯穿」。 */
+.budgetStrike {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    var(--text) 4px 5px
+  );
+  pointer-events: none;
+}
+
+.budgetFoot {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.budgetPct {
+  color: var(--text-secondary);
+}
+
+.budgetOver {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.budgetNote {
+  color: var(--text-tertiary);
+}
+
+.budgetControls {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.budgetEditButton {
+  justify-self: start;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetForm {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.budgetForm input {
+  min-height: var(--control-h-sm);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetFormActions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.budgetFormActions button {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetError {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }

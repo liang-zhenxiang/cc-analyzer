@@ -1,8 +1,14 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
+import {
+  PROJECT_BUDGETS_STORAGE_KEY,
+  resetProjectBudgetsForTest,
+  setProjectBudget
+} from "./projectBudgets";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 import type { UsageSessionInput } from "./usageAggregations";
 
 /**
@@ -81,6 +87,22 @@ function inputs(): UsageSessionInput[] {
 function cardOf(name: string): HTMLElement {
   return screen.getByLabelText(new RegExp(`^${name}：`));
 }
+
+beforeEach(() => {
+  localStorage.clear();
+  act(() => {
+    resetProjectBudgetsForTest();
+    resetCustomPricingForTest();
+  });
+});
+
+afterEach(() => {
+  localStorage.clear();
+  act(() => {
+    resetProjectBudgetsForTest();
+    resetCustomPricingForTest();
+  });
+});
 
 describe("ProjectCardsPanel", () => {
   it("renders one card per project with the exact readings", () => {
@@ -292,5 +314,211 @@ describe("ProjectCardsPanel 季节条（G8）", () => {
     expect(
       within(beta).getByText("Q1 100% · Q2 无记录 · Q3 无记录 · Q4 无记录")
     ).toBeInTheDocument();
+  });
+});
+
+/**
+ * 项目月度预算（Issue #503）：卡内进度 / 未定价 / 超预算穿线 / 就地编辑与键盘。
+ */
+describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
+  it("设了预算的卡片显示本月进度、金额与百分比；未设预算的卡片只给入口", () => {
+    setProjectBudget(ALPHA, 10);
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    expect(alpha.getByText("本月预算")).toBeInTheDocument();
+    expect(alpha.getByText("$4.50 / $10.00")).toBeInTheDocument();
+    expect(alpha.getByText("45%")).toBeInTheDocument();
+    expect(alpha.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "45");
+    expect(alpha.getByRole("progressbar").getAttribute("aria-label")).toContain(
+      "本月预算 $10.00，已花 $4.50，45%"
+    );
+    const fill = alpha.getByRole("progressbar").querySelector(
+      '[data-probe="card-budget-fill"]'
+    ) as HTMLElement;
+    expect(fill.style.width).toBe("45%");
+    expect(alpha.queryByText(/超预算/)).toBeNull();
+    expect(alpha.getByRole("button", { name: "改预算" })).toBeInTheDocument();
+    // 卡 aria-label 带完整预算说明。
+    expect(cardOf("alpha").getAttribute("aria-label")).toContain("本月预算 $10.00，已花 $4.50，45%");
+
+    // 没有预算的项目也有入口，但不出现预算读数。
+    const beta = within(cardOf("beta"));
+    expect(beta.getByRole("button", { name: "设预算" })).toBeInTheDocument();
+    expect(beta.queryByText("本月预算")).toBeNull();
+  });
+
+  it("超预算：文字「超预算 · 超出 $x」+ 斜线穿线，不把填充写成超过 100%", () => {
+    setProjectBudget(ALPHA, 3);
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    expect(alpha.getByText("150%")).toBeInTheDocument();
+    expect(alpha.getByText("超预算 · 超出 $1.50")).toBeInTheDocument();
+    const bar = alpha.getByRole("progressbar");
+    expect(bar).toHaveAttribute("data-over", "true");
+    expect(bar.getAttribute("aria-valuetext")).toContain("150%，超预算");
+    const fill = bar.querySelector('[data-probe="card-budget-fill"]') as HTMLElement;
+    expect(fill.style.width).toBe("100%");
+    expect(bar.querySelector('[data-probe="card-budget-strike"]')).not.toBeNull();
+  });
+
+  it("未定价：部分未定价标「仅计已定价部分」，全部未定价写「未定价，无法计算进度」而不是 0%", () => {
+    const mixed: UsageSessionInput = inputOf(
+      "-work-mixed",
+      [
+        recordOf("m-known", at(0), {
+          model: "claude-sonnet-4-5-20250929",
+          usage: usageOf(1_000_000)
+        }),
+        recordOf("m-unknown", at(0) + 1_000, {
+          model: "gpt-5",
+          usage: usageOf(500_000)
+        })
+      ],
+      "/work/mixed"
+    );
+    setProjectBudget("-work-mixed", 10);
+    setProjectBudget(ZETA, 10);
+    render(<ProjectCardsPanel inputs={[...inputs(), mixed]} days={30} now={NOW} />);
+
+    const mixedCard = within(cardOf("mixed"));
+    expect(mixedCard.getByText("$3.00 / $10.00")).toBeInTheDocument();
+    expect(mixedCard.getByText("30%")).toBeInTheDocument();
+    expect(mixedCard.getByText("仅计已定价部分")).toBeInTheDocument();
+    expect(mixedCard.getByRole("progressbar").getAttribute("aria-label")).toContain(
+      "仅计已定价部分"
+    );
+    expect(mixedCard.getByRole("progressbar").getAttribute("aria-label")).toContain(
+      "500,000 token"
+    );
+
+    const zeta = within(cardOf("work-zeta"));
+    expect(zeta.getByText("未定价，无法计算进度")).toBeInTheDocument();
+    expect(zeta.queryByText("0%")).toBeNull();
+    // 全部未定价：不印 $0.00 假零，已花一格直接写「未定价」。
+    expect(zeta.getByText("未定价 / $10.00")).toBeInTheDocument();
+    expect(zeta.queryByText("$0.00 / $10.00")).toBeNull();
+    expect(cardOf("work-zeta").textContent).not.toContain("$0.00");
+    const bar = cardOf("work-zeta").querySelector(
+      '[data-probe="card-budget-bar"]'
+    ) as HTMLElement;
+    expect(bar.getAttribute("role")).toBe("progressbar");
+    expect(bar.getAttribute("aria-label")).toBe(
+      "本月预算 $10.00，未定价，无法计算进度"
+    );
+    // 未定价时进度条是「不确定」态：不给 pretend 的 0% 数值，只给 valuetext。
+    expect(bar.getAttribute("aria-valuenow")).toBeNull();
+    expect(bar.getAttribute("aria-valuetext")).toBe("未定价，无法计算进度");
+    expect(bar.getAttribute("aria-label")).not.toContain("$0.00");
+    expect(bar.getAttribute("aria-label")).not.toContain("0%");
+    const fill = bar.querySelector('[data-probe="card-budget-fill"]') as HTMLElement;
+    expect(fill.style.width).toBe("0%");
+    const cardAria = cardOf("work-zeta").getAttribute("aria-label") ?? "";
+    expect(cardAria).toContain("未定价，无法计算进度");
+    // 卡上其它读数（季节性）合法地含 Q2–Q4 0%，这里只检查预算段没有假零/假百分比。
+    const budgetAriaPart = cardAria.slice(cardAria.indexOf("本月预算"));
+    expect(budgetAriaPart).toBe("本月预算 $10.00，未定价，无法计算进度");
+    expect(budgetAriaPart).not.toContain("$0.00");
+    expect(budgetAriaPart).not.toContain("0%");
+  });
+
+  it("卡片内就地编辑：Enter 保存、改预算覆盖、清除后消失", async () => {
+    const user = userEvent.setup();
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+    let alpha = within(cardOf("alpha"));
+
+    await user.click(alpha.getByRole("button", { name: "设预算" }));
+    const input = alpha.getByLabelText(/月度预算（USD）/);
+    await user.type(input, "12.34");
+    await user.keyboard("{Enter}");
+
+    alpha = within(cardOf("alpha"));
+    expect(alpha.getByText("$4.50 / $12.34")).toBeInTheDocument();
+    expect(alpha.getByText("36%")).toBeInTheDocument();
+    expect(
+      JSON.parse(localStorage.getItem(PROJECT_BUDGETS_STORAGE_KEY) ?? "{}")
+    ).toMatchObject({ budgets: { [ALPHA]: 12.34 } });
+
+    // 改预算：输入框带出现有值，覆盖保存。
+    await user.click(alpha.getByRole("button", { name: "改预算" }));
+    const editInput = alpha.getByLabelText(/月度预算（USD）/) as HTMLInputElement;
+    expect(editInput.value).toBe("12.34");
+    await user.clear(editInput);
+    await user.type(editInput, "8");
+    await user.keyboard("{Enter}");
+    alpha = within(cardOf("alpha"));
+    expect(alpha.getByText("$4.50 / $8.00")).toBeInTheDocument();
+    expect(alpha.getByText("56%")).toBeInTheDocument();
+
+    // 清除：预算读数消失，入口回到「设预算」，存储里也去掉。
+    await user.click(alpha.getByRole("button", { name: "改预算" }));
+    await user.click(alpha.getByRole("button", { name: "清除" }));
+    alpha = within(cardOf("alpha"));
+    expect(alpha.queryByText("本月预算")).toBeNull();
+    expect(alpha.getByRole("button", { name: "设预算" })).toBeInTheDocument();
+    expect(
+      JSON.parse(localStorage.getItem(PROJECT_BUDGETS_STORAGE_KEY) ?? "{}")
+    ).toMatchObject({ budgets: {} });
+  });
+
+  it("Esc 取消编辑：不保存，焦点回到入口按钮", async () => {
+    const user = userEvent.setup();
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+    const alpha = within(cardOf("alpha"));
+    const trigger = alpha.getByRole("button", { name: "设预算" });
+    await user.click(trigger);
+    const input = alpha.getByLabelText(/月度预算（USD）/);
+    await user.type(input, "99");
+    await user.keyboard("{Escape}");
+
+    expect(alpha.queryByLabelText(/月度预算（USD）/)).toBeNull();
+    expect(alpha.queryByText("本月预算")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("非法输入就地给出可读错误，不保存；修正后保存成功", async () => {
+    const user = userEvent.setup();
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+    const alpha = within(cardOf("alpha"));
+    await user.click(alpha.getByRole("button", { name: "设预算" }));
+    const input = alpha.getByLabelText(/月度预算（USD）/);
+    const write = async (value: string) => {
+      await user.clear(input);
+      await user.type(input, value);
+      await user.keyboard("{Enter}");
+    };
+
+    await write("0");
+    expect(alpha.getByRole("alert")).toHaveTextContent("预算必须是大于 0 的数字");
+    expect(alpha.queryByText("本月预算")).toBeNull();
+
+    await write("12.345");
+    expect(alpha.getByRole("alert")).toHaveTextContent("最多保留两位小数");
+
+    await write("abc");
+    expect(alpha.getByRole("alert")).toHaveTextContent("预算必须是大于 0 的数字");
+    expect(localStorage.getItem(PROJECT_BUDGETS_STORAGE_KEY)).toBeNull();
+
+    await write("5");
+    expect(alpha.getByText("$4.50 / $5.00")).toBeInTheDocument();
+    expect(alpha.getByText("90%")).toBeInTheDocument();
+  });
+
+  it("订阅自定义价：自定义价改变时本月预算立即重算", () => {
+    setProjectBudget(ALPHA, 10);
+    render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
+    expect(within(cardOf("alpha")).getByText("$4.50 / $10.00")).toBeInTheDocument();
+
+    act(() => {
+      setCustomPrice("claude-sonnet-4-5-20250929", {
+        input: 1,
+        output: 0,
+        cacheCreation: 0,
+        cacheRead: 0
+      });
+    });
+    expect(within(cardOf("alpha")).getByText("$1.00 / $10.00")).toBeInTheDocument();
+    expect(within(cardOf("alpha")).getByText("10%")).toBeInTheDocument();
   });
 });

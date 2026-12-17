@@ -1,10 +1,25 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { Button } from "../../components/Button";
 import { Panel } from "../../components/Panel";
+import { TextInput } from "../../components/TextInput";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import { formatRelativeTime, formatTokenCount, formatUsd } from "../../lib/format";
 import { buildProjectCards, CARD_LIMIT, SPARKLINE_DAYS } from "./projectCards";
 import { projectSeasons, type ProjectSeasonRow } from "./projectSeasons";
 import { useCustomPricing } from "./customPricing";
+import {
+  budgetAmountsText,
+  budgetAriaText,
+  budgetOverText,
+  budgetPercentLabel,
+  buildProjectBudgetStatus,
+  clearProjectBudget,
+  isBudgetFullyUnpriced,
+  parseProjectBudgetInput,
+  setProjectBudget,
+  useProjectBudgets,
+  type ProjectBudgetStatus
+} from "./projectBudgets";
 import type { UsageSessionInput } from "./usageAggregations";
 import styles from "./ProjectCardsPanel.module.css";
 
@@ -85,6 +100,187 @@ function Sparkline({ values }: { values: number[] }) {
 }
 
 /**
+ * 卡内预算读数（Issue #503）：进度条用 --accent 填充 + 中性轨道；超预算
+ * 不着红——用「超预算 · 超出 $x」文字 + 斜线贯穿进度条表达。未定价模型参与
+ * 时不假装读得懂进度：部分未定价标「仅计已定价部分」，全部未定价写
+ * 「未定价，无法计算进度」而不写 0%。
+ */
+function CardBudgetReadout({ status }: { status: ProjectBudgetStatus }) {
+  const fullyUnpriced = isBudgetFullyUnpriced(status);
+  const fillPercent = fullyUnpriced
+    ? 0
+    : Math.min(100, Math.max(0, status.ratio * 100));
+  const percent = budgetPercentLabel(status);
+  const over = status.over;
+  const aria = budgetAriaText(status);
+  return (
+    <div className={styles.budget} data-probe="card-budget">
+      <div className={styles.budgetHead}>
+        <span className={styles.budgetLabel}>本月预算</span>
+        <span className={styles.budgetAmounts}>{budgetAmountsText(status)}</span>
+      </div>
+      <div
+        className={styles.budgetBar}
+        data-probe="card-budget-bar"
+        data-over={over ? "true" : "false"}
+        role="progressbar"
+        aria-label={aria}
+        {...(fullyUnpriced
+          ? { "aria-valuetext": "未定价，无法计算进度" }
+          : {
+              "aria-valuemin": 0,
+              "aria-valuemax": 100,
+              "aria-valuenow": Math.round(Math.max(0, Math.min(100, status.ratio * 100))),
+              "aria-valuetext": `${percent}${over ? "，超预算" : ""}${
+                status.hasUnknownCost ? "，仅计已定价部分" : ""
+              }`
+            })}
+      >
+        <span
+          className={styles.budgetFill}
+          data-probe="card-budget-fill"
+          style={{ width: `${fillPercent}%` }}
+        />
+        {over ? (
+          <span
+            className={styles.budgetStrike}
+            data-probe="card-budget-strike"
+            aria-hidden="true"
+          />
+        ) : null}
+      </div>
+      <div className={styles.budgetFoot}>
+        {fullyUnpriced ? (
+          <span className={styles.budgetNote}>未定价，无法计算进度</span>
+        ) : (
+          <span className={styles.budgetPct}>{percent}</span>
+        )}
+        {over ? <span className={styles.budgetOver}>{budgetOverText(status)}</span> : null}
+        {status.hasUnknownCost && !fullyUnpriced ? (
+          <span className={styles.budgetNote}>仅计已定价部分</span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 预算入口 + 就地编辑（Issue #503）：设预算 / 改预算 → 展开输入框，Enter 提交、
+ * Esc 取消，保存 / 清除 / 取消三个动作都在卡片内完成。输入非法时就地给出
+ * 可读错误，不关闭编辑态。
+ */
+function CardBudgetControls({
+  label,
+  displayName,
+  status
+}: {
+  label: string;
+  displayName: string;
+  status: ProjectBudgetStatus | undefined;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const errorId = useId();
+  const hasBudget = status !== undefined;
+
+  const openEditor = (): void => {
+    if (editing) return;
+    setDraft(status ? String(status.budgetUsd) : "");
+    setError(null);
+    setEditing(true);
+  };
+
+  const closeEditor = (): void => {
+    setEditing(false);
+    setError(null);
+    triggerRef.current?.focus();
+  };
+
+  const submit = (): void => {
+    const parsed = parseProjectBudgetInput(draft);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    if (!setProjectBudget(label, parsed.usd)) {
+      setError("保存失败，请检查预算金额");
+      return;
+    }
+    closeEditor();
+  };
+
+  const clear = (): void => {
+    clearProjectBudget(label);
+    setDraft("");
+    closeEditor();
+  };
+
+  return (
+    <div className={styles.budgetControls} data-probe="card-budget-controls">
+      <Button
+        ref={triggerRef}
+        type="button"
+        variant="ghost"
+        className={styles.budgetEditButton}
+        data-probe="card-budget-edit"
+        aria-expanded={editing}
+        onClick={openEditor}
+      >
+        {hasBudget ? "改预算" : "设预算"}
+      </Button>
+      {editing ? (
+        <form
+          className={styles.budgetForm}
+          data-probe="card-budget-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            submit();
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeEditor();
+          }}
+        >
+          <TextInput
+            aria-label={`${displayName} 的月度预算（USD）`}
+            aria-invalid={error !== null ? true : undefined}
+            aria-describedby={error ? errorId : undefined}
+            inputMode="decimal"
+            placeholder="月度预算（USD）"
+            value={draft}
+            autoFocus
+            onChange={(event) => {
+              setDraft(event.target.value);
+              if (error) setError(null);
+            }}
+          />
+          <div className={styles.budgetFormActions}>
+            <Button type="submit" variant="primary">
+              保存
+            </Button>
+            <Button type="button" variant="secondary" onClick={clear}>
+              清除
+            </Button>
+            <Button type="button" variant="secondary" onClick={closeEditor}>
+              取消
+            </Button>
+          </div>
+          {error ? (
+            <p className={styles.budgetError} id={errorId} role="alert">
+              {error}
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * 项目卡片（Round CC / F6）：整行网格，一张卡一个项目。
  *
  * 卡片是否可点由 `onOpenProject` 决定：传了回调才是 `<button>`（带
@@ -118,6 +314,15 @@ export function ProjectCardsPanel({
   const [mountedNow] = useState(() => Date.now());
   const stamp = now ?? mountedNow;
   const customPricing = useCustomPricing();
+  const projectBudgets = useProjectBudgets();
+  const budgetByLabel = useMemo(() => {
+    const map = new Map<string, ProjectBudgetStatus>();
+    for (const status of buildProjectBudgetStatus(inputs, projectBudgets, stamp)) {
+      map.set(status.projectLabel, status);
+    }
+    return map;
+    // 自定义价改变时，本月预算的已花金额也要立刻重算。
+  }, [inputs, projectBudgets, stamp, customPricing]);
   const cards = useMemo(
     () => buildProjectCards(inputs, days, limit, stamp),
     // 自定义价改变时项目卡里的成本读数要立刻重算。
@@ -147,9 +352,10 @@ export function ProjectCardsPanel({
             // 图形 aria-hidden（季节条是装饰，不是可聚焦控件），文字以两个
             // 通道补读：可见的 seasonText + 卡 aria-label 末尾全量。
             const season = seasonOf(seasons.get(card.label));
+            const budget = budgetByLabel.get(card.label);
             const ariaLabel = `${card.displayName}：${card.sessions} 个会话，${formatTokenCount(
               card.tokens
-            )} token，成本 ${costText}，最近活跃 ${activeText}${season ? `，季节性：${seasonAria(season.shares)}` : ""}`;
+            )} token，成本 ${costText}，最近活跃 ${activeText}${season ? `，季节性：${seasonAria(season.shares)}` : ""}${budget ? `，${budgetAriaText(budget)}` : ""}`;
             const body = (
               <>
                 <span className={styles.name} title={card.path ?? card.label}>
@@ -202,19 +408,34 @@ export function ProjectCardsPanel({
                 ) : null}
               </>
             );
+            const budgetReadout = budget ? <CardBudgetReadout status={budget} /> : null;
+            const budgetControls = (
+              <CardBudgetControls
+                label={card.label}
+                displayName={card.displayName}
+                status={budget}
+              />
+            );
             return onOpenProject ? (
-              <button
+              <article
                 key={card.label}
-                type="button"
                 className={styles.card}
                 data-probe="card-item"
                 data-interactive="true"
-                title="项目筛选视图将在后续版本提供"
-                aria-label={ariaLabel}
-                onClick={() => onOpenProject(card.label)}
               >
-                {body}
-              </button>
+                <button
+                  type="button"
+                  className={styles.cardButton}
+                  data-interactive="true"
+                  title="项目筛选视图将在后续版本提供"
+                  aria-label={ariaLabel}
+                  onClick={() => onOpenProject(card.label)}
+                >
+                  {body}
+                </button>
+                {budgetReadout}
+                {budgetControls}
+              </article>
             ) : (
               <article
                 key={card.label}
@@ -224,6 +445,8 @@ export function ProjectCardsPanel({
                 aria-label={ariaLabel}
               >
                 {body}
+                {budgetReadout}
+                {budgetControls}
               </article>
             );
           })}
