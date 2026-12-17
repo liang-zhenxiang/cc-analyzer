@@ -18,19 +18,21 @@ export function HBarChart({
   data,
   formatValue = formatTokenCount,
   ariaLabel,
-  emptyText = "暂无数据"
+  emptyText = "暂无数据",
+  labelWidth = 170
 }: {
   data: { label: string; value: number; hint?: string; note?: string }[];
   formatValue?: (value: number) => string;
   ariaLabel: string;
   emptyText?: string;
+  /** 标签列宽度（缺省 170）；带预算读数的项目榜需要更宽的第二行。 */
+  labelWidth?: number;
 }) {
   if (data.length === 0) {
     return <EmptyState size="panel" title={emptyText} />;
   }
 
   const width = 720;
-  const labelWidth = 170;
   const valueWidth = 76;
   // 有第二行时整行加高；没有来源标注的图（模型、纯 Claude 项目）保持原高度。
   const hasNotes = data.some((point) => point.note !== undefined);

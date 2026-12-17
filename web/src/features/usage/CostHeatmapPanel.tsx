@@ -18,6 +18,13 @@ import {
 import type { SessionMeta } from "../sessions/metadataCache";
 import { PRICING_AS_OF } from "./pricingSnapshot";
 import { useCustomPricing } from "./customPricing";
+import {
+  budgetAriaText,
+  budgetHeatmapMark,
+  buildProjectBudgetStatus,
+  useProjectBudgets,
+  type ProjectBudgetStatus
+} from "./projectBudgets";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import {
   buildCostHeatmap,
@@ -125,8 +132,11 @@ function rowTotalNode(row: CostHeatmapRow): ReactNode {
   return <span className={styles.rowTotalValue}>—</span>;
 }
 
-function rowTitleOf(row: CostHeatmapRow): string {
-  if (!row.isOther) return rowNameOf(row);
+function rowTitleOf(row: CostHeatmapRow, budget?: ProjectBudgetStatus): string {
+  if (!row.isOther) {
+    const name = rowNameOf(row);
+    return budget ? `${name}；${budgetAriaText(budget)}` : name;
+  }
   const lines = row.foldedProjects.map((project) => {
     const name = projectNameOf(project.label, project.path);
     if (project.costUsd > 0) {
@@ -250,6 +260,15 @@ export function CostHeatmapPanel({
     () => buildCostHeatmap(inputs, days, todayStart),
     [inputs, days, todayStart, customPricing]
   );
+  const projectBudgets = useProjectBudgets();
+  const budgetByLabel = useMemo(() => {
+    const map = new Map<string, ProjectBudgetStatus>();
+    for (const status of buildProjectBudgetStatus(inputs, projectBudgets, now)) {
+      map.set(status.projectLabel, status);
+    }
+    return map;
+    // 自定义价改变时，本月预算的已花金额也要立刻重算。
+  }, [inputs, projectBudgets, now, customPricing]);
 
   const rowCount = heatmap.rows.length;
   const colCount = heatmap.dayStarts.length;
@@ -450,6 +469,9 @@ export function CostHeatmapPanel({
   const gridMinWidth = `calc(var(--heat-label) + var(--heat-total) + ${colCount} * var(--heat-cell-min) + ${colCount + 1} * var(--heat-gap))`;
   const allUnpriced = !heatmap.hasAnyCost && heatmap.totals.unpricedTokens > 0;
   const hasUnpriced = heatmap.totals.unpricedTokens > 0;
+  const hasBudgetRows = heatmap.rows.some(
+    (row) => !row.isOther && budgetByLabel.has(row.key)
+  );
 
   const totalTitle =
     heatmap.totals.costUsd > 0
@@ -513,6 +535,7 @@ export function CostHeatmapPanel({
               role="grid"
               aria-label={`${SCOPE_LABEL}：近 ${heatmap.windowDays} 天，日 × 项目估算成本`}
               data-days={heatmap.windowDays}
+              {...(hasBudgetRows ? { "data-has-budgets": "true" } : {})}
               style={{ minWidth: gridMinWidth }}
             >
               <div
@@ -561,7 +584,9 @@ export function CostHeatmapPanel({
                 </div>
               </div>
 
-              {heatmap.rows.map((row, rowIndex) => (
+              {heatmap.rows.map((row, rowIndex) => {
+                const budget = row.isOther ? undefined : budgetByLabel.get(row.key);
+                return (
                 <div
                   key={row.key}
                   role="row"
@@ -571,8 +596,17 @@ export function CostHeatmapPanel({
                   {...(row.isOther ? { "data-other": "true" } : {})}
                   style={{ gridTemplateColumns: columnTemplate }}
                 >
-                  <div role="rowheader" className={styles.rowLabel} title={rowTitleOf(row)}>
+                  <div role="rowheader" className={styles.rowLabel} title={rowTitleOf(row, budget)}>
                     <span className={styles.projectName}>{rowNameOf(row)}</span>
+                    {budget ? (
+                      <span
+                        className={styles.budgetMark}
+                        data-probe="heat-budget-mark"
+                        data-over={budget.over ? "true" : "false"}
+                      >
+                        {budgetHeatmapMark(budget)}
+                      </span>
+                    ) : null}
                   </div>
                   {row.cells.map((cell, colIndex) => {
                     const isSelected =
@@ -619,7 +653,8 @@ export function CostHeatmapPanel({
                     {rowTotalNode(row)}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

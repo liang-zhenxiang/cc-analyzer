@@ -1,12 +1,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import { ProjectArenaPanel } from "./ProjectArenaPanel";
+import { resetProjectBudgetsForTest, setProjectBudget } from "./projectBudgets";
+import { resetCustomPricingForTest } from "./customPricing";
 import type { UsageSessionInput, UsageSlice } from "./usageAggregations";
 import type { ProjectSourceSplit } from "./sourceProvenance";
 
@@ -143,6 +145,18 @@ function probe(name: string): HTMLElement {
   return node;
 }
 
+beforeEach(() => {
+  localStorage.clear();
+  resetProjectBudgetsForTest();
+  resetCustomPricingForTest();
+});
+
+afterEach(() => {
+  localStorage.clear();
+  resetProjectBudgetsForTest();
+  resetCustomPricingForTest();
+});
+
 describe("ProjectArenaPanel", () => {
   it("keeps the original per-project chart as the default view", () => {
     renderPanel();
@@ -257,5 +271,74 @@ describe("ProjectArenaPanel", () => {
     renderPanel({ inputs: [], projects: [], data: [] });
     expect(screen.getByText("所选范围内暂无项目消耗")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "对比" })).toBeDisabled();
+  });
+});
+
+describe("ProjectArenaPanel 项目预算（Issue #503）", () => {
+  it("排行榜行对设了预算的项目追加紧凑读数，未设预算的行不变", () => {
+    setProjectBudget(ALPHA, 4);
+    renderPanel();
+
+    const chart = screen.getByRole("img", { name: "按项目分布" });
+    const notes = chart.querySelectorAll('[data-probe="bar-note"]');
+    expect(notes).toHaveLength(1);
+    // alpha 本月已花 $3.60（1.2M input sonnet × $3/M），预算 $4 → 90%。
+    expect(notes[0]!.textContent).toBe("本月预算 $4.00 · 90%");
+  });
+
+  it("超预算在行内用文字表达，不染红", () => {
+    setProjectBudget(BETA, 3);
+    renderPanel();
+
+    const chart = screen.getByRole("img", { name: "按项目分布" });
+    const note = chart.querySelector('[data-probe="bar-note"]');
+    // beta 本月已花 $4.50（300k input opus × $15/M），预算 $3 → 超出 $1.50。
+    expect(note?.textContent).toBe("超预算 · 超出 $1.50");
+  });
+
+  it("预算读数与既有来源标注并存", () => {
+    const split: ProjectSourceSplit = {
+      hasClaude: true,
+      hasCodex: true,
+      tokens: { claude: 68, codex: 32 },
+      shares: { claude: 0.68, codex: 0.32 },
+      percents: { claude: 68, codex: 32 },
+      note: "含 Codex 32%"
+    };
+    setProjectBudget(ALPHA, 4);
+    renderPanel({
+      data: DATA.map((point) =>
+        point.label === "alpha" ? { ...point, note: split.note } : point
+      ),
+      projectSources: new Map([[ALPHA, split]])
+    });
+
+    const chart = screen.getByRole("img", { name: "按项目分布" });
+    expect(chart.querySelector('[data-probe="bar-note"]')?.textContent).toBe(
+      "含 Codex 32% · 本月预算 $4.00 · 90%"
+    );
+    expect(probe("project-source-note")).toHaveTextContent(
+      "来源拆分：alpha Claude 68% · Codex 32%。"
+    );
+  });
+
+  it("对比视图两侧也给出预算读数（超预算用文字）", async () => {
+    const user = userEvent.setup();
+    setProjectBudget(ALPHA, 4);
+    setProjectBudget(BETA, 3);
+    renderPanel();
+    await user.click(screen.getByRole("button", { name: "对比" }));
+
+    const sideA = within(probe("arena-side-a"));
+    expect(sideA.getByText("本月预算")).toBeInTheDocument();
+    expect(sideA.getByText("$4.00 · 90%")).toBeInTheDocument();
+
+    const sideB = within(probe("arena-side-b"));
+    expect(sideB.getByText("本月预算")).toBeInTheDocument();
+    expect(sideB.getByText("超预算 · 超出 $1.50")).toBeInTheDocument();
+    // 两侧各有自己的预算读数，不破坏既有三项读数。
+    expect(document.querySelectorAll('[data-probe="arena-budget"]')).toHaveLength(2);
+    expect(sideA.getByText("日均 token")).toBeInTheDocument();
+    expect(sideB.getByText("主力模型")).toBeInTheDocument();
   });
 });

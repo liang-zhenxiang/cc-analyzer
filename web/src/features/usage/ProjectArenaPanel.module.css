@@ -140,6 +140,14 @@
   white-space: nowrap;
 }
 
+/* 超预算用文字表达，不染红：加粗提亮，但颜色仍是中性墨色。 */
+.budgetOverValue {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* 与 HBarChart 同一画法：soft 填充 + 1px 实色收边，大面积实色留给悬停。 */
 .barA {
   fill: var(--chart-1-soft, var(--accent-soft));

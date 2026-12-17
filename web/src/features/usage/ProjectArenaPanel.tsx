@@ -2,11 +2,27 @@ import { useMemo, useState } from "react";
 import { Button } from "../../components/Button";
 import { CsvExportButton } from "../../components/CsvExportButton";
 import { Panel } from "../../components/Panel";
-import { formatModelId, formatProjectPath, formatTokenCount } from "../../lib/format";
+import {
+  formatModelId,
+  formatProjectPath,
+  formatTokenCount,
+  formatUsd
+} from "../../lib/format";
 import { HBarChart } from "./charts/HBarChart";
 import { csvFileName } from "./csvExport";
 import primitives from "./charts/chartPrimitives.module.css";
 import { arenaSideOf, buildProjectDaily, mainModelOf } from "./projectArena";
+import { useCustomPricing } from "./customPricing";
+import {
+  budgetAriaText,
+  budgetCompactText,
+  budgetOverText,
+  budgetPercentLabel,
+  buildProjectBudgetStatus,
+  isBudgetFullyUnpriced,
+  useProjectBudgets,
+  type ProjectBudgetStatus
+} from "./projectBudgets";
 import { formatDayLabel, OTHER_LABEL } from "./usageAggregations";
 import type { UsageSessionInput, UsageSlice } from "./usageAggregations";
 import {
@@ -48,6 +64,30 @@ export function ProjectArenaPanel({
 }) {
   const [mountedNow] = useState(() => Date.now());
   const stamp = now ?? mountedNow;
+  const customPricing = useCustomPricing();
+  const projectBudgets = useProjectBudgets();
+  const budgetByLabel = useMemo(() => {
+    const map = new Map<string, ProjectBudgetStatus>();
+    for (const status of buildProjectBudgetStatus(inputs, projectBudgets, stamp)) {
+      map.set(status.projectLabel, status);
+    }
+    return map;
+    // 自定义价改变时，本月预算的已花金额也要立刻重算。
+  }, [inputs, projectBudgets, stamp, customPricing]);
+  // 项目榜的 data 与 projects 同序（页面由 range.topProjects 映射而来）；
+  // 给设了预算的行追加一条紧凑读数，来源拆分标注在前面、预算标注在后面。
+  const chartData = useMemo(() => {
+    let hasBudgetNote = false;
+    const rows = data.map((point, index) => {
+      const label = projects[index]?.label;
+      const status = label ? budgetByLabel.get(label) : undefined;
+      if (!status) return point;
+      hasBudgetNote = true;
+      const note = budgetCompactText(status);
+      return { ...point, note: point.note ? `${point.note} · ${note}` : note };
+    });
+    return { rows, hasBudgetNote };
+  }, [data, projects, budgetByLabel]);
   const [comparing, setComparing] = useState(false);
   // The folded 「其他」 bucket is not a project: it has no label to slice a
   // daily series out of, and an option that can only draw zeros would look
@@ -139,6 +179,29 @@ export function ProjectArenaPanel({
   const peakWinsB = sideB.peak > sideA.peak;
   const modelWinsA = modelA.model !== null && modelA.tokens > modelB.tokens;
   const modelWinsB = modelB.model !== null && modelB.tokens > modelA.tokens;
+
+  const budgetReadoutOf = (label: string) => {
+    const status = budgetByLabel.get(label);
+    if (!status) return null;
+    const text = isBudgetFullyUnpriced(status)
+      ? "未定价，无法计算进度"
+      : status.over
+        ? budgetOverText(status)
+        : `${formatUsd(status.budgetUsd)} · ${budgetPercentLabel(status)}${
+            status.hasUnknownCost ? " · 仅计已定价部分" : ""
+          }`;
+    return (
+      <div className={styles.readout} data-probe="arena-budget">
+        <span className={styles.readoutLabel}>本月预算</span>
+        <span
+          className={status.over ? styles.budgetOverValue : styles.readoutValue}
+          title={budgetAriaText(status)}
+        >
+          {text}
+        </span>
+      </div>
+    );
+  };
 
   // E5：按项目分布的 CSV。与 HBarChart 吃同一个 `data`——图里看得见的行
   // 就是文件里的行，不做第二套聚合。
@@ -241,6 +304,7 @@ export function ProjectArenaPanel({
                   {modelA.model === null ? "—" : formatModelId(modelA.model)}
                 </span>
               </div>
+              {budgetReadoutOf(labelA)}
             </div>
 
             <div className={`${styles.side} ${styles.sideRight}`} data-probe="arena-side-b">
@@ -266,6 +330,7 @@ export function ProjectArenaPanel({
                   {modelB.model === null ? "—" : formatModelId(modelB.model)}
                 </span>
               </div>
+              {budgetReadoutOf(labelB)}
             </div>
           </div>
 
@@ -346,7 +411,8 @@ export function ProjectArenaPanel({
   return (
     <Panel title="按项目分布" actions={compareButton}>
       <HBarChart
-        data={data}
+        data={chartData.rows}
+        labelWidth={chartData.hasBudgetNote ? 380 : undefined}
         ariaLabel="按项目分布"
         emptyText="所选范围内暂无项目消耗"
       />

@@ -122,6 +122,12 @@
   gap: var(--heat-gap);
 }
 
+/* 行标签带预算状态时给标签列多留一点宽度，130% 下项目名与预算标记都不裁。
+   960 窗口仍然放得下 30 天网格；90 天本就在 .scroll 内横向滚动。 */
+.grid[data-has-budgets="true"] {
+  --heat-label: 190px;
+}
+
 /* 表头与数据行共用同一份 gridTemplateColumns（由组件按列数生成）；每行
    各自成为一个 grid，列宽因此逐像素对齐，不依赖 subgrid。 */
 .monthRow,
@@ -227,6 +233,7 @@
   display: flex;
   min-width: 0;
   align-items: center;
+  gap: var(--sp-1);
   padding-right: var(--sp-2);
   background: var(--bg-subtle);
   color: var(--text-secondary);
@@ -239,6 +246,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 项目月度预算的紧凑状态（Issue #503）：与项目名同一行，不撑高行高；
+   超预算用可见文字 + 中性墨色加粗，不靠颜色也不染红。 */
+.budgetMark {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.budgetMark[data-over="true"] {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .cellWrap {
