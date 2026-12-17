@@ -1,0 +1,363 @@
+/* 预算日历叠加层（Issue #505）。
+   视觉语言：面板内嵌仪器块（同展开区 .sessions）——--bg-inset 底 + 发丝边框；
+   常规成本柱走 --chart-1（大面积 -soft + 1px 实线描边）；每日额度线用墨色虚线
+   （同预算跑道的预算线）；超额度用 2px 墨色描边 + 柱顶实心圆点 + 文字图例，
+   不着红；未定价用 45° 斜纹，与项目预算进度条的斜线同一语汇，二者不混用。 */
+
+.overlay {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.header {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.monthNav {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.monthButton {
+  display: inline-flex;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  cursor: pointer;
+}
+
+.monthButton:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.monthButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.monthButton:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.monthLabel {
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--lh-base);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.editorArea {
+  min-width: 0;
+}
+
+.editorTrigger {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.budgetCurrent {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.smallButton {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.budgetForm {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.amountField {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-05);
+}
+
+.currency {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.amountInput {
+  width: 96px;
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.amountInput:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.formActions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.formError {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readout {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-2);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutMain {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.readoutValue {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.readoutMuted {
+  color: var(--text-tertiary);
+}
+
+.budgetRemaining {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.budgetOverText {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.budgetNote {
+  color: var(--text-secondary);
+}
+
+.budgetHint {
+  color: var(--text-secondary);
+}
+
+.chartWrap {
+  min-width: 0;
+  border-radius: var(--r-sm);
+}
+
+.chartWrap:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.gridLine {
+  stroke: var(--border);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.axisLine {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.tickText {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tickNumeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.todayBand {
+  fill: var(--bg-active);
+}
+
+.todayLabel {
+  fill: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.allowanceLine {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  shape-rendering: crispEdges;
+}
+
+.allowanceLabel {
+  fill: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--bg-inset);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.bar {
+  fill: var(--chart-1-soft);
+  stroke: var(--chart-1);
+  stroke-width: 1;
+}
+
+.barOver {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+
+.overDot {
+  fill: var(--ink);
+}
+
+.hatchLine {
+  stroke: var(--text-secondary);
+  stroke-width: 1;
+}
+
+.unpricedHatch {
+  pointer-events: none;
+}
+
+.hit {
+  fill: transparent;
+  cursor: default;
+}
+
+.dayReadout {
+  margin: 0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  color: var(--text-secondary);
+}
+
+.legendItem {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+
+.legendLine {
+  width: 18px;
+  height: 0;
+  border-top: 2px dashed var(--ink);
+}
+
+.legendDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.legendHatch {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xs);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    var(--text-secondary) 2px 3px
+  );
+}
+
+.legendToday {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 高对比度：网格线 / 柱描边 / 额度线加粗，斜纹线加深由文本令牌自动跟随。 */
+:global([data-contrast="high"]) .bar {
+  stroke-width: 2;
+}
+
+:global([data-contrast="high"]) .barOver {
+  stroke-width: 3;
+}
+
+:global([data-contrast="high"]) .allowanceLine {
+  stroke-width: 2;
+}

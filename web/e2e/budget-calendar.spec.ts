@@ -1,0 +1,212 @@
+import type { Page } from "@playwright/test";
+import { test, expect, emptyScenario } from "./fixtures";
+
+/**
+ * 预算日历叠加层（Issue #505）的端到端闭环：
+ * 开预算叠加 → 设预算 → 出现每日额度线与月度读数 → 刷新保留 → 关闭后叠加层
+ * 消失（365 天网格仍在）。
+ *
+ * 夹具只有一份「今天本地中午」的会话：sonnet input 1M = $3.00。预算填
+ * 当月天数 × $2.00，于是每日额度恒为 $2.00，今天 $3.00 必超额度；预算金额与
+ * 剩余读数按当月天数现算，任何运行日期都可逐字断言。
+ *
+ * 双引擎（Chromium + WebKit）都跑；TZ 透传给浏览器时区，与 Node 做月份判断
+ * 保持同一时区（同 project-budget / round-gg 的教训）。
+ */
+
+const HOME = "/Users/e2e";
+const PROJECT_LABEL = "-repo-budget-calendar";
+const CWD = "/repo/budget-calendar";
+const SESSION_ID = "budget-calendar-e2e";
+const MODEL = "claude-sonnet-4-5-20250929";
+const BUDGET_KEY = "cca-monthly-budget-usd-v1";
+const TOGGLE_KEY = "cca-budget-calendar-on";
+
+const tzOverride = process.env.TZ?.trim() ? process.env.TZ.trim() : undefined;
+
+/**
+ * 夹具与浏览器时钟共用同一个「今天本地中午」：用例跨午夜运行时，Node 侧生成
+ * 的时间戳与浏览器侧的 Date.now() 不会分属两天（否则「今天超额度」会假红）。
+ */
+const FIXED_NOW = (() => {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0).getTime();
+})();
+
+function nowParts(): { year: number; month: number; daysInMonth: number } {
+  const now = new Date(FIXED_NOW);
+  return {
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+    daysInMonth: new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
+  };
+}
+
+function middayToday(): number {
+  return FIXED_NOW;
+}
+
+function sessionFile(): string {
+  const at = middayToday();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return [
+    JSON.stringify({
+      type: "user",
+      sessionId: SESSION_ID,
+      cwd: CWD,
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at),
+      uuid: `${SESSION_ID}-u`,
+      parentUuid: null,
+      isSidechain: false,
+      message: { role: "user", content: "预算日历验收会话。" }
+    }),
+    JSON.stringify({
+      type: "assistant",
+      sessionId: SESSION_ID,
+      cwd: CWD,
+      gitBranch: "main",
+      version: "2.1.0",
+      timestamp: iso(at + 5_000),
+      uuid: `${SESSION_ID}-a`,
+      parentUuid: `${SESSION_ID}-u`,
+      isSidechain: false,
+      message: {
+        id: `${SESSION_ID}-msg`,
+        role: "assistant",
+        model: MODEL,
+        content: [{ type: "text", text: "完成。" }],
+        usage: {
+          input_tokens: 1_000_000,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0
+        }
+      }
+    })
+  ].join("\n");
+}
+
+function scenario() {
+  return emptyScenario({
+    files: {
+      [`${HOME}/.claude/projects/${PROJECT_LABEL}/${SESSION_ID}.jsonl`]: sessionFile()
+    }
+  });
+}
+
+test.use({
+  scenario: scenario(),
+  ...(tzOverride ? { timezoneId: tzOverride } : {})
+});
+
+const USAGE_TAB = "用量总览";
+const READY = 30_000;
+
+async function openUsage(page: Page): Promise<void> {
+  await page.goto("/");
+  await page.getByRole("tab", { name: USAGE_TAB }).click();
+  await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+}
+
+test.describe("预算日历叠加层", () => {
+  test("开预算叠加 → 设预算 → 出现额度线与读数 → 刷新保留 → 关闭后叠加层消失", async ({
+    page
+  }) => {
+    const { year, month, daysInMonth } = nowParts();
+    const budgetUsd = daysInMonth * 2; // 每日额度恒为 $2.00；今天 $3.00 必超
+    const budgetText = `$${budgetUsd.toFixed(2)}`;
+    const remainingText = `$${(budgetUsd - 3).toFixed(2)}`;
+
+    await page.clock.setFixedTime(FIXED_NOW);
+    await openUsage(page);
+
+    const panel = page.getByRole("region", { name: "消耗日历（近 12 个月）" });
+    await expect(panel).toBeVisible();
+    const toggle = page.locator('[data-probe="budget-calendar-toggle"]');
+    const overlay = page.locator('[data-probe="budget-calendar-overlay"]');
+    const gridDays = page.locator('[data-probe="calendar-day"]');
+
+    // 默认关闭：按钮未按下、不渲染叠加层、365 天网格完整。
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(overlay).toHaveCount(0);
+    await expect(gridDays).toHaveCount(365);
+
+    // 打开：当月图 + 空预算提示。
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator('[data-probe="budget-calendar-month"]')).toHaveText(
+      `${year}年${month}月`
+    );
+    await expect(overlay.locator('[data-probe="budget-calendar-day"]')).toHaveCount(daysInMonth);
+    await expect(overlay.locator('[data-probe="budget-calendar-hint"]')).toHaveText(
+      "设一个月度预算后显示每日额度线与超支日"
+    );
+    await expect(
+      overlay.locator('[data-probe="budget-calendar-allowance-label"]')
+    ).toHaveCount(0);
+
+    // 设预算：当月天数 × $2.00。
+    await overlay.getByRole("button", { name: "设预算" }).click();
+    const input = overlay.getByLabel("月度预算（USD）");
+    await input.fill(String(budgetUsd));
+    await input.press("Enter");
+
+    // 额度线、读数与超额度标记都出现。
+    await expect(
+      overlay.locator('[data-probe="budget-calendar-allowance-label"]')
+    ).toHaveText("每日额度 $2.00");
+    const readout = overlay.locator('[data-probe="budget-calendar-readout"]');
+    await expect(readout).toContainText("本月累计 $3.00");
+    await expect(readout).toContainText(`预算 ${budgetText}`);
+    await expect(overlay.locator('[data-probe="budget-calendar-delta"]')).toHaveText(
+      `剩余 ${remainingText}`
+    );
+    const todayDay = overlay.locator('[data-probe="budget-calendar-day"][data-today="true"]');
+    await expect(todayDay).toHaveAttribute("data-over", "true");
+    await expect(
+      overlay.locator('[data-probe="budget-calendar-day"][data-over="true"]')
+    ).toHaveCount(1);
+
+    // 本机存储：预算与开关都持久化。
+    expect(
+      await page.evaluate((key) => {
+        const raw = window.localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : null;
+      }, BUDGET_KEY)
+    ).toEqual({ monthlyUsd: budgetUsd });
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), TOGGLE_KEY)).toBe(
+      "true"
+    );
+
+    // 刷新：开关与预算都在，叠加层与读数仍在。
+    await page.reload();
+    await openUsage(page);
+    await expect(page.locator('[data-probe="budget-calendar-toggle"]')).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    const overlayAfter = page.locator('[data-probe="budget-calendar-overlay"]');
+    await expect(overlayAfter).toBeVisible();
+    await expect(
+      overlayAfter.locator('[data-probe="budget-calendar-allowance-label"]')
+    ).toHaveText("每日额度 $2.00");
+    await expect(overlayAfter.locator('[data-probe="budget-calendar-readout"]')).toContainText(
+      "本月累计 $3.00"
+    );
+    await expect(
+      overlayAfter.locator('[data-probe="budget-calendar-day"][data-today="true"]')
+    ).toHaveAttribute("data-over", "true");
+
+    // 关闭：叠加层消失，365 天网格仍在。
+    await page.locator('[data-probe="budget-calendar-toggle"]').click();
+    await expect(page.locator('[data-probe="budget-calendar-toggle"]')).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+    await expect(page.locator('[data-probe="budget-calendar-overlay"]')).toHaveCount(0);
+    await expect(page.locator('[data-probe="calendar-day"]')).toHaveCount(365);
+  });
+});

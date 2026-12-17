@@ -11,6 +11,47 @@
   gap: var(--sp-2);
 }
 
+/* 面板头动作区：出处徽章 + 预算叠加层开关（Issue #505）。关闭时按钮就在这一行
+   内，不额外增加面板高度。 */
+.actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.overlayToggle {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.overlayToggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.overlayToggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.overlayToggle:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
 /* 横向滚动收在容器内部：用量页没有侧栏，Tauri 窗口 minWidth 960 下内容区约
    910px，已放得下网格固有宽（53×12 + 52×3 + 标签列 ≈ 816px）——再窄的
    浏览器视口（e2e 用 800px 验证）或窗口拖到极限时在这里滚动；文档与 main
