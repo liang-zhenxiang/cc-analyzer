@@ -1,13 +1,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta } from "../sessions/metadataCache";
 import type { SessionRecord } from "../sessions/types";
 import { DAY_DENSITY_LEVELS, densityLevelOf } from "./dayReview";
 import { addLocalDays, type UsageSessionInput } from "./usageAggregations";
 import { UsageCalendarPanel } from "./UsageCalendarPanel";
+import {
+  MONTHLY_BUDGET_STORAGE_KEY,
+  resetBudgetCalendarForTest
+} from "./budgetCalendar";
 
 /**
  * 组件直挂（页面级集成由 UsageOverviewPage.test 与 e2e 负责）：网格几何、
@@ -1303,5 +1307,307 @@ describe("UsageCalendarPanel · 样式纪律（读 CSS 文件断言，同 Heatma
       `[data-probe="calendar-day"][aria-label^="2026年10月12日"]`
     );
     expect(plain?.getAttribute("aria-label")).not.toContain("异常");
+  });
+});
+
+/**
+ * 预算日历叠加层（Issue #505）：默认关闭、打开后显示每日成本 / 额度线 /
+ * 超额度与未定价标记；月预算编辑（回车提交、Esc 取消、非法值报错、清空）、
+ * 月份切换限制在近 12 个月窗口；单个 Tab 停点 + 方向键读数。`NOW` 仍是
+ * 2026-10-12，当月 31 天，$62 预算 → 每日额度 $2.00。
+ */
+describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetBudgetCalendarForTest();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    resetBudgetCalendarForTest();
+  });
+
+  function toggle(): HTMLElement {
+    const button = document.querySelector('[data-probe="budget-calendar-toggle"]');
+    if (!button) throw new Error("没有找到预算叠加开关");
+    return button as HTMLElement;
+  }
+
+  function overlay(): HTMLElement | null {
+    return document.querySelector('[data-probe="budget-calendar-overlay"]');
+  }
+
+  function dayReadout(): HTMLElement {
+    const node = document.querySelector('[data-probe="budget-calendar-day-readout"]');
+    if (!node) throw new Error("没有找到单日读数");
+    return node as HTMLElement;
+  }
+
+  function dayGroup(day: number): HTMLElement {
+    const node = document.querySelector(
+      `[data-probe="budget-calendar-day"][data-day="${day}"]`
+    );
+    if (!node) throw new Error(`没有找到 ${day} 日的柱`);
+    return node as HTMLElement;
+  }
+
+  /**
+   * 当月布景（2026-10，31 天）：
+   * - 10-12（今天）：sonnet 1M input = $3（超 $2 额度）；
+   * - 10-05：sonnet 1M input = $3（超 $2 额度）；
+   * - 10-06：只有未定价模型（成本 $0，但必须标未定价、不判超额度）；
+   * - 10-07：sonnet $3 + 未定价 500K（已知部分 $3 但含未定价 → 不判超额度）。
+   * 月累计已定价 = $9（10-12 / 10-05 / 10-07），未知 token 合计 1M。
+   */
+  function budgetInputs() {
+    return [
+      sessionAt("/sessions/today.jsonl", "今天超额度", TODAY, 1_000_000),
+      sessionAt("/sessions/day5.jsonl", "五号超额度", addLocalDays(TODAY, -7), 1_000_000),
+      {
+        records: [
+          record(addLocalDays(TODAY, -6) + 10 * 3_600_000, {
+            model: "gpt-unknown-9",
+            usage: { inputTokens: 500_000 }
+          })
+        ],
+        projectLabel: "-repo-cal",
+        projectPath: "/repo/cal"
+      },
+      {
+        records: [
+          record(addLocalDays(TODAY, -5) + 10 * 3_600_000, {
+            model: "claude-sonnet-4-5",
+            usage: { inputTokens: 1_000_000 }
+          }),
+          record(addLocalDays(TODAY, -5) + 11 * 3_600_000, {
+            model: "gpt-unknown-9",
+            usage: { inputTokens: 500_000 }
+          })
+        ],
+        projectLabel: "-repo-cal",
+        projectPath: "/repo/cal"
+      }
+    ];
+  }
+
+  it("默认关闭不渲染叠加层；打开后显示每日成本图与空预算提示，365 天网格不变", async () => {
+    const user = userEvent.setup();
+    render(<UsageCalendarPanel inputs={budgetInputs()} now={NOW} />);
+
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(overlay()).toBeNull();
+    expect(document.querySelectorAll('[data-probe="calendar-day"]')).toHaveLength(365);
+
+    await user.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    expect(overlay()).not.toBeNull();
+    expect(
+      document.querySelector('[data-probe="budget-calendar-month"]')?.textContent
+    ).toBe("2026年10月");
+    expect(
+      document.querySelectorAll('[data-probe="budget-calendar-day"]')
+    ).toHaveLength(31);
+    expect(
+      document.querySelectorAll('[data-probe="budget-calendar-day"][data-future="true"]')
+    ).toHaveLength(19); // 10-13…10-31
+
+    const readout = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
+    expect(readout.textContent).toContain("本月累计 $9.00");
+    expect(readout.textContent).toContain("未设月预算");
+    expect(
+      document.querySelector('[data-probe="budget-calendar-hint"]')?.textContent
+    ).toBe("设一个月度预算后显示每日额度线与超支日");
+    // 无预算：不画额度线，不出现超额度标记。
+    expect(document.querySelector('[data-probe="budget-calendar-allowance-label"]')).toBeNull();
+    expect(
+      document.querySelectorAll('[data-probe="budget-calendar-day"][data-over="true"]')
+    ).toHaveLength(0);
+    expect(
+      document.querySelector('[data-probe="budget-calendar-day"][data-today="true"]')
+    ).not.toBeNull();
+    // 365 天网格仍在。
+    expect(document.querySelectorAll('[data-probe="calendar-day"]')).toHaveLength(365);
+
+    // 再点关闭：叠加层消失，网格仍在。
+    await user.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    expect(overlay()).toBeNull();
+    expect(document.querySelectorAll('[data-probe="calendar-day"]')).toHaveLength(365);
+  });
+
+  it("设预算（回车提交、非法值就地报错、Esc 取消）→ 读数 / 额度线 / 超额度与未定价标记", async () => {
+    const user = userEvent.setup();
+    render(<UsageCalendarPanel inputs={budgetInputs()} now={NOW} />);
+    await user.click(toggle());
+
+    await user.click(screen.getByRole("button", { name: "设预算" }));
+    const input = screen.getByLabelText("月度预算（USD）");
+    await user.type(input, "abc");
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent("预算必须是大于 0 的数字");
+    // 非法值不关闭编辑态。
+    expect(screen.getByLabelText("月度预算（USD）")).toBeInTheDocument();
+
+    await user.clear(input);
+    await user.type(input, "62");
+    await user.keyboard("{Enter}");
+    expect(screen.queryByLabelText("月度预算（USD）")).toBeNull();
+
+    const readout = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
+    expect(readout.textContent).toContain("本月累计 $9.00");
+    expect(readout.textContent).toContain("/ 预算 $62.00");
+    expect(
+      document.querySelector('[data-probe="budget-calendar-delta"]')?.textContent
+    ).toBe("剩余 $53.00");
+    expect(readout.textContent).toContain("仅计已定价部分");
+    expect(
+      document.querySelector('[data-probe="budget-calendar-allowance-label"]')?.textContent
+    ).toBe("每日额度 $2.00");
+    expect(
+      document.querySelector('[data-probe="budget-calendar-allowance"]')
+    ).not.toBeNull();
+
+    // 10-05 与 10-12 都超 $2 额度；10-06 / 10-07 含未定价模型 → 不判超额度。
+    expect(
+      Array.from(
+        document.querySelectorAll('[data-probe="budget-calendar-day"][data-over="true"]')
+      ).map((node) => node.getAttribute("data-day"))
+    ).toEqual(["5", "12"]);
+    expect(dayGroup(6)).toHaveAttribute("data-unpriced", "true");
+    expect(dayGroup(6)).toHaveAttribute("data-over", "false");
+    expect(dayGroup(7)).toHaveAttribute("data-unpriced", "true");
+    expect(dayGroup(7)).toHaveAttribute("data-over", "false");
+    expect(
+      document.querySelector('[data-legend-key="unpriced"]')?.textContent
+    ).toContain("斜纹 = 含未定价模型");
+    // 常显单日读数（默认今天）：日期 / 当日成本 / 每日额度 / 倍数。
+    expect(dayReadout().textContent).toBe(
+      "10月12日 · 当日 $3.00 · 每日额度 $2.00 · 1.5× 额度 · 超每日额度 · 今天"
+    );
+
+    // Esc 取消：草稿不生效，原预算仍在。
+    await user.click(screen.getByRole("button", { name: "改预算" }));
+    const editInput = screen.getByLabelText("月度预算（USD）");
+    expect(editInput).toHaveValue("62");
+    await user.type(editInput, "99");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("月度预算（USD）")).toBeNull();
+    expect(
+      document.querySelector('[data-probe="budget-calendar-delta"]')?.textContent
+    ).toBe("剩余 $53.00");
+
+    // 改预算到 $5 → 月累计 $9 超过预算 $4（文字表达，不靠红色）。
+    await user.click(screen.getByRole("button", { name: "改预算" }));
+    const secondInput = screen.getByLabelText("月度预算（USD）");
+    await user.clear(secondInput);
+    await user.type(secondInput, "5");
+    await user.keyboard("{Enter}");
+    expect(
+      document.querySelector('[data-probe="budget-calendar-delta"]')?.textContent
+    ).toBe("超出 $4.00");
+
+    // 清空预算：读数回到空态，额度线与超额度标记消失，存储写回 null。
+    await user.click(screen.getByRole("button", { name: "改预算" }));
+    await user.click(screen.getByRole("button", { name: "清空" }));
+    expect(screen.queryByLabelText("月度预算（USD）")).toBeNull();
+    const cleared = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
+    expect(cleared.textContent).toContain("未设月预算");
+    expect(document.querySelector('[data-probe="budget-calendar-hint"]')).not.toBeNull();
+    expect(document.querySelector('[data-probe="budget-calendar-allowance-label"]')).toBeNull();
+    expect(
+      document.querySelectorAll('[data-probe="budget-calendar-day"][data-over="true"]')
+    ).toHaveLength(0);
+    expect(JSON.parse(localStorage.getItem(MONTHLY_BUDGET_STORAGE_KEY)!)).toEqual({
+      monthlyUsd: null
+    });
+  });
+
+  it("切换月份：上 / 下月按钮限制在近 12 个月窗口内", async () => {
+    const user = userEvent.setup();
+    render(<UsageCalendarPanel inputs={budgetInputs()} now={NOW} />);
+    await user.click(toggle());
+
+    const prev = document.querySelector('[data-probe="budget-calendar-prev"]') as HTMLButtonElement;
+    const next = document.querySelector('[data-probe="budget-calendar-next"]') as HTMLButtonElement;
+    const month = (): string | null | undefined =>
+      document.querySelector('[data-probe="budget-calendar-month"]')?.textContent;
+
+    // 默认当月；不能往未来翻。
+    expect(month()).toBe("2026年10月");
+    expect(next).toBeDisabled();
+    expect(prev).not.toBeDisabled();
+
+    await user.click(prev);
+    expect(month()).toBe("2026年9月");
+    expect(
+      document.querySelectorAll('[data-probe="budget-calendar-day"]')
+    ).toHaveLength(30);
+    expect(dayGroup(1).getAttribute("data-future")).toBe("false");
+
+    // 往回 10 次 → 2025-11（窗口最早月份）；上一月按钮禁用。
+    for (let index = 0; index < 10; index += 1) await user.click(prev);
+    expect(month()).toBe("2025年11月");
+    expect(prev).toBeDisabled();
+    expect(next).not.toBeDisabled();
+  });
+
+  it("单日读数：整图一个 Tab 停点，方向键 / Home / End / 悬停都更新读数", async () => {
+    const user = userEvent.setup();
+    render(<UsageCalendarPanel inputs={budgetInputs()} now={NOW} />);
+    await user.click(toggle());
+
+    // 31 个柱组都不进 Tab 顺序；只有图层容器一个 Tab 停点。
+    expect(document.querySelectorAll('[data-probe="budget-calendar-day"][tabindex]')).toHaveLength(0);
+    const chart = document.querySelector('[data-probe="budget-calendar-chart"]') as HTMLElement;
+    expect(chart).toHaveAttribute("tabindex", "0");
+    expect(chart).toHaveAttribute("role", "group");
+
+    chart.focus();
+    expect(dayReadout().textContent).toContain("10月12日");
+    await user.keyboard("{ArrowLeft}");
+    expect(dayReadout().textContent).toContain("10月11日");
+    await user.keyboard("{Home}");
+    expect(dayReadout().textContent).toContain("10月1日");
+    await user.keyboard("{ArrowRight}");
+    expect(dayReadout().textContent).toContain("10月2日");
+    await user.keyboard("{End}");
+    expect(dayReadout().textContent).toBe("10月31日 · 未来日，尚无消耗");
+
+    // 悬停 10-05：当日成本与额度读数跟着走。
+    const hit = dayGroup(5).querySelector('[data-probe="budget-calendar-hit"]') as Element;
+    fireEvent.mouseEnter(hit);
+    expect(dayReadout().textContent).toContain("10月5日 · 当日 $3.00");
+    fireEvent.mouseLeave(chart);
+    expect(dayReadout().textContent).toBe("10月31日 · 未来日，尚无消耗");
+  });
+
+  it("全部未定价：显示「未定价，无法计算进度」，不印 $0.00 假零", async () => {
+    const user = userEvent.setup();
+    const inputs = [
+      {
+        records: [
+          record(TODAY + 10 * 3_600_000, {
+            model: "gpt-unknown-9",
+            usage: { inputTokens: 500_000 }
+          })
+        ],
+        projectLabel: "-repo-cal",
+        projectPath: "/repo/cal"
+      }
+    ];
+    render(<UsageCalendarPanel inputs={inputs} now={NOW} />);
+    await user.click(toggle());
+
+    await user.click(screen.getByRole("button", { name: "设预算" }));
+    const input = screen.getByLabelText("月度预算（USD）");
+    await user.type(input, "62");
+    await user.keyboard("{Enter}");
+
+    const readout = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
+    expect(readout.textContent).toContain("未定价，无法计算进度");
+    expect(readout.textContent).not.toContain("$0.00");
+    expect(dayReadout().textContent).toContain("未定价，无法估算当日成本");
+    expect(dayGroup(12)).toHaveAttribute("data-unpriced", "true");
+    expect(dayGroup(12)).toHaveAttribute("data-over", "false");
   });
 });

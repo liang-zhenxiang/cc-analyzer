@@ -32,6 +32,14 @@ import {
 import { addLocalDays, dayStartOf, type UsageSessionInput } from "./usageAggregations";
 import { buildUsageCalendar, type CalendarDayFacts } from "./usageCalendar";
 import { useCustomPricing } from "./customPricing";
+import { BudgetCalendarOverlay } from "./BudgetCalendarOverlay";
+import {
+  budgetCalendarMonthRange,
+  buildBudgetCalendar,
+  setBudgetCalendarEnabled,
+  useBudgetCalendarEnabled,
+  useMonthlyBudget
+} from "./budgetCalendar";
 import styles from "./UsageCalendarPanel.module.css";
 
 /** 面板脚注：窗口正交（Issue 原话「固定滚动 12 个月，不随区间选择器变」）。 */
@@ -341,6 +349,26 @@ export function UsageCalendarPanel({
   const calendar = useMemo(
     () => buildUsageCalendar(inputs, now),
     [inputs, now, customPricing]
+  );
+  // 预算叠加层（Issue #505）：默认关闭；开关与月预算都只存本机。关闭时
+  // 不构建数据、不渲染任何 DOM（不新增高度）。
+  const budgetCalendarEnabled = useBudgetCalendarEnabled();
+  const monthlyUsd = useMonthlyBudget();
+  const budgetMonthRange = useMemo(() => budgetCalendarMonthRange(now), [now]);
+  const [budgetMonth, setBudgetMonth] = useState<number>(budgetMonthRange.current);
+  useEffect(() => {
+    setBudgetMonth((current) => {
+      if (current < budgetMonthRange.oldest) return budgetMonthRange.oldest;
+      if (current > budgetMonthRange.current) return budgetMonthRange.current;
+      return current;
+    });
+  }, [budgetMonthRange.oldest, budgetMonthRange.current]);
+  const budgetCalendar = useMemo(
+    () =>
+      budgetCalendarEnabled
+        ? buildBudgetCalendar(inputs, budgetMonth, monthlyUsd, now)
+        : null,
+    [budgetCalendarEnabled, inputs, budgetMonth, monthlyUsd, now, customPricing]
   );
   const todayStart = useMemo(() => dayStartOf(now), [now]);
   const windowStart = useMemo(() => addLocalDays(todayStart, -364), [todayStart]);
@@ -680,10 +708,23 @@ export function UsageCalendarPanel({
       title="消耗日历（近 12 个月）"
       ariaLabel="消耗日历（近 12 个月）"
       actions={
-        <ProvenanceBadge
-          provenance="estimated"
-          detail={`色深按估算成本折算（定价快照 ${PRICING_AS_OF}）`}
-        />
+        <div className={styles.actions}>
+          <ProvenanceBadge
+            provenance="estimated"
+            detail={`色深按估算成本折算（定价快照 ${PRICING_AS_OF}）`}
+          />
+          <button
+            type="button"
+            className={styles.overlayToggle}
+            data-probe="budget-calendar-toggle"
+            aria-pressed={budgetCalendarEnabled}
+            aria-label="预算叠加层开关"
+            title="显示或隐藏预算叠加层：月预算、每日额度线与超支日标记"
+            onClick={() => setBudgetCalendarEnabled(!budgetCalendarEnabled)}
+          >
+            预算叠加
+          </button>
+        </div>
       }
     >
       <div className={styles.calendar}>
@@ -1038,6 +1079,14 @@ export function UsageCalendarPanel({
               </>
             )}
           </section>
+        ) : null}
+        {budgetCalendarEnabled && budgetCalendar ? (
+          <BudgetCalendarOverlay
+            calendar={budgetCalendar}
+            monthMin={budgetMonthRange.oldest}
+            monthMax={budgetMonthRange.current}
+            onMonthChange={setBudgetMonth}
+          />
         ) : null}
         <p className={styles.footnote}>{FOOTNOTE}</p>
       </div>
