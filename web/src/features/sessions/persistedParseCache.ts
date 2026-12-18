@@ -205,6 +205,53 @@ export class PersistedParseCache<T> {
     return this.persistChain;
   }
 
+  /**
+   * 清空内存条目并把磁盘上的文件写回合法的空缓存（Issue #510）。
+   *
+   * 与 `persist()` 不同，这里**即使内存里没有标记 dirty 也会写盘**：设置页可能
+   * 在缓存从未被加载过的情况下清理它（例如只打开过设置、没打开过用量页），
+   * 此时磁盘上仍可能有上一次运行留下的旧文件。写盘同样优先走原子写。
+   *
+   * 写失败不抛给调用方，而是返回 `false`——清理是旁路操作，不能把设置面板
+   * 带崩；调用方据此展示可读的错误提示。先等待正在进行的落盘链，确保旧的
+   * 快照不会在清空之后才落到磁盘上。
+   */
+  async clear(): Promise<boolean> {
+    if (this.loadPromise) {
+      try {
+        await this.loadPromise;
+      } catch {
+        // load() 自己已经吞过错误；这里只是保证清空发生在读取之后。
+      }
+    }
+    this.entries = new Map();
+    this.dirty = false;
+    const contents = JSON.stringify({
+      version: this.options.version,
+      entries: {}
+    });
+
+    let ok = false;
+    const previous = this.persistChain;
+    this.persistChain = previous.then(async () => {
+      try {
+        const path = joinPath(await this.fs.appDataDir(), this.options.fileName);
+        if (this.fs.writeTextAtomic) {
+          await this.fs.writeTextAtomic(path, contents);
+        } else {
+          await this.fs.writeText(path, contents);
+        }
+        // 如果清空之后扫描又写入了新条目，保留 dirty，让下一次 persist 把它们落盘。
+        if (this.entries.size === 0) this.dirty = false;
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    });
+    await this.persistChain;
+    return ok;
+  }
+
   /** 测试与诊断用：当前内存条目数。 */
   size(): number {
     return this.entries.size;

@@ -45,3 +45,14 @@ export function claudeProjectionCacheFor(
   registry.set(fs, created);
   return created;
 }
+
+/**
+ * 清空 Claude 投影缓存（Issue #510）：内存与磁盘一起清。
+ *
+ * 总是通过 registry 取实例——即使缓存从没被加载过（用户只在设置里点了清理），
+ * `PersistedParseCache.clear()` 也会直接把磁盘写回合法空结构，而不是假装
+ * 内存为空就完事。返回值表示磁盘是否真的写成功。
+ */
+export async function clearClaudeProjectionCache(fs: FsBridge): Promise<boolean> {
+  return claudeProjectionCacheFor(fs).clear();
+}

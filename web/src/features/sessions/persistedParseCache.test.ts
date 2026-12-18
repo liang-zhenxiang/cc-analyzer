@@ -197,4 +197,56 @@ describe("PersistedParseCache", () => {
     await second.load();
     expect(second.get("/sessions/a.jsonl", 100, 200)).toEqual({ n: 7 });
   });
+
+  it("clear() empties memory and writes a valid empty file, even before load", async () => {
+    const { fs, files, writeTextAtomic } = createFs({
+      [CACHE_PATH]: cacheFile({
+        "/sessions/a.jsonl": { mtimeMs: 1, sizeBytes: 2, lastUsedAt: 3, value: { n: 9 } }
+      })
+    });
+    const cache = createCache(fs);
+
+    // 从未 load 过：磁盘上的旧缓存也必须被清掉。
+    expect(await cache.clear()).toBe(true);
+    expect(cache.size()).toBe(0);
+    expect(writeTextAtomic).toHaveBeenCalledWith(CACHE_PATH, expect.any(String));
+    expect(JSON.parse(files[CACHE_PATH]!)).toEqual({ version: 1, entries: {} });
+
+    await cache.load();
+    expect(cache.size()).toBe(0);
+  });
+
+  it("clear() clears loaded memory and waits for pending writes before writing the empty file", async () => {
+    const { fs, files } = createFs();
+    const cache = createCache(fs);
+    await cache.load();
+    cache.set("/sessions/a.jsonl", 100, 200, { n: 1 });
+    // 不 await persist：模拟一次正在进行的落盘，clear 必须排在其后。
+    const pending = cache.persist();
+    const cleared = cache.clear();
+    await Promise.all([pending, cleared]);
+
+    expect(cache.size()).toBe(0);
+    expect(cache.get("/sessions/a.jsonl", 100, 200)).toBeUndefined();
+    expect(JSON.parse(files[CACHE_PATH]!)).toEqual({ version: 1, entries: {} });
+  });
+
+  it("clear() falls back to writeText and resolves false on failure without throwing", async () => {
+    const files: Record<string, string> = {};
+    const writeText = vi.fn(async (path: string, contents: string) => {
+      files[path] = contents;
+    });
+    const fs = {
+      appDataDir: vi.fn(async () => "/app-data"),
+      readText: vi.fn(async () => "{}"),
+      writeText
+    } as unknown as FsBridge;
+    const cache = createCache(fs);
+
+    expect(await cache.clear()).toBe(true);
+    expect(writeText).toHaveBeenCalledWith(CACHE_PATH, JSON.stringify({ version: 1, entries: {} }));
+
+    writeText.mockRejectedValueOnce(new Error("disk full"));
+    await expect(cache.clear()).resolves.toBe(false);
+  });
 });

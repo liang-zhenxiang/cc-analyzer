@@ -95,6 +95,7 @@ import {
   useSubscription
 } from "./subscription";
 import type { Bridges, UpdateCheck } from "../../api/types";
+import { LocalDataSection } from "./LocalDataSection";
 import styles from "./ThresholdsPanel.module.css";
 
 /** Disk-full / permission failures get one actionable sentence; others stay verbatim. */
@@ -1423,6 +1424,7 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
         ) : null}
       </div>
       <ArchiveSection bridges={bridges} />
+      <LocalDataSection bridges={bridges} />
 
       {/* 计费窗口放最后：它只影响「用量总览」的读数刻度，不改任何统计口径；
           放在阈值之后，先口径、后换算，和用量页的阅读顺序一致。 */}

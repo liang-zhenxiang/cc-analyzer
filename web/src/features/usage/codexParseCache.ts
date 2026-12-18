@@ -137,3 +137,13 @@ export function codexParseCacheFor(fs: FsBridge): PersistedParseCache<CodexRollo
   registry.set(fs, created);
   return created;
 }
+
+/**
+ * 清空 Codex 解析缓存（Issue #510）：内存与磁盘一起清。
+ *
+ * 与 Claude 投影缓存同一约定：未加载过的实例也要把磁盘写回合法空结构，
+ * 返回值表示磁盘是否真的写成功。
+ */
+export async function clearCodexParseCache(fs: FsBridge): Promise<boolean> {
+  return codexParseCacheFor(fs).clear();
+}
