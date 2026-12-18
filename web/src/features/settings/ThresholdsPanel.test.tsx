@@ -47,22 +47,59 @@ type BridgeOptions = {
   exportResult?: { entries: number; bytes: number };
   savePath?: string | null;
   openPath?: string | null;
+  /** 让清理缓存写盘挂起，观察「清理中禁用」状态。 */
+  holdWrite?: () => Promise<void>;
 };
 
-/** 归档要用的 fs 面：会话扫描 + 备份副本 + 索引读写，全部走假桥。 */
+/**
+ * 归档与本地面板共用的 fs 面：会话扫描 + 备份副本 + 索引读写 + 缓存清理，
+ * 全部走假桥。`/app-data` 下的读写按 `written` 生成真实大小；其他路径保持
+ * 旧行为（会话文件统一 5 字节）。
+ */
 function createBridges(options: BridgeOptions = {}) {
   const sourceFiles = options.sourceFiles ?? {};
   const written: Record<string, string> = { ...options.preWritten };
+  const archiveEntriesOf = (path: string) => {
+    const prefix = path.replace(/\/+$/, "") + "/";
+    const entries = new Map<string, { name: string; is_dir: boolean; is_file: boolean }>();
+    for (const key of Object.keys(written)) {
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      if (rest === "") continue;
+      const slash = rest.indexOf("/");
+      const name = slash === -1 ? rest : rest.slice(0, slash);
+      if (!entries.has(name)) {
+        entries.set(name, { name, is_dir: slash !== -1, is_file: slash === -1 });
+      }
+    }
+    if (entries.size === 0) throw new Error(`no such file or directory: ${path}`);
+    return [...entries.values()];
+  };
+  const write = async (path: string, contents: string) => {
+    if (options.holdWrite) await options.holdWrite();
+    if (options.writeFails) throw options.writeFails;
+    written[path] = contents;
+  };
   const fs = {
     appDataDir: vi.fn(async () => "/app-data"),
     homeDir: vi.fn(async () => "/home/tester"),
-    readDir: vi.fn(async (path: string) =>
-      path.endsWith("projects")
+    readDir: vi.fn(async (path: string) => {
+      if (path === "/app-data/archive" || path.startsWith("/app-data/archive/")) {
+        return archiveEntriesOf(path);
+      }
+      return path.endsWith("projects")
         ? [{ name: "-repo-demo", is_dir: true, is_file: false }]
-        : Object.keys(sourceFiles).map((name) => ({ name, is_dir: false, is_file: true }))
-    ),
+        : Object.keys(sourceFiles).map((name) => ({ name, is_dir: false, is_file: true }));
+    }),
     readHead: vi.fn(async () => ""),
-    stat: vi.fn(async () => ({ is_file: true, size: 5, mtime_ms: 1000 })),
+    stat: vi.fn(async (path: string) => {
+      if (path.startsWith("/app-data/")) {
+        const contents = written[path];
+        if (contents === undefined) throw new Error(`no such file or directory: ${path}`);
+        return { is_file: true, size: contents.length, mtime_ms: 1000 };
+      }
+      return { is_file: true, size: 5, mtime_ms: 1000 };
+    }),
     readText: vi.fn(async (path: string) => {
       const name = path.split("/").pop() ?? "";
       if (name in sourceFiles) {
@@ -73,8 +110,10 @@ function createBridges(options: BridgeOptions = {}) {
       throw new Error(`no such file or directory: ${path}`);
     }),
     writeText: vi.fn(async (path: string, contents: string) => {
-      if (options.writeFails) throw options.writeFails;
-      written[path] = contents;
+      await write(path, contents);
+    }),
+    writeTextAtomic: vi.fn(async (path: string, contents: string) => {
+      await write(path, contents);
     })
   };
   const archiveBundle = {
@@ -1452,5 +1491,227 @@ describe("模型定价 · 单价显示精度（Issue #487）", () => {
     expect(row?.textContent).toContain("$0.01");
     expect(row?.textContent).toContain("$0.0028");
     expect(row?.textContent).not.toMatch(/\$0\.00(?![0-9])/);
+  });
+});
+
+describe("本地数据（Issue #510）", () => {
+  const APP_DATA = "/app-data";
+  const PROJECTION = `${APP_DATA}/claude-projection-cache-v1.json`;
+  const CODEX = `${APP_DATA}/codex-parse-cache-v1.json`;
+  const META = `${APP_DATA}/meta-cache-v6.json`;
+  const ARCHIVE = `${APP_DATA}/archive`;
+
+  function localRow(id: "projection" | "codex" | "meta" | "archive"): HTMLElement {
+    const probe = id === "archive" ? "local-data-archive" : `local-data-cache-${id}`;
+    const node = document.querySelector<HTMLElement>(`[data-probe="${probe}"]`);
+    if (!node) throw new Error(`找不到本地数据行 ${probe}`);
+    return node;
+  }
+
+  function localSection(): HTMLElement {
+    const heading = screen.getByRole("heading", { name: "本地数据", level: 4 });
+    const section = heading.closest("section");
+    if (!section) throw new Error("找不到本地数据小节");
+    return section;
+  }
+
+  test("显示三个缓存的真实占用与归档的文件数 / 字节数，归档没有清理按钮", async () => {
+    const { bridges } = createBridges({
+      preWritten: {
+        [PROJECTION]: "p".repeat(2048),
+        [META]: "m".repeat(1536),
+        [`${ARCHIVE}/-repo-demo/a.jsonl`]: "a".repeat(1024),
+        [`${ARCHIVE}/-repo-demo/b.jsonl`]: "b".repeat(512)
+      }
+    });
+    renderPanel(bridges);
+
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("2.0 KB")).toBeInTheDocument()
+    );
+    expect(within(localRow("codex")).getByText("不存在")).toBeInTheDocument();
+    expect(within(localRow("meta")).getByText("1.5 KB")).toBeInTheDocument();
+    expect(within(localRow("archive")).getByText("2 个文件 · 1.5 KB")).toBeInTheDocument();
+
+    // 名称与文件名都在，但界面不显示应用数据目录的绝对路径。
+    expect(within(localRow("projection")).getByText("会话投影缓存")).toBeInTheDocument();
+    expect(
+      within(localRow("projection")).getByText("claude-projection-cache-v1.json")
+    ).toBeInTheDocument();
+    expect(within(localSection()).queryByText(/\/app-data/)).toBeNull();
+
+    // 只读小节说明与三条「清理」按钮；归档行没有任何按钮。
+    expect(within(localSection()).getByText(/缓存是可再生的/)).toBeInTheDocument();
+    expect(within(localSection()).getByText(/不动原始日志与归档副本/)).toBeInTheDocument();
+    expect(within(localSection()).getAllByRole("button", { name: "清理" })).toHaveLength(3);
+    expect(within(localRow("archive")).queryByRole("button")).toBeNull();
+    expect(localSection().textContent).toContain("归档副本不会在这里删除");
+  });
+
+  test("空态：三个缓存都不存在，归档尚未归档", async () => {
+    renderPanel(createBridges().bridges);
+
+    await waitFor(() => {
+      for (const id of ["projection", "codex", "meta"] as const) {
+        expect(within(localRow(id)).getByText("不存在")).toBeInTheDocument();
+      }
+    });
+    expect(within(localRow("archive")).getByText("尚未归档")).toBeInTheDocument();
+  });
+
+  test("清理要二次确认：取消不写盘；确认后写回合法空缓存、占用变为不存在并给状态；重开面板保持", async () => {
+    const user = userEvent.setup();
+    const seed = "p".repeat(2048);
+    const { bridges, written } = createBridges({
+      preWritten: {
+        [PROJECTION]: seed,
+        [`${ARCHIVE}/-repo-demo/keep.jsonl`]: "k".repeat(1024)
+      }
+    });
+    const view = renderPanel(bridges);
+
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("2.0 KB")).toBeInTheDocument()
+    );
+    const row = localRow("projection");
+    await user.click(within(row).getByRole("button", { name: "清理" }));
+
+    expect(within(row).getByText("确认清理？")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "确认" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "取消" })).toBeInTheDocument();
+    // 二次确认前什么也没写。
+    expect(written[PROJECTION]).toBe(seed);
+
+    // 取消：恢复原状，仍是「清理」。
+    await user.click(within(row).getByRole("button", { name: "取消" }));
+    expect(within(row).queryByText("确认清理？")).toBeNull();
+    expect(within(row).getByRole("button", { name: "清理" })).toBeInTheDocument();
+    expect(written[PROJECTION]).toBe(seed);
+
+    // 键盘 Esc 也取消，不触发任何写盘。
+    await user.click(within(row).getByRole("button", { name: "清理" }));
+    await user.keyboard("{Escape}");
+    expect(within(row).queryByText("确认清理？")).toBeNull();
+    expect(written[PROJECTION]).toBe(seed);
+
+    await user.click(within(row).getByRole("button", { name: "清理" }));
+    await user.click(within(row).getByRole("button", { name: "确认" }));
+
+    await waitFor(() => expect(within(row).getByText("不存在")).toBeInTheDocument());
+    expect(JSON.parse(written[PROJECTION]!)).toEqual({ version: 1, entries: {} });
+    const status = within(localSection()).getByRole("status");
+    expect(status).toHaveTextContent("已清理「会话投影缓存」");
+    // 归档完全不动。
+    expect(within(localRow("archive")).getByText("1 个文件 · 1.0 KB")).toBeInTheDocument();
+    expect(written[`${ARCHIVE}/-repo-demo/keep.jsonl`]).toBe("k".repeat(1024));
+
+    // 重开面板：投影仍是不存在，归档仍在。
+    view.unmount();
+    renderPanel(bridges);
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("不存在")).toBeInTheDocument()
+    );
+    expect(within(localRow("archive")).getByText("1 个文件 · 1.0 KB")).toBeInTheDocument();
+  });
+
+  test("清理三个缓存各自写回对应版本的空结构", async () => {
+    const user = userEvent.setup();
+    const { bridges, written } = createBridges({
+      preWritten: {
+        [PROJECTION]: "p".repeat(2048),
+        [CODEX]: "c".repeat(1024),
+        [META]: "m".repeat(1536)
+      }
+    });
+    renderPanel(bridges);
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("2.0 KB")).toBeInTheDocument()
+    );
+
+    for (const [id, label] of [
+      ["projection", "会话投影缓存"],
+      ["codex", "Codex 解析缓存"],
+      ["meta", "元数据缓存"]
+    ] as const) {
+      const row = localRow(id);
+      await user.click(within(row).getByRole("button", { name: "清理" }));
+      await user.click(within(row).getByRole("button", { name: "确认" }));
+      await waitFor(() => expect(within(row).getByText("不存在")).toBeInTheDocument());
+      expect(within(localSection()).getByRole("status")).toHaveTextContent(label);
+    }
+
+    expect(JSON.parse(written[PROJECTION]!)).toEqual({ version: 1, entries: {} });
+    expect(JSON.parse(written[CODEX]!)).toEqual({ version: 1, entries: {} });
+    const meta = JSON.parse(written[META]!) as {
+      version: number;
+      generatedAt: string;
+      entries: Record<string, unknown>;
+    };
+    expect(meta.version).toBe(6);
+    expect(meta.entries).toEqual({});
+    expect(typeof meta.generatedAt).toBe("string");
+  });
+
+  test("清理进行中禁用确认与取消", async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { bridges } = createBridges({
+      preWritten: { [PROJECTION]: "p".repeat(2048) },
+      holdWrite: () => gate
+    });
+    renderPanel(bridges);
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("2.0 KB")).toBeInTheDocument()
+    );
+
+    const row = localRow("projection");
+    await user.click(within(row).getByRole("button", { name: "清理" }));
+    await user.click(within(row).getByRole("button", { name: "确认" }));
+
+    const busyConfirm = within(row).getByRole("button", { name: "清理中…" });
+    expect(busyConfirm).toBeDisabled();
+    expect(busyConfirm).toHaveAttribute("aria-busy", "true");
+    expect(within(row).getByRole("button", { name: "取消" })).toBeDisabled();
+    // 其他行的清理按钮也暂时禁用，避免并发写。
+    expect(within(localRow("codex")).getByRole("button", { name: "清理" })).toBeDisabled();
+
+    release();
+    await waitFor(() => expect(within(row).getByText("不存在")).toBeInTheDocument());
+    expect(within(localSection()).getByRole("status")).toHaveTextContent("已清理");
+  });
+
+  test("写盘失败：就地 role=alert 可读报错，占用保留，不显示成功状态", async () => {
+    const user = userEvent.setup();
+    const { bridges, written } = createBridges({
+      preWritten: {
+        [PROJECTION]: "p".repeat(2048),
+        [`${ARCHIVE}/-repo-demo/keep.jsonl`]: "k".repeat(1024)
+      },
+      writeFails: new Error("EACCES: permission denied, open '/app-data/private'")
+    });
+    renderPanel(bridges);
+    await waitFor(() =>
+      expect(within(localRow("projection")).getByText("2.0 KB")).toBeInTheDocument()
+    );
+
+    const row = localRow("projection");
+    await user.click(within(row).getByRole("button", { name: "清理" }));
+    await user.click(within(row).getByRole("button", { name: "确认" }));
+
+    const alert = await within(localSection()).findByRole("alert");
+    expect(alert).toHaveTextContent("失败");
+    expect(alert).toHaveTextContent("权限");
+    // 错误信息不得把本机绝对路径或底层错误原文甩到界面。
+    expect(alert.textContent).not.toContain("/app-data");
+    expect(alert.textContent).not.toContain("private");
+    expect(within(localSection()).queryByRole("status")).toBeNull();
+    expect(within(row).getByText("2.0 KB")).toBeInTheDocument();
+    expect(written[PROJECTION]).toBe("p".repeat(2048));
+    // 失败后回到可再次尝试的「清理」。
+    expect(within(row).getByRole("button", { name: "清理" })).toBeEnabled();
+    expect(within(localRow("archive")).getByText("1 个文件 · 1.0 KB")).toBeInTheDocument();
   });
 });

@@ -46,8 +46,10 @@ export type MetadataCacheEntry = {
   facts?: SessionFacts;
 };
 
+export const METADATA_CACHE_VERSION = 6 as const;
+
 export type MetadataCache = {
-  version: 6;
+  version: typeof METADATA_CACHE_VERSION;
   generatedAt: number;
   entries: Record<string, MetadataCacheEntry>;
 };
@@ -120,8 +122,8 @@ function normalizeSessionMetadata(value: unknown, projectLabel: string): Session
  * 比猜测旧条目是否仍然成立更安全。
  */
 export function normalizeMetadataCache(value: unknown, generatedAt = Date.now()): MetadataCache {
-  if (!isRecord(value) || value.version !== 6 || !isRecord(value.entries)) {
-    return { version: 6, generatedAt, entries: {} };
+  if (!isRecord(value) || value.version !== METADATA_CACHE_VERSION || !isRecord(value.entries)) {
+    return { version: METADATA_CACHE_VERSION, generatedAt, entries: {} };
   }
 
   const entries: Record<string, MetadataCacheEntry> = {};
@@ -140,7 +142,7 @@ export function normalizeMetadataCache(value: unknown, generatedAt = Date.now())
     };
   }
 
-  return { version: 6, generatedAt, entries };
+  return { version: METADATA_CACHE_VERSION, generatedAt, entries };
 }
 
 export function toSessionMeta(path: string, entry: MetadataCacheEntry): SessionMeta {

@@ -24,7 +24,8 @@ import {
  * v5 → v6：解析层开始消费 `cost-state`（Issue #422 成本口径分层）。
  * 文件名跟着版本走——旧文件留在磁盘上不会被读，回滚版本时也还能命中旧缓存。
  */
-const CACHE_NAME = "meta-cache-v6.json";
+export const METADATA_CACHE_FILE = "meta-cache-v6.json";
+const CACHE_NAME = METADATA_CACHE_FILE;
 const METADATA_BATCH_SIZE = 16;
 
 export type MetadataScanProgress = {
