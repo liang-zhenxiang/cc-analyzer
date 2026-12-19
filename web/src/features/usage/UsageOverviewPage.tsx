@@ -34,6 +34,8 @@ import { FlowDiagramPanel } from "./FlowDiagramPanel";
 import { ModelSeesawPanel } from "./ModelSeesawPanel";
 import { ChroniclePanel } from "./ChroniclePanel";
 import { buildChronicle, buildChronicleMarkdown } from "./chronicle";
+import { MonthlyReportSection } from "./MonthlyReportSection";
+import { useMonthlyReportArchive } from "./useMonthlyReportArchive";
 import {
   chronicleCardFileName,
   chronicleCardLayout,
@@ -455,6 +457,14 @@ export function UsageOverviewPage({
   // 报告落款要写版本号；取不到就留空（宁可少一行信息，也不写一个假版本）。
   const [appVersion, setAppVersion] = useState("");
   const bridges = useBridges();
+  // 月度报告自动归档（Issue #512）：扫描与正文回填都完成后运行一次，
+  // 每月只自动写一次（文件已存在跳过），失败静默、不阻塞任何页面状态。
+  useMonthlyReportArchive({
+    fs: bridges.fs,
+    inputs,
+    scanning,
+    hydrating
+  });
   const { notify } = useNotifications();
   // 计费读数的唯一实例：计费卡与「导出快照」共用同一份 `now` 与同一批窗口
   // 数学（Issue #174），同屏与文件里不可能各算一套。
@@ -1494,6 +1504,7 @@ export function UsageOverviewPage({
            对它不生效，摆一个不起作用的控件比缺一个控件更坏。 */
         <Suspense fallback={<ViewFallback />}>
           <AnnualReportPanel inputs={inputs} onDrillMonth={handleDrillMonth} />
+          <MonthlyReportSection bridges={bridges} inputs={inputs} />
         </Suspense>
       ) : view === "lab" ? (
         /* 数据实验室（Round FF）：同一份窗口化 inputs 的十种看法。区间控件在这

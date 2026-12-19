@@ -21,6 +21,7 @@ import {
   resetAlertThresholdForTest
 } from "../usage/alertSettings";
 import { TRAY_ENABLED_KEY, TRAY_SOURCE_KEY } from "../usage/useTrayReadout";
+import { MONTHLY_REPORT_AUTO_KEY } from "../usage/monthlyReportArchive";
 import {
   CUSTOM_PRICING_STORAGE_KEY,
   __reloadCustomPricingForTest,
@@ -1713,5 +1714,52 @@ describe("本地数据（Issue #510）", () => {
     // 失败后回到可再次尝试的「清理」。
     expect(within(row).getByRole("button", { name: "清理" })).toBeEnabled();
     expect(within(localRow("archive")).getByText("1 个文件 · 1.0 KB")).toBeInTheDocument();
+  });
+});
+
+describe("月度报告自动归档 section", () => {
+  test("默认开、说明写清归档位置与隐私边界，且是 checkbox", () => {
+    renderPanel(createBridges().bridges);
+
+    const toggle = screen.getByRole("checkbox", { name: "月度报告自动归档" });
+    expect(toggle).toBeChecked();
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    const field = toggle.closest("label");
+    expect(field?.textContent).toContain("每月首次打开用量页时为上月生成 Markdown 报告");
+    expect(field?.textContent).toContain("应用数据目录");
+    expect(field?.textContent).toContain("不上传");
+    expect(field?.textContent).toContain("不弹通知");
+    expect(field?.textContent).toContain("不会删除旧报告");
+    expect(screen.getByRole("heading", { name: "月度报告归档", level: 4 })).toBeInTheDocument();
+  });
+
+  test("关闭后写入 localStorage；重新打开时保持关闭", async () => {
+    const user = userEvent.setup();
+    const { bridges } = createBridges();
+    const first = renderPanel(bridges);
+
+    const toggle = screen.getByRole("checkbox", { name: "月度报告自动归档" });
+    await user.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(localStorage.getItem(MONTHLY_REPORT_AUTO_KEY)).toBe("false");
+
+    first.unmount();
+    renderPanel(bridges);
+    const reopened = screen.getByRole("checkbox", { name: "月度报告自动归档" });
+    expect(reopened).not.toBeChecked();
+  });
+
+  test("存储里是关闭值时初始为未勾选，重新勾选后持久化为 true", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(MONTHLY_REPORT_AUTO_KEY, "0");
+    renderPanel(createBridges().bridges);
+
+    const toggle = screen.getByRole("checkbox", { name: "月度报告自动归档" });
+    expect(toggle).not.toBeChecked();
+
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(localStorage.getItem(MONTHLY_REPORT_AUTO_KEY)).toBe("true");
   });
 });
