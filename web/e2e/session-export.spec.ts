@@ -69,7 +69,9 @@ const SESSION_FIELDS = [
   "pricingAsOf",
   "messages",
   "toolCalls",
-  "source"
+  "source",
+  "note",
+  "tags"
 ];
 
 /** 与 `SESSION_EXPORT_CSV_COLUMNS` 同序；同样写死。 */
@@ -88,7 +90,9 @@ const SESSION_CSV_COLUMNS = [
   "pricingAsOf",
   "messages",
   "toolCalls",
-  "source"
+  "source",
+  "note",
+  "tags"
 ];
 
 test.describe("会话数据导出 · JSON", () => {
@@ -147,6 +151,9 @@ test.describe("会话数据导出 · JSON", () => {
       expect(session.pricingAsOf).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       // 来源字段（Issue #447）：只允许这两个值，旧输入按 claude 写出。
       expect(["claude", "codex"]).toContain(session.source);
+      // 备注与标签（Issue #514）：字段永远存在，无备注时为默认值。
+      expect(typeof session.note).toBe("string");
+      expect(Array.isArray(session.tags)).toBe(true);
     }
 
     // 隐私：不出现本机绝对路径、日志文件名或工作目录。
@@ -194,7 +201,7 @@ test.describe("会话数据导出 · NDJSON", () => {
 test.describe("会话数据导出 · CSV", () => {
   test.use({ scenario: recentActivityScenario({ savePath: SAVED_CSV }) });
 
-  test("保存后落盘一份带 BOM、固定表头与 source 列的 CSV", async ({ page }) => {
+  test("保存后落盘一份带 BOM、固定表头与末尾 note/tags 列的 CSV", async ({ page }) => {
     await openUsageView(page);
     await openExportDialog(page);
 
@@ -219,9 +226,9 @@ test.describe("会话数据导出 · CSV", () => {
     expect(lines.length).toBeGreaterThan(1);
 
     for (const line of lines.slice(1)) {
-      // 列数不漂移，且来源只允许 claude / codex。
+      // 列数不漂移；来源只允许 claude / codex；末尾 note/tags 无值时是空单元格。
       expect(line.split(",")).toHaveLength(SESSION_CSV_COLUMNS.length);
-      expect(line).toMatch(/,(claude|codex)$/);
+      expect(line).toMatch(/,(claude|codex),,$/);
     }
 
     // 隐私：与实际来源无关，绝对路径与日志文件名一个都不许出现。

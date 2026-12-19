@@ -81,7 +81,7 @@ describe("SessionExportDialog（会话数据导出浮层）", () => {
 
     await user.click(screen.getByRole("tab", { name: "CSV" }));
 
-    expect(screen.getByText(/source 在最后一列/)).toBeInTheDocument();
+    expect(screen.getByText(/source 之后是 note 与 tags/)).toBeInTheDocument();
     expect(screen.getByText(/cc-analyzer-sessions-\d{4}-\d{2}-\d{2}\.csv/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "保存…" }));
@@ -98,7 +98,7 @@ describe("SessionExportDialog（会话数据导出浮层）", () => {
     expect(contents.startsWith("\uFEFF")).toBe(true);
     const lines = contents.slice(1).split("\r\n").filter((line) => line.length > 0);
     expect(lines).toHaveLength(1);
-    expect(lines[0]!.endsWith(",source")).toBe(true);
+    expect(lines[0]!.endsWith(",source,note,tags")).toBe(true);
     expect(onSaved).toHaveBeenCalledWith("csv");
   });
 

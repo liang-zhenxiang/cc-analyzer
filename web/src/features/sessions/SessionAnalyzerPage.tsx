@@ -4,6 +4,7 @@ import { useNotifications } from "../../app/NotificationProvider";
 import { useSessions } from "./useSessions";
 import { SessionList } from "./SessionList";
 import { SessionHeader } from "./SessionHeader";
+import { SessionNotesBar } from "./SessionNotesBar";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
@@ -625,6 +626,9 @@ export function SessionAnalyzerPage({
           restartCount={restartChains.get(selectedSession.path)}
         />
       ) : null}
+      {/* 备注与标签（Issue #514）：紧贴会话头下方的一条安静折叠行——
+          不进 SessionHeader，既有头部断言与窄窗布局不受影响。 */}
+      {selectedSession ? <SessionNotesBar path={selectedSession.path} /> : null}
       <div className={styles.body}>
         <SessionList
           sessions={sessions}
