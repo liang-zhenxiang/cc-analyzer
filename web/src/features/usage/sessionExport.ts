@@ -1,6 +1,7 @@
 import { formatProjectPath } from "../../lib/format";
 import { tokenTotalsOf } from "../sessions/tokenTotals";
 import type { SessionRecord } from "../sessions/types";
+import type { SessionNote, SessionNotesState } from "../sessions/sessionNotes";
 import {
   UNKNOWN_MODEL_LABEL,
   addLocalDays,
@@ -25,9 +26,11 @@ import { CSV_BOM, toCsv } from "./csvExport";
  * ## 隐私红线
  *
  * 导出物只含白名单里的聚合字段：**没有**消息原文、工具输入输出、日志路径、
- * 文件绝对路径。项目只写目录名（`formatProjectPath` 的 basename）。这个模块
- * 不读文件、不读时钟（`now` 由调用方传入），所以同一个输入必然产出逐字节
- * 相同的结构——测试才能把它当契约钉住。
+ * 文件绝对路径。项目只写目录名（`formatProjectPath` 的 basename）。Issue #514
+ * 起，会话对象末尾追加本机备注与标签文本（`note` / `tags`）——只导出用户写下的
+ * 文本，同样不导出会话正文；备注状态由调用方作为参数传入，本模块依然不读存储、
+ * 不读文件、不读时钟（`now` 由调用方传入），所以同一个输入必然产出逐字节相同
+ * 的结构——测试才能把它当契约钉住。
  *
  * ## 兼容承诺
  *
@@ -58,15 +61,17 @@ export const SESSION_EXPORT_FIELDS_V1 = [
   "pricingAsOf",
   "messages",
   "toolCalls",
-  "source"
+  "source",
+  "note",
+  "tags"
 ] as const;
 
 export type SessionExportField = (typeof SESSION_EXPORT_FIELDS_V1)[number];
 
 /**
- * CSV 的扁平列（Issue #451）。与 `SESSION_EXPORT_FIELDS_V1` 一一对应，只把两个
- * 嵌套字段拆开：`tokens` 拆成四列，`models` 用 `;` 连接成一行。`source` 仍然
- * 是**最后一列**，与 JSON 里位于字段表尾部保持一致。
+ * CSV 的扁平列（Issue #451、#514）。与 `SESSION_EXPORT_FIELDS_V1` 一一对应，只把两个
+ * 嵌套字段拆开：`tokens` 拆成四列，`models` 用 `;` 连接成一行，`tags` 同样用
+ * `;` 连接。`note` / `tags` 是末尾两列（Issue #514 追加）；`source` 的位置不挪动。
  *
  * 列序就是文件里的列序：脚本按下标取列，因此它和 JSON 字段表一样是契约，
  * 发布后只允许在尾部追加。`sessionExport.test.ts` 与 `docs/SESSION_EXPORT.md`
@@ -87,7 +92,9 @@ export const SESSION_EXPORT_CSV_COLUMNS = [
   "pricingAsOf",
   "messages",
   "toolCalls",
-  "source"
+  "source",
+  "note",
+  "tags"
 ] as const;
 
 /** 四类 token 计数，与 `UsageTotals` 同口径，但只出这四个字段。 */
@@ -124,7 +131,23 @@ export type SessionExportSession = {
    * 不需要改，读方永远能拿到一个明确值。
    */
   source: UsageSource;
+  /**
+   * 本机会话备注文本（Issue #514）；没有备注时是空字符串。只含用户写的文本，
+   * 不含会话正文。
+   */
+  note: string;
+  /** 本机会话标签（Issue #514）；没有标签时是空数组。 */
+  tags: string[];
 };
+
+/**
+ * 备注来源：`SessionNotesState`（`{ notes }`）、裸的 `Record<path, SessionNote>`
+ * 或 `Map` 都接受。导出只按 `input.session.path` 查文本，绝不会把路径写出去。
+ */
+export type SessionExportNotes =
+  | SessionNotesState
+  | Readonly<Record<string, SessionNote>>
+  | ReadonlyMap<string, SessionNote>;
 
 export type SessionExportRange = {
   /** 窗口长度（自然日）。 */
@@ -265,10 +288,43 @@ function toolCallsOf(
   return tools;
 }
 
+/**
+ * 按会话路径取本机备注与标签。输入可能是 `{ notes }` 状态、裸映射或 `Map`；
+ * 缺省一律返回空值。返回的 `tags` 是新数组，调用方不会共享存储里的引用。
+ */
+function exportNoteOf(
+  notes: SessionExportNotes | null | undefined,
+  path: string | undefined
+): { note: string; tags: string[] } {
+  if (!notes || typeof path !== "string" || path === "") return { note: "", tags: [] };
+  let entry: SessionNote | undefined;
+  if (notes instanceof Map) {
+    entry = (notes as ReadonlyMap<string, SessionNote>).get(path);
+  } else if (
+    typeof notes === "object" &&
+    Object.prototype.hasOwnProperty.call(notes, "notes")
+  ) {
+    const map = (notes as SessionNotesState).notes;
+    if (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, path)) {
+      entry = map[path];
+    }
+  } else if (Object.prototype.hasOwnProperty.call(notes, path)) {
+    entry = (notes as Readonly<Record<string, SessionNote>>)[path];
+  }
+  if (!entry) return { note: "", tags: [] };
+  return {
+    note: typeof entry.note === "string" ? entry.note : "",
+    tags: Array.isArray(entry.tags)
+      ? entry.tags.filter((tag): tag is string => typeof tag === "string")
+      : []
+  };
+}
+
 function sessionOf(
   input: UsageSessionInput,
   records: readonly SessionRecord[],
-  startTs: number
+  startTs: number,
+  notes: SessionExportNotes | null | undefined
 ): SessionExportSession {
   let startedAt = Number.POSITIVE_INFINITY;
   let endedAt = Number.NEGATIVE_INFINITY;
@@ -278,6 +334,7 @@ function sessionOf(
   }
 
   const totals = tokenTotalsOf(records);
+  const noteInfo = exportNoteOf(notes, input.session?.path);
 
   return {
     sessionId: sessionIdOf(input),
@@ -298,7 +355,9 @@ function sessionOf(
     pricingAsOf: PRICING_AS_OF,
     messages: messagesOf(records),
     toolCalls: toolCallsOf(input, records, startTs),
-    source: input.source ?? "claude"
+    source: input.source ?? "claude",
+    note: noteInfo.note,
+    tags: noteInfo.tags
   };
 }
 
@@ -309,7 +368,8 @@ function sessionOf(
 export function buildSessionExport(
   inputs: readonly UsageSessionInput[],
   days: number,
-  now: number
+  now: number,
+  notes?: SessionExportNotes | null
 ): SessionExport {
   const windowDays = Math.max(1, Math.floor(days));
   const todayStart = dayStartOf(now);
@@ -319,7 +379,7 @@ export function buildSessionExport(
   for (const input of inputs) {
     const records = input.records.filter((record) => record.timestamp >= startTs);
     if (records.length === 0) continue;
-    sessions.push(sessionOf(input, records, startTs));
+    sessions.push(sessionOf(input, records, startTs, notes));
   }
 
   // 只列本次导出里真的出现过的模型；模型 id 的排序用代码单元序，跨机器、
@@ -368,8 +428,10 @@ export function toNdjson(data: SessionExport): string {
  *    第一行就当数据会错位，元数据只属于 JSON 形式；
  * ② `durationMs` / `costUsd` 的 `null` 写成**空单元格**（不是 0，也不是字面量
  *    `"null"`）：CSV 没有 null 类型，空是唯一不撒谎的写法；
- * ③ `models` 用 `;` 连接——模型 id 不含分号，逗号留给字段分隔；
+ * ③ `models` 用 `;` 连接——模型 id 不含分号，逗号留给字段分隔；`tags` 同样用
+ *    `;` 连接（Issue #514），无标签时是空单元格；
  * ④ 所有字段都过 `toCsv` 的 RFC 4180 转义（含中文与换行的字段会被引号包住）。
+ *    `note` / `tags` 也走同一条 `guardFormula` 公式注入防护。
  *
  * BOM 只在文件里，调用方若把内容放进剪贴板应自行去掉（与记录 CSV 同一约定）。
  */
@@ -389,7 +451,9 @@ export function sessionExportCsvText(data: SessionExport): string {
     session.pricingAsOf,
     session.messages,
     session.toolCalls,
-    session.source
+    session.source,
+    session.note,
+    session.tags.join(";")
   ]);
   return CSV_BOM + toCsv(SESSION_EXPORT_CSV_COLUMNS, rows);
 }

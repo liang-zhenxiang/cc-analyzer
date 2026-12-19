@@ -7,6 +7,7 @@ import { SessionList } from "./SessionList";
 import type { SessionMeta } from "./metadataCache";
 import { parseJsonlText } from "./parseJsonl";
 import { buildBleedReport } from "./bleedModel";
+import { resetSessionNotesForTest, setSessionNote } from "./sessionNotes";
 import styles from "./SessionList.module.css";
 
 const sessions: SessionMeta[] = [
@@ -45,6 +46,7 @@ function renderList(onSelect = vi.fn()) {
 
 beforeEach(() => {
   window.localStorage.clear();
+  resetSessionNotesForTest();
 });
 
 test("filters sessions by id and directory", async () => {
@@ -1247,4 +1249,122 @@ test("I8：预览超过 80 码位时截断，title 带截断后的全文", () =>
   const text = preview?.getAttribute("title") ?? "";
   expect(Array.from(text).length).toBe(81); // 80 码位 + 省略号
   expect(text.endsWith("…")).toBe(true);
+});
+
+/* ---------- Issue #514：会话备注与标签 ---------- */
+
+test("备注与标签搜索：大小写不敏感地匹配备注文本与标签，仍按既有分组展示", async () => {
+  const user = userEvent.setup();
+  setSessionNote(sessions[0].path, {
+    note: "排查 Deploy 回归",
+    tags: ["Regression", "重要"]
+  });
+  renderList();
+
+  const search = screen.getByPlaceholderText("搜会话 ID 或目录…");
+  // 备注文本命中（大小写不敏感）。
+  await user.type(search, "deploy");
+  expect(screen.getByRole("button", { name: /project-a/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /project-b/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /更早/ })).toBeInTheDocument();
+
+  // 标签命中（大小写不敏感）。
+  await user.clear(search);
+  await user.type(search, "REGRESSION");
+  expect(screen.getByRole("button", { name: /project-a/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /project-b/ })).toBeNull();
+
+  // 无匹配时照旧给空态。
+  await user.clear(search);
+  await user.type(search, "no-such-note");
+  expect(screen.getByText("没有匹配的会话")).toBeInTheDocument();
+});
+
+test("按标签筛选：控件列出当前会话标签，与搜索取交集；无标签时不渲染控件", async () => {
+  const user = userEvent.setup();
+  const { rerender } = renderList();
+
+  // 没有任何标签时整控件不渲染。
+  expect(screen.queryByRole("combobox", { name: "标签" })).toBeNull();
+  expect(document.querySelector('[data-probe="session-tag-filter"]')).toBeNull();
+
+  setSessionNote(sessions[0].path, { note: "A", tags: ["回归", "重要"] });
+  setSessionNote(sessions[1].path, { note: "B", tags: ["回归"] });
+  // 已不在列表里的会话标签不应进入下拉。
+  setSessionNote("/repo/ghost.jsonl", { note: "", tags: ["幽灵"] });
+  rerender(
+    <SessionList
+      sessions={sessions}
+      selected={null}
+      loading={false}
+      error={null}
+      onSelect={() => undefined}
+      onRefresh={() => undefined}
+    />
+  );
+
+  const select = screen.getByRole("combobox", { name: "标签" });
+  expect(
+    within(select)
+      .getAllByRole("option")
+      .map((option) => option.textContent)
+  ).toEqual(["全部标签", "回归", "重要"]);
+
+  await user.selectOptions(select, "重要");
+  expect(screen.getByRole("button", { name: /project-a/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /project-b/ })).toBeNull();
+
+  // 与搜索取交集：标签「回归」+ 搜索 B 只剩 project-b。
+  await user.selectOptions(select, "回归");
+  expect(screen.getByRole("button", { name: /project-a/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /project-b/ })).toBeInTheDocument();
+  await user.type(screen.getByPlaceholderText("搜会话 ID 或目录…"), "project-b");
+  expect(screen.queryByRole("button", { name: /project-a/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /project-b/ })).toBeInTheDocument();
+
+  // 切回全部标签后搜索仍生效。
+  await user.selectOptions(select, "");
+  expect(screen.queryByRole("button", { name: /project-a/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /project-b/ })).toBeInTheDocument();
+});
+
+test("行内指示：最多 2 枚标签 + +N 与「有备注」标记，完整内容进 title，且不新增行", () => {
+  setSessionNote(sessions[0].path, {
+    note: "这条备注不直接铺在列表里",
+    tags: ["一", "二", "三", "四"]
+  });
+  setSessionNote(sessions[1].path, { note: "", tags: ["只有标签"] });
+  const { container } = renderList();
+
+  const hints = container.querySelectorAll<HTMLElement>('[data-probe="session-note-hint"]');
+  expect(hints).toHaveLength(2);
+
+  const firstHint = screen.getByRole("button", { name: /project-a/ }).querySelector<HTMLElement>(
+    '[data-probe="session-note-hint"]'
+  )!;
+  expect(firstHint.textContent).toBe("一+3");
+  expect(firstHint.querySelector('[aria-label="有备注"]')).not.toBeNull();
+  expect(firstHint.getAttribute("title")).toBe(
+    "标签：一、二、三、四\n备注：这条备注不直接铺在列表里"
+  );
+  // 备注正文不直接铺在列表行里（只进 title）。
+  expect(firstHint.textContent).not.toContain("这条备注不直接铺在列表里");
+
+  const secondHint = screen.getByRole("button", { name: /project-b/ }).querySelector<HTMLElement>(
+    '[data-probe="session-note-hint"]'
+  )!;
+  expect(secondHint.textContent).toBe("只有标签");
+  expect(secondHint.querySelector('[aria-label="有备注"]')).toBeNull();
+  expect(secondHint.getAttribute("title")).toBe("标签：只有标签");
+
+  // 指示内联在标题行里，不是行的直接 grid 子元素——72px 行高契约不变。
+  const row = firstHint.closest(`.${styles.sessionButton}`)!;
+  expect(row.children[0].classList.contains(styles.titleLine)).toBe(true);
+  expect(Array.from(row.children)).not.toContain(firstHint);
+  expect(container.querySelectorAll(`.${styles.sessionRow}`)).toHaveLength(2);
+});
+
+test("没有备注与标签时行内不渲染任何指示", () => {
+  renderList();
+  expect(document.querySelector('[data-probe="session-note-hint"]')).toBeNull();
 });
