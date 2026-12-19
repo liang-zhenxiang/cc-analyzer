@@ -12,6 +12,7 @@ import { SessionQueryBar } from "./SessionQueryBar";
 import { matchesSessionFacts, type SessionQuery } from "../usage/sessionQuery";
 import { sortSessions, type SessionSortKey } from "./sessionSort";
 import { PinButton } from "./PinButton";
+import { allSessionTags, useSessionNotes, type SessionNote } from "./sessionNotes";
 import {
   PINNED_STORAGE_KEY,
   parsePinnedPaths,
@@ -231,6 +232,9 @@ export function SessionList({
   onRefresh: () => void;
 }) {
   const [search, setSearch] = useState("");
+  // 标签筛选只在本次会话内有效（与 G2 条件同款）；无可用标签时控件不渲染。
+  const [tagFilter, setTagFilter] = useState("");
+  const { notes: notesByPath } = useSessionNotes();
   // G2 条件只在本次会话内有效：它们描述「我现在想找什么」，不是长期偏好。
   const [query, setQuery] = useState<SessionQuery>({});
   const [view, setView] = useState<ViewMode>(readStoredView);
@@ -299,17 +303,32 @@ export function SessionList({
 
   const queryActive = activeConditions(query);
 
+  // 当前会话列表里出现过的标签（只统计列表内的路径，已删除会话的残留标签不进下拉）。
+  const availableTags = useMemo(
+    () => allSessionTags(notesByPath, sessions.map((session) => session.path)),
+    [notesByPath, sessions]
+  );
+
+  useEffect(() => {
+    if (tagFilter !== "" && !availableTags.includes(tagFilter)) setTagFilter("");
+  }, [availableTags, tagFilter]);
+
   const filtered = useMemo(() => {
     const needle = search.toLowerCase().trim();
     return sessions
       .filter((session) => {
-        if (
-          needle &&
-          !session.path.toLowerCase().includes(needle) &&
-          !(session.sessionId ?? "").toLowerCase().includes(needle) &&
-          !(session.cwd ?? "").toLowerCase().includes(needle)
-        ) {
-          return false;
+        const note = notesByPath[session.path];
+        if (tagFilter !== "" && !(note?.tags.includes(tagFilter) ?? false)) return false;
+        if (needle) {
+          const matchesSession =
+            session.path.toLowerCase().includes(needle) ||
+            (session.sessionId ?? "").toLowerCase().includes(needle) ||
+            (session.cwd ?? "").toLowerCase().includes(needle);
+          const matchesNote =
+            note !== undefined &&
+            (note.note.toLowerCase().includes(needle) ||
+              note.tags.some((tag) => tag.toLowerCase().includes(needle)));
+          if (!matchesSession && !matchesNote) return false;
         }
         // 没有条件时，未索引会话照常显示（它只是还不能被筛）；有条件时，
         // 没有事实就没有证据——不参与，也不假装它不匹配。
@@ -318,7 +337,7 @@ export function SessionList({
         return matchesSessionFacts({ projectLabel: session.projectLabel, facts: session.facts }, query);
       })
       .sort(compareSessions);
-  }, [sessions, search, query, queryActive]);
+  }, [sessions, search, query, queryActive, notesByPath, tagFilter]);
 
   // 置顶只是把已排序的结果稳定地提到最前；两种视图（时间线/项目）都先
   // 在置顶组里出现，再从各自的剩余会话里分组。置顶组内也按所选维度排
@@ -449,7 +468,7 @@ export function SessionList({
   useEffect(() => {
     setScrollTop(0);
     if (containerRef.current) containerRef.current.scrollTop = 0;
-  }, [search, view]);
+  }, [search, view, tagFilter]);
 
   return (
     <aside className={styles.sidebar} aria-label="会话列表">
@@ -500,6 +519,29 @@ export function SessionList({
           ))}
         </select>
       </div>
+      {/* 按标签筛选（Issue #514）：只在当前会话里出现过标签时渲染；
+          与搜索框、G2 条件取交集。native select 自带键盘与读屏语义。 */}
+      {availableTags.length > 0 ? (
+        <div className={styles.sortField} data-probe="session-tag-filter">
+          <span className={styles.sortLabel} id="session-tag-filter-label">
+            标签
+          </span>
+          <select
+            className={styles.sortSelect}
+            aria-labelledby="session-tag-filter-label"
+            data-probe="session-tag-filter-select"
+            value={tagFilter}
+            onChange={(event) => setTagFilter(event.target.value)}
+          >
+            <option value="">全部标签</option>
+            {availableTags.map((tag) => (
+              <option key={tag} value={tag}>
+                {tag}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       {sortHintVisible ? (
         <p className={styles.sortHint}>{`这批会话还没有${
           SORT_ITEMS.find((item) => item.value === sortBy)?.label.replace(/最[多长]$/, "") ?? "该维度"
@@ -578,6 +620,7 @@ export function SessionList({
                 selected={selected?.path === row.session.path}
                 bleedCount={bleedCounts?.get(row.session.path)}
                 pinned={pinned.has(row.session.path)}
+                note={notesByPath[row.session.path]}
                 onTogglePin={togglePin}
                 onSelect={onSelect}
                 onOpenBleed={onOpenBleed}
@@ -610,11 +653,20 @@ function previewDistinctFromTitle(session: SessionMeta) {
   return preview;
 }
 
+/** 行内备注指示的完整文案（title）：标签全部列出，备注全文换行附后。 */
+function noteHintTitle(note: SessionNote): string {
+  const parts: string[] = [];
+  if (note.tags.length > 0) parts.push(`标签：${note.tags.join("、")}`);
+  if (note.note !== "") parts.push(`备注：${note.note}`);
+  return parts.join("\n");
+}
+
 function SessionButton({
   session,
   selected,
   bleedCount,
   pinned,
+  note,
   onTogglePin,
   onSelect,
   onOpenBleed
@@ -625,6 +677,8 @@ function SessionButton({
   bleedCount: number | undefined;
   /** 是否已置顶；决定图钉实心与 `aria-pressed`。 */
   pinned: boolean;
+  /** 本机会话备注；缺省或两者皆空时不渲染行内指示。 */
+  note?: SessionNote;
   onTogglePin: (path: string) => void;
   onSelect: (session: SessionMeta) => void;
   onOpenBleed?: (session: SessionMeta) => void;
@@ -637,6 +691,10 @@ function SessionButton({
   // AI 标题时 `sessionTitle` 会兜底到 userPrompt），再写一遍就是 Issue #339
   // 里「标题与副标题完全相同」的渲染 bug。没有额外信息时整行不渲染。
   const preview = previewDistinctFromTitle(session);
+  // 行内最多两枚标签；超过两枚时只留第一枚 + 准确余数（如「回归 +3」），
+  // 不把标题挤到只剩一两个字，也不必把第二枚 chip 截成「导出…」。
+  const visibleTags = note && note.tags.length > 2 ? note.tags.slice(0, 1) : (note?.tags ?? []);
+  const hiddenTagCount = note ? note.tags.length - visibleTags.length : 0;
   return (
     /* 行的本体是 `role="button"` 的 <div>，不是 <button>——因为出血点徽章是一个**真的
        <button>**，而按钮不能嵌按钮（React 会报 validateDOMNesting，HTML 里也是非法结构）。
@@ -688,6 +746,38 @@ function SessionButton({
             {/* 视觉上只说数字，完整含义留给 aria-label——列表一行装不下整句。 */}
             {bleedCount} 次压缩
           </button>
+        ) : null}
+        {/* Issue #514：标签（最多 2 枚 + `+N`）与「有备注」小指示内联在标题行，
+            高度取 --lh-xs、不新增 grid 行——72px 行高与截断策略原样保持。
+            完整标签与备注全文进 title，不在列表里铺开。 */}
+        {note && (note.tags.length > 0 || note.note !== "") ? (
+          <span
+            className={styles.noteHint}
+            data-probe="session-note-hint"
+            title={noteHintTitle(note)}
+          >
+            {note.note !== "" ? (
+              <span className={styles.noteMark} role="img" aria-label="有备注" title="有备注">
+                <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                  <path
+                    d="M8.4 1.6 10.4 3.6 4.2 9.8 1.8 10.2 2.2 7.8 8.4 1.6Z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+            ) : null}
+            {visibleTags.map((tag) => (
+              <span key={tag} className={styles.noteTag}>
+                {tag}
+              </span>
+            ))}
+            {hiddenTagCount > 0 ? (
+              <span className={styles.noteMore}>{`+${hiddenTagCount}`}</span>
+            ) : null}
+          </span>
         ) : null}
       </span>
       {session.metadataStatus === "pending" ? <small>补全标题中</small> : null}

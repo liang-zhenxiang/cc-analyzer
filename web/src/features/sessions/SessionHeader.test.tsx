@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionHeader } from "./SessionHeader";
 import { BridgesProvider } from "../../api/bridges";
@@ -354,4 +354,59 @@ test("H5：链长 2 起才显示——链长 2 显示「重新发起 1 次」", 
 
   const chip = document.querySelector<HTMLElement>('[data-probe="session-restart"]');
   expect(chip?.textContent).toBe("重新发起 1 次");
+});
+
+/* ── Issue #514：备注与标签入口 ─────────────────────────────── */
+
+function renderHeaderWithNotes(notesCount: number, onOpenNotes = vi.fn(), notesOpen = false) {
+  const clipboard = { writeText: vi.fn(async () => undefined) };
+  render(
+    <BridgesProvider bridges={TEST_BRIDGES}>
+      <NotificationProvider>
+        <BridgesProvider
+          bridges={
+            {
+              dialog: {},
+              fs: {},
+              events: { onSessionImport: async () => () => undefined }
+            } as unknown as Bridges
+          }
+        >
+          <SessionHeader
+            session={meta()}
+            parsed={PARSED}
+            tokenPanelOpen={false}
+            onToggleTokenPanel={() => undefined}
+            onOpenFolder={() => undefined}
+            onExport={() => undefined}
+            clipboard={clipboard}
+            notesCount={notesCount}
+            notesOpen={notesOpen}
+            onOpenNotes={onOpenNotes}
+          />
+        </BridgesProvider>
+      </NotificationProvider>
+    </BridgesProvider>
+  );
+  return onOpenNotes;
+}
+
+test("备注与标签按钮在动作行：无内容时只写名称，有内容带计数，点击回传触发元素", async () => {
+  const user = userEvent.setup();
+  const onOpenNotes = renderHeaderWithNotes(0, vi.fn(), false);
+  const emptyButton = screen.getByRole("button", { name: "备注与标签" });
+  expect(emptyButton).toHaveAttribute("aria-haspopup", "dialog");
+  expect(emptyButton).toHaveAttribute("aria-expanded", "false");
+  expect(emptyButton).toHaveAttribute("data-probe", "session-notes-trigger");
+  await user.click(emptyButton);
+  expect(onOpenNotes).toHaveBeenCalledTimes(1);
+  expect(onOpenNotes.mock.calls[0][0]).toBe(emptyButton);
+
+  cleanup();
+  const withCount = renderHeaderWithNotes(2, vi.fn(), true);
+  const countedButton = screen.getByRole("button", { name: "备注与标签 · 2" });
+  expect(countedButton).toHaveAttribute("aria-expanded", "true");
+  expect(countedButton).toHaveAttribute("title", "编辑本会话的备注与标签（共 2 项）");
+  await user.click(countedButton);
+  expect(withCount).toHaveBeenCalledTimes(1);
 });

@@ -16,6 +16,7 @@ import {
 } from "./sessionExport";
 import { CSV_BOM, CSV_EOL } from "./csvExport";
 import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
+import type { SessionNotesState } from "../sessions/sessionNotes";
 
 /**
  * 契约测试：这里钉的是 Issue #425 的**字段表本身**。
@@ -130,7 +131,7 @@ function csvRows(text: string): string[][] {
   return parseCsvRows(text.slice(CSV_BOM.length));
 }
 
-test("CSV：表头即列白名单，source 落在最后一列，文件带 BOM 与 CRLF", () => {
+test("CSV：表头即列白名单，source 之后是 note/tags，文件带 BOM 与 CRLF", () => {
   const data = buildSessionExport([input()], 30, NOW);
   const csv = sessionExportCsvText(data);
 
@@ -138,8 +139,13 @@ test("CSV：表头即列白名单，source 落在最后一列，文件带 BOM �
   // 与 JSON 的字段表一样，没有 schema/version 这样的元数据行。
   const [header, first] = csvRows(csv);
   expect(header).toEqual([...SESSION_EXPORT_CSV_COLUMNS]);
-  expect(header!.at(-1)).toBe("source");
-  expect(first!.at(-1)).toBe("claude");
+  expect(header!.at(-3)).toBe("source");
+  expect(header!.at(-2)).toBe("note");
+  expect(header!.at(-1)).toBe("tags");
+  expect(first!.at(-3)).toBe("claude");
+  // 没有备注与标签：末尾两列是空单元格。
+  expect(first!.at(-2)).toBe("");
+  expect(first!.at(-1)).toBe("");
   expect(first![0]).toBe("session-1");
   expect(first![1]).toBe("project");
   // 四类 token 拆开、顺序与 JSON 的 tokens 对象一致。
@@ -165,8 +171,8 @@ test("CSV：Codex 行写出 codex，旧输入缺省 claude", () => {
 
   const rows = csvRows(sessionExportCsvText(data));
   expect(rows).toHaveLength(3);
-  expect(rows[1]!.at(-1)).toBe("claude");
-  expect(rows[2]!.at(-1)).toBe("codex");
+  expect(rows[1]!.at(-3)).toBe("claude");
+  expect(rows[2]!.at(-3)).toBe("codex");
 });
 
 test("CSV：null 写成空单元格，models 用分号连接", () => {
@@ -278,6 +284,9 @@ test("会话对象字段完整、类型正确，且键序就是 v1 白名单", (
   expect(session!.pricingAsOf).toEqual(expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
   expect(session!.messages).toBe(2);
   expect(session!.toolCalls).toBe(0);
+  // Issue #514：无备注时仍输出默认值，读方不必处理缺省键。
+  expect(session!.note).toBe("");
+  expect(session!.tags).toEqual([]);
 });
 
 test("source 标记数据来源：Codex 原样写出，缺省按 claude（Issue #447）", () => {
@@ -305,8 +314,9 @@ test("source 标记数据来源：Codex 原样写出，缺省按 claude（Issue 
 
   expect(claude!.source).toBe("claude");
   expect(codex!.source).toBe("codex");
-  // 新字段仍在白名单尾部；只增不减，version 不变。
-  expect(SESSION_EXPORT_FIELDS_V1[SESSION_EXPORT_FIELDS_V1.length - 1]).toBe("source");
+  // 既有字段位置不挪动；Issue #514 的 note / tags 追加在白名单末尾，version 仍为 1。
+  expect(SESSION_EXPORT_FIELDS_V1.indexOf("source")).toBe(11);
+  expect(SESSION_EXPORT_FIELDS_V1.slice(-2)).toEqual(["note", "tags"]);
   expect(SESSION_EXPORT_VERSION).toBe(1);
   expect(Object.keys(codex!)).toEqual([...SESSION_EXPORT_FIELDS_V1]);
 });
@@ -597,4 +607,183 @@ test("自定义价模型清单：只列本次出现的模型 id、排序稳定�
   expect(Object.keys(data.sessions[0]!)).toEqual([...SESSION_EXPORT_FIELDS_V1]);
 
   resetCustomPricingForTest();
+});
+
+/* ---------- Issue #514：会话备注与标签 ---------- */
+
+const NOTE_PATH = "/Users/tester/.claude/projects/-Users-tester-secret-project/session-1.jsonl";
+
+function notesState(overrides: Partial<SessionNotesState["notes"]> = {}): SessionNotesState {
+  return {
+    notes: {
+      [NOTE_PATH]: {
+        note: "排查导出字段",
+        tags: ["回归", "重要"],
+        updatedAt: NOW
+      },
+      ...overrides
+    }
+  };
+}
+
+test("备注与标签：JSON / NDJSON 会话对象末尾追加 note 与 tags，按 path 取文本", () => {
+  const notes = notesState();
+  const data = buildSessionExport([input()], 30, NOW, notes);
+  const [session] = data.sessions;
+
+  expect(Object.keys(session!)).toEqual([...SESSION_EXPORT_FIELDS_V1]);
+  expect(session!.note).toBe("排查导出字段");
+  expect(session!.tags).toEqual(["回归", "重要"]);
+  // 兼容承诺：新增字段不升版本。
+  expect(data.version).toBe(1);
+
+  const json = sessionExportJsonText(data);
+  const ndjson = toNdjson(data);
+  for (const text of [json, ndjson]) {
+    expect(text).toContain("排查导出字段");
+    expect(text).toContain("回归");
+    // 备注只按 path 本地索引；导出物里绝不出现本机路径或日志文件名。
+    expect(text).not.toContain("/Users/");
+    expect(text).not.toContain("/.claude/");
+    expect(text).not.toContain(".jsonl");
+  }
+  expect(JSON.parse(ndjson.trim())).toEqual(session);
+});
+
+test("备注与标签：没有备注 / path 不匹配时输出默认值 \"\" 与 []", () => {
+  const [plain] = buildSessionExport([input()], 30, NOW).sessions;
+  expect(plain!.note).toBe("");
+  expect(plain!.tags).toEqual([]);
+
+  const otherPath: SessionNotesState = {
+    notes: {
+      "/Users/tester/other-session.jsonl": {
+        note: "不该串到别的会话",
+        tags: ["x"],
+        updatedAt: NOW
+      }
+    }
+  };
+  const [unmatched] = buildSessionExport([input()], 30, NOW, otherPath).sessions;
+  expect(unmatched!.note).toBe("");
+  expect(unmatched!.tags).toEqual([]);
+});
+
+test("备注来源接受裸映射与 Map；tags 返回独立数组不共享引用", () => {
+  const entry = { note: "裸映射", tags: ["a"], updatedAt: NOW };
+  const [fromRecord] = buildSessionExport([input()], 30, NOW, { [NOTE_PATH]: entry }).sessions;
+  expect(fromRecord!.note).toBe("裸映射");
+  expect(fromRecord!.tags).toEqual(["a"]);
+  expect(fromRecord!.tags).not.toBe(entry.tags);
+
+  const map = new Map([[NOTE_PATH, { note: "Map 来源", tags: ["b", "c"], updatedAt: NOW }]]);
+  const [fromMap] = buildSessionExport([input()], 30, NOW, map).sessions;
+  expect(fromMap!.note).toBe("Map 来源");
+  expect(fromMap!.tags).toEqual(["b", "c"]);
+});
+
+test("备注与标签：只导出文本，不把会话正文带进导出物", () => {
+  const data = buildSessionExport(
+    [
+      input({
+        records: [
+          record({ kind: "user", timestamp: NOW - 3_000, text: SENTINEL }),
+          record({
+            kind: "assistant",
+            timestamp: NOW - 2_000,
+            model: "claude-sonnet-4-5-20250929",
+            text: SENTINEL,
+            toolInput: { command: SENTINEL },
+            toolResult: SENTINEL,
+            usage: usage(10, 10)
+          })
+        ]
+      })
+    ],
+    30,
+    NOW,
+    notesState()
+  );
+
+  for (const text of [sessionExportJsonText(data), toNdjson(data)]) {
+    expect(text).not.toContain(SENTINEL);
+    expect(text).toContain("排查导出字段");
+    expect(text).toContain("回归");
+  }
+});
+
+test("CSV：note、tags 追加在末尾，tags 分号连接，空值为空单元格", () => {
+  const data = buildSessionExport(
+    [
+      input(),
+      input({
+        projectLabel: "-repo-two",
+        projectPath: "/repo/two",
+        session: {
+          sessionId: "session-2",
+          path: "/Users/tester/.claude/projects/-repo-two/session-2.jsonl",
+          projectLabel: "-repo-two",
+          cwd: "/repo/two",
+          hasRecords: true,
+          mtimeMs: NOW,
+          sizeBytes: 1
+        }
+      })
+    ],
+    30,
+    NOW,
+    notesState()
+  );
+  const rows = csvRows(sessionExportCsvText(data));
+  const [header] = rows;
+
+  expect(header).toEqual([...SESSION_EXPORT_CSV_COLUMNS]);
+  expect(header!.slice(-2)).toEqual(["note", "tags"]);
+  expect(rows[1]).toHaveLength(SESSION_EXPORT_CSV_COLUMNS.length);
+  expect(rows[1]!.at(-3)).toBe("claude");
+  expect(rows[1]!.at(-2)).toBe("排查导出字段");
+  expect(rows[1]!.at(-1)).toBe("回归;重要");
+  // 第二条没有备注：末尾两列是空单元格（不是 "null" 或 "[]"）。
+  expect(rows[2]!.at(-2)).toBe("");
+  expect(rows[2]!.at(-1)).toBe("");
+});
+
+test("CSV：备注含逗号 / 引号 / 换行按 RFC 4180 转义，往返后文本不变", () => {
+  const note = '含逗号, 引号"与\n换行';
+  const data = buildSessionExport([input()], 30, NOW, {
+    notes: { [NOTE_PATH]: { note, tags: ["x"], updatedAt: NOW } }
+  });
+  const csv = sessionExportCsvText(data);
+  const rows = csvRows(csv);
+
+  expect(csv).toContain('"含逗号, 引号""与\n换行"');
+  expect(rows[1]).toHaveLength(SESSION_EXPORT_CSV_COLUMNS.length);
+  expect(rows[1]!.at(-2)).toBe(note);
+});
+
+test("CSV：note / tags 同样经过公式注入防护（CWE-1236）", () => {
+  const data = buildSessionExport([input()], 30, NOW, {
+    notes: {
+      [NOTE_PATH]: {
+        note: "=SUM(A1)+cmd()",
+        tags: ["=cmd", "+x"],
+        updatedAt: NOW
+      }
+    }
+  });
+  const csv = sessionExportCsvText(data);
+  const [, row] = csvRows(csv);
+
+  expect(row!.at(-2)).toBe("'=SUM(A1)+cmd()");
+  // 拼接后的 tags 单元格以 = 开头：整格前置单引号，所有标签仍按 ; 分隔。
+  expect(row!.at(-1)).toBe("'=cmd;+x");
+  expect(csv).not.toMatch(/,=SUM/);
+});
+
+test("CTX：没有备注来源时导出仍与旧版逐字段一致（除末尾默认值）", () => {
+  const before = buildSessionExport([input()], 30, NOW, null).sessions[0]!;
+  const after = buildSessionExport([input()], 30, NOW, notesState()).sessions[0]!;
+  const { note: _n1, tags: _t1, ...restBefore } = before;
+  const { note: _n2, tags: _t2, ...restAfter } = after;
+  expect(restAfter).toEqual(restBefore);
 });

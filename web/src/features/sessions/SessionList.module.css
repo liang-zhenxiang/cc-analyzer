@@ -319,6 +319,69 @@
   outline-offset: var(--focus-ring-offset);
 }
 
+/* 会话备注 / 标签的行内指示（Issue 514）：与归档徽标同一套中性小牌语言，
+   高度同样取 --lh-xs，内联在标题行里，不新增 grid 行、不撑高 72px 行高。
+   整个指示最多占标题行一半宽度，溢出时由内层 chip 自己省略，标题仍可读。 */
+.groups .sessionRow .sessionButton .noteHint,
+.groups .sessionRowWithStatus .sessionButton .noteHint {
+  display: inline-flex;
+  /* 不让指示自己收缩：标题可以是省略号（既有策略），但标签缩成「回…」就不可读了。
+     指示最多占标题行 68%，超出时由内层 chip 的 max-width 截断，完整内容在 title。 */
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 68%;
+  align-items: center;
+  gap: var(--sp-05);
+  overflow: hidden;
+}
+
+.groups .sessionRow .sessionButton .noteTag,
+.groups .sessionRowWithStatus .sessionButton .noteTag,
+.groups .sessionRow .sessionButton .noteMore,
+.groups .sessionRowWithStatus .sessionButton .noteMore {
+  display: inline-block;
+  flex: none;
+  min-width: 0;
+  height: var(--lh-xs);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: calc(var(--lh-xs) - 2px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groups .sessionRow .sessionButton .noteTag,
+.groups .sessionRowWithStatus .sessionButton .noteTag {
+  max-width: 5em;
+}
+
+.groups .sessionRow .sessionButton .noteMore,
+.groups .sessionRowWithStatus .sessionButton .noteMore {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.groups .sessionRow .sessionButton .noteMark,
+.groups .sessionRowWithStatus .sessionButton .noteMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--text-tertiary);
+}
+
+.noteMark svg {
+  width: 100%;
+  height: 100%;
+}
+
 /* 只看不读的补充文字（徽标的完整含义）。 */
 .srOnly {
   position: absolute;

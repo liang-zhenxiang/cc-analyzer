@@ -4,6 +4,8 @@ import { useNotifications } from "../../app/NotificationProvider";
 import { useSessions } from "./useSessions";
 import { SessionList } from "./SessionList";
 import { SessionHeader } from "./SessionHeader";
+import { SessionNotesPanel } from "./SessionNotesPanel";
+import { useSessionNote } from "./sessionNotes";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
@@ -207,6 +209,15 @@ export function SessionAnalyzerPage({
   const { detailRows: reportRowLimit } = useThresholds();
   const archiveStatus = useArchiveTask().status;
   const [selectedSession, setSelectedSession] = useState<SessionMeta | null>(null);
+  // 备注与标签面板（Issue #514）：入口在会话头动作行，面板绝对定位、常态不占高度。
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesTriggerRef = useRef<HTMLElement | null>(null);
+  const notesWasOpenRef = useRef(false);
+  const notesPathRef = useRef<string | null>(null);
+  const selectedSessionNote = useSessionNote(selectedSession?.path ?? "");
+  const notesCount = selectedSessionNote
+    ? selectedSessionNote.tags.length + (selectedSessionNote.note !== "" ? 1 : 0)
+    : 0;
   const [parsed, setParsed] = useState<ParsedSession | null>(null);
   const sessionRequestRef = useRef(0);
   const sessionParseCacheRef = useRef(createSessionParseCache());
@@ -356,6 +367,46 @@ export function SessionAnalyzerPage({
       // localStorage may be unavailable; the view still works for this session.
     }
   }, [view]);
+
+  // 切换会话时收起备注面板（它属于上一个会话的浮层，不能跟着路径漂移）。
+  useEffect(() => {
+    const nextPath = selectedSession?.path ?? null;
+    if (notesPathRef.current !== nextPath) {
+      notesPathRef.current = nextPath;
+      setNotesOpen(false);
+    }
+  }, [selectedSession?.path]);
+
+  // 面板关闭后把焦点还给头部触发按钮（Esc / 点击外部 / 关闭按钮三条路径共用）。
+  // 点击外部时，浏览器的 mousedown 默认聚焦行为可能在同步收尾后把焦点落到
+  // body；下一拍补一次还焦点，同时不抢走用户点中的其它可聚焦控件的焦点。
+  useEffect(() => {
+    if (notesOpen) {
+      notesWasOpenRef.current = true;
+      return;
+    }
+    if (!notesWasOpenRef.current) return;
+    notesWasOpenRef.current = false;
+    let timer: number | undefined;
+    const restore = () => {
+      const trigger = notesTriggerRef.current;
+      if (!trigger || !trigger.isConnected) return;
+      const active = document.activeElement;
+      if (active === null || active === document.body || active === document.documentElement) {
+        trigger.focus();
+      }
+    };
+    restore();
+    timer = window.setTimeout(restore, 0);
+    return () => window.clearTimeout(timer);
+  }, [notesOpen]);
+
+  const toggleNotes = useCallback((trigger: HTMLElement) => {
+    notesTriggerRef.current = trigger;
+    setNotesOpen((open) => !open);
+  }, []);
+
+  const closeNotes = useCallback(() => setNotesOpen(false), []);
 
   const activate = useCallback(async (requestId: number, parsedSession: ParsedSession) => {
     setParsed(parsedSession);
@@ -611,19 +662,33 @@ export function SessionAnalyzerPage({
   return (
     <div className={`${styles.page} ${selectedRecord ? styles.withDetail : ""}`}>
       {selectedSession ? (
-        <SessionHeader
-          session={selectedSession}
-          parsed={parsed}
-          tokenPanelOpen={tokenPanelOpen}
-          onToggleTokenPanel={() => setTokenPanelOpen((open) => !open)}
-          onOpenFolder={(path) => void bridges.system.openFolder(path)}
-          onExport={(trigger) => {
-            exportTriggerRef.current = trigger;
-            setExportOpen(true);
-          }}
-          clipboard={bridges.clipboard}
-          restartCount={restartChains.get(selectedSession.path)}
-        />
+        <div className={styles.headerArea}>
+          <SessionHeader
+            session={selectedSession}
+            parsed={parsed}
+            tokenPanelOpen={tokenPanelOpen}
+            onToggleTokenPanel={() => setTokenPanelOpen((open) => !open)}
+            onOpenFolder={(path) => void bridges.system.openFolder(path)}
+            onExport={(trigger) => {
+              exportTriggerRef.current = trigger;
+              setExportOpen(true);
+            }}
+            clipboard={bridges.clipboard}
+            restartCount={restartChains.get(selectedSession.path)}
+            notesCount={notesCount}
+            notesOpen={notesOpen}
+            onOpenNotes={toggleNotes}
+          />
+          {/* 备注与标签面板（Issue #514）：绝对定位在头部下方、盖住工作区，
+              常态不占页面流高度；入口在头部动作行。 */}
+          {notesOpen ? (
+            <SessionNotesPanel
+              path={selectedSession.path}
+              onClose={closeNotes}
+              returnFocusTo={notesTriggerRef.current}
+            />
+          ) : null}
+        </div>
       ) : null}
       <div className={styles.body}>
         <SessionList

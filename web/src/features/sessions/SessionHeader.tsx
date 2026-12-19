@@ -50,7 +50,10 @@ export function SessionHeader({
   onOpenFolder,
   onExport,
   clipboard,
-  restartCount
+  restartCount,
+  notesCount = 0,
+  notesOpen = false,
+  onOpenNotes
 }: {
   session: SessionMeta;
   parsed: ParsedSession | null;
@@ -66,6 +69,12 @@ export function SessionHeader({
    * 不占位：徽章是补充读数，不是布局的承重墙。
    */
   restartCount?: number;
+  /** 本机备注 + 标签的条目数（Issue #514）：有内容时在按钮上显示计数。 */
+  notesCount?: number;
+  /** 备注面板是否展开；用于 aria-expanded。 */
+  notesOpen?: boolean;
+  /** 打开 / 切换备注与标签面板（Issue #514）。缺省时不渲染该入口（单测旧夹具）。 */
+  onOpenNotes?: (trigger: HTMLElement) => void;
 }) {
   const { notify } = useNotifications();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -183,6 +192,25 @@ export function SessionHeader({
           {/* H8 分享卡：与「导出」同一档动作、同一解析守卫——解析中不渲染
               （没有数据可晒）；桥接缺失时按钮自身会 disabled 并说明原因。 */}
           {parsed ? <ShareCardButton session={session} parsed={parsed} /> : null}
+          {/* 备注与标签入口（Issue #514）：与导出 / 分享卡同级、同一行高，
+              不依赖解析完成；点击后在页面内绝对定位展开面板（不占页面流高度）。
+              有内容时把条目数带在可访问名里（「备注与标签 · 2」）。 */}
+          {onOpenNotes ? (
+            <Button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={notesOpen}
+              data-probe="session-notes-trigger"
+              title={
+                notesCount > 0
+                  ? `编辑本会话的备注与标签（共 ${notesCount} 项）`
+                  : "编辑本会话的备注与标签"
+              }
+              onClick={(event) => onOpenNotes(event.currentTarget)}
+            >
+              {notesCount > 0 ? `备注与标签 · ${notesCount}` : "备注与标签"}
+            </Button>
+          ) : null}
           {resumeHint ? <span className={styles.hint}>{resumeHint}</span> : null}
         </div>
         {contextHealth ? (

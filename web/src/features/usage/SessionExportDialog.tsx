@@ -4,6 +4,7 @@ import { Button, IconButton } from "../../components/Button";
 import { Icon } from "../../components/Icon";
 import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
 import type { UsageSessionInput } from "./usageAggregations";
+import { useSessionNotes } from "../sessions/sessionNotes";
 import {
   buildSessionExport,
   sessionExportCsvText,
@@ -63,10 +64,13 @@ export function SessionExportDialog({
   const [openedAt] = useState(() => Date.now());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 本机备注与标签（Issue #514）只按会话 path 取文本；浮层打开期间若备注变化，
+  // 订阅会让保存时拿到的始终是当前状态。
+  const sessionNotes = useSessionNotes();
 
   const preview = useMemo(
-    () => buildSessionExport(inputs, days, openedAt),
-    [inputs, days, openedAt]
+    () => buildSessionExport(inputs, days, openedAt, sessionNotes),
+    [inputs, days, openedAt, sessionNotes]
   );
 
   useEffect(() => {
@@ -114,7 +118,7 @@ export function SessionExportDialog({
     try {
       // 落款时刻 = 点击这一刻；窗口与预览同口径（本地自然日）。
       const generatedAt = Date.now();
-      const data = buildSessionExport(inputs, days, generatedAt);
+      const data = buildSessionExport(inputs, days, generatedAt, sessionNotes);
       const contents =
         format === "json"
           ? sessionExportJsonText(data)
@@ -181,7 +185,7 @@ export function SessionExportDialog({
                 ? "一次性结构：schema、version、区间与 sessions 数组。"
                 : format === "ndjson"
                   ? "一行一个会话，无表头；可直接交给 jq / awk 流式处理。"
-                  : "一行一个会话的扁平表，source 在最后一列；可直接用 Excel 打开。"}
+                  : "一行一个会话的扁平表，source 之后是 note 与 tags 两列；可直接用 Excel 打开。"}
             </span>
           </div>
 
@@ -199,7 +203,7 @@ export function SessionExportDialog({
           </p>
 
           <p className={styles.privacy} id="session-export-privacy" data-probe="session-export-privacy">
-            不含消息原文、工具输出与文件绝对路径；项目只写目录名。
+            不含消息原文、工具输出与文件绝对路径；项目只写目录名；备注与标签只导出文本，不导出会话正文。
             <code>costUsd: null</code> 表示无法定价，不是 0。
           </p>
 

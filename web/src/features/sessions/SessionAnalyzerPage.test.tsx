@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionAnalyzerPage } from "./SessionAnalyzerPage";
+import { resetSessionNotesForTest } from "./sessionNotes";
 import { enable, resetArchiveTask, runNow } from "../archive/archiveTask";
 import { BridgesProvider } from "../../api/bridges";
 import { NotificationProvider } from "../../app/NotificationProvider";
@@ -1061,4 +1062,50 @@ test("I6：切到别的标签档时过滤态复位，回日志不再只剩决策
   expect(
     screen.getByRole("button", { name: "只看决策点，共 1 个" })
   ).toHaveAttribute("aria-pressed", "false");
+});
+
+/* ── Issue #514：会话备注与标签面板（头部入口 + 绝对定位浮层） ── */
+
+test("备注与标签：头部按钮打开面板，保存后计数更新，Esc 关闭并把焦点还给按钮", async () => {
+  resetSessionNotesForTest();
+  window.localStorage.clear();
+  const user = userEvent.setup();
+  const bridges = createBridges();
+  render(
+    <BridgesProvider bridges={bridges}>
+      <NotificationProvider>
+        <SessionAnalyzerPage />
+      </NotificationProvider>
+    </BridgesProvider>
+  );
+
+  await user.click(await screen.findByRole("button", { name: /project-a/ }));
+  const trigger = await screen.findByRole("button", { name: "备注与标签" });
+  expect(screen.queryByRole("dialog", { name: "备注与标签" })).toBeNull();
+
+  await user.click(trigger);
+  const dialog = await screen.findByRole("dialog", { name: "备注与标签" });
+  expect(dialog).toHaveTextContent("暂无备注与标签");
+
+  await user.click(within(dialog).getByRole("button", { name: "编辑" }));
+  await user.type(within(dialog).getByLabelText("备注"), "排查导出字段");
+  await user.type(within(dialog).getByLabelText("添加标签"), "回归{Enter}");
+  await user.click(within(dialog).getByRole("button", { name: "保存" }));
+
+  const counted = await screen.findByRole("button", { name: "备注与标签 · 2" });
+  expect(dialog).toHaveTextContent("排查导出字段");
+  expect(dialog).toHaveTextContent("回归");
+
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "备注与标签" })).toBeNull();
+  expect(counted).toHaveFocus();
+
+  // 再次打开并点击面板外部（工作区里的非可聚焦区域）也会收起。
+  await user.click(counted);
+  expect(await screen.findByRole("dialog", { name: "备注与标签" })).toBeInTheDocument();
+  await user.click(screen.getByRole("status", { name: "会话图状态" }));
+  expect(screen.queryByRole("dialog", { name: "备注与标签" })).toBeNull();
+  await waitFor(() => expect(counted).toHaveFocus());
+
+  resetSessionNotesForTest();
 });
