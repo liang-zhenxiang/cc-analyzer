@@ -1,39 +1,70 @@
-/* 会话分析页头下方的一条安静备注区（Issue #514）。
-   只用既有令牌：与 SessionHeader 同一层描边 / 底色语言，不另造颜色或圆角。 */
-.bar {
+/* 会话备注与标签面板（Issue 514）：绝对定位在会话头下方，不占页面流高度。
+   相对 `.headerArea` 定位（SessionAnalyzerPage.module.css），z-index 盖住工作区。 */
+.panel {
+  position: absolute;
+  top: calc(100% + var(--sp-1));
+  right: 0;
+  z-index: 30;
   display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1) var(--sp-2);
-  padding: var(--sp-1) var(--sp-3);
-  border: 1px solid var(--border);
+  width: min(520px, 100%);
+  max-height: min(55vh, 460px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
-  background: var(--bg-subtle);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
 }
 
-.label {
+.panel:focus {
+  outline: none;
+}
+
+.header {
+  display: flex;
   flex: none;
-  color: var(--text-tertiary);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
-  white-space: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-15) var(--sp-2) var(--sp-15) var(--sp-3);
+  border-bottom: 1px solid var(--border);
 }
 
-.summary {
+.title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+}
+
+.body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+}
+
+.view {
   display: flex;
   min-width: 0;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: var(--sp-1) var(--sp-2);
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 
 .tags {
-  display: inline-flex;
+  display: flex;
   min-width: 0;
   flex-wrap: wrap;
-  align-items: center;
   gap: var(--sp-1);
 }
 
@@ -52,31 +83,20 @@
 }
 
 .noteText {
-  min-width: 0;
-  flex: 1 1 120px;
-  overflow: hidden;
+  margin: 0;
   color: var(--text-secondary);
   font-size: var(--fs-sm);
   line-height: var(--lh-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.empty {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--text-tertiary);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .actions {
-  display: inline-flex;
-  flex: none;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--sp-1);
-  margin-left: auto;
 }
 
 .action {
@@ -86,15 +106,9 @@
   line-height: var(--lh-xs);
 }
 
-.editing {
-  align-items: flex-start;
-  padding: var(--sp-2) var(--sp-3);
-}
-
-.fields {
+.editor {
   display: flex;
   min-width: 0;
-  flex: 1 1 280px;
   flex-direction: column;
   gap: var(--sp-1);
 }
@@ -104,6 +118,12 @@
   min-width: 0;
   flex-direction: column;
   gap: var(--sp-05);
+}
+
+.label {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }
 
 .noteInput {
@@ -207,7 +227,7 @@
 }
 
 .tagInput {
-  min-width: 120px;
+  min-width: 80px;
   flex: 1 1 120px;
   height: var(--control-h-sm);
   padding: 0 var(--sp-1);
@@ -234,7 +254,6 @@
 }
 
 .error {
-  flex: 1 1 100%;
   color: var(--danger);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);

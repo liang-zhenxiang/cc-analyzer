@@ -60,7 +60,18 @@ async function openDemoSession(page: Page) {
   const row = demoRow(page);
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
-  await expect(page.locator('[data-probe="session-notes"]')).toBeVisible();
+  await expect(page.locator('[data-probe="session-notes-trigger"]')).toBeVisible({ timeout: 15_000 });
+}
+
+function notesTrigger(page: Page) {
+  return page.locator('[data-probe="session-notes-trigger"]');
+}
+
+async function openNotesPanel(page: Page) {
+  await notesTrigger(page).click();
+  const panel = page.getByRole("dialog", { name: "备注与标签" });
+  await expect(panel).toBeVisible();
+  return panel;
 }
 
 test.describe("会话备注与标签 · 编辑、搜索、筛选与持久化", () => {
@@ -69,10 +80,13 @@ test.describe("会话备注与标签 · 编辑、搜索、筛选与持久化", (
   test("写备注与标签 → 列表显示紧凑指示且可搜可筛 → 刷新保留", async ({ page }) => {
     await page.goto("/");
     await openDemoSession(page);
+    // 常态不占页面流高度：头部按钮存在，面板未打开。
+    await expect(notesTrigger(page)).toHaveAccessibleName("备注与标签");
+    await expect(page.locator('[data-probe="session-notes"]')).toHaveCount(0);
 
-    const bar = page.locator('[data-probe="session-notes"]');
-    await expect(bar).toContainText("暂无备注与标签");
-    await bar.getByRole("button", { name: "编辑" }).click();
+    const panel = await openNotesPanel(page);
+    await expect(panel).toContainText("暂无备注与标签");
+    await panel.getByRole("button", { name: "编辑" }).click();
 
     const editor = page.locator('[data-probe="session-notes-editor"]');
     await expect(editor).toBeVisible();
@@ -86,17 +100,22 @@ test.describe("会话备注与标签 · 编辑、搜索、筛选与持久化", (
     }
     await editor.getByRole("button", { name: "保存" }).click();
 
-    // 保存后收起态立刻反映；存储形状正确。
+    // 保存后展示态立刻反映；头部按钮带计数；存储形状正确。
     await expect(page.locator('[data-probe="session-notes-editor"]')).toHaveCount(0);
-    const barAfter = page.locator('[data-probe="session-notes"]');
-    await expect(barAfter).toContainText(NOTE_TEXT);
-    for (const tag of TAGS) await expect(barAfter).toContainText(tag);
+    await expect(panel).toContainText(NOTE_TEXT);
+    for (const tag of TAGS) await expect(panel).toContainText(tag);
+    await expect(notesTrigger(page)).toHaveAccessibleName("备注与标签 · 3");
 
     const stored = await page.evaluate((key) => {
       const raw = window.localStorage.getItem(key);
       return raw ? (JSON.parse(raw) as { notes: Record<string, { note: string; tags: string[] }> }) : null;
     }, NOTE_KEY);
     expect(stored?.notes[SESSION_PATH]).toMatchObject({ note: NOTE_TEXT, tags: TAGS });
+
+    // 关闭面板后焦点回到头部触发按钮；面板不再在场。
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-probe="session-notes"]')).toHaveCount(0);
+    await expect(notesTrigger(page)).toBeFocused();
 
     // 列表行内指示：最多 2 枚标签 + 「有备注」标记；完整内容进 title。
     const row = demoRow(page);
@@ -143,22 +162,23 @@ test.describe("会话备注与标签 · 编辑、搜索、筛选与持久化", (
     await tagSelect.selectOption("");
     await expect(sessionItems(page)).toHaveCount(8);
 
-    // 刷新：备注与标签仍在；编辑区能回填；Esc 取消。
+    // 刷新：备注与标签仍在；头部按钮带计数回填；编辑区能回填；Esc 关闭面板并还焦点。
     await page.reload();
     await expect(demoRow(page)).toBeVisible({ timeout: 30_000 });
     await expect(demoRow(page).locator('[data-probe="session-note-hint"]')).toContainText("回归");
     await demoRow(page).click();
-    const reloadedBar = page.locator('[data-probe="session-notes"]');
-    await expect(reloadedBar).toContainText(NOTE_TEXT);
-    await reloadedBar.getByRole("button", { name: "编辑" }).click();
+    await expect(notesTrigger(page)).toHaveAccessibleName("备注与标签 · 3");
+    const reloadedPanel = await openNotesPanel(page);
+    await expect(reloadedPanel).toContainText(NOTE_TEXT);
+    await reloadedPanel.getByRole("button", { name: "编辑" }).click();
     const reloadedEditor = page.locator('[data-probe="session-notes-editor"]');
     await expect(reloadedEditor.getByLabel("备注")).toHaveValue(NOTE_TEXT);
     for (const tag of TAGS) {
       await expect(reloadedEditor.getByRole("button", { name: `移除标签 ${tag}` })).toBeVisible();
     }
     await page.keyboard.press("Escape");
-    await expect(page.locator('[data-probe="session-notes-editor"]')).toHaveCount(0);
-    await expect(page.locator('[data-probe="session-notes"]')).toContainText(NOTE_TEXT);
+    await expect(page.locator('[data-probe="session-notes"]')).toHaveCount(0);
+    await expect(notesTrigger(page)).toBeFocused();
   });
 });
 
@@ -264,7 +284,7 @@ test.describe("会话备注 · 960px + 130% 字号", () => {
   test.use({ scenario: recentActivityScenario() });
 
   test("编辑区与列表指示不横向溢出，会话行随档位且不裁字", async ({ page }) => {
-    await page.setViewportSize({ width: 960, height: 900 });
+    await page.setViewportSize({ width: 960, height: 640 });
     await page.addInitScript(
       ({ key, path, note, tags }) => {
         window.localStorage.setItem("cca-font-scale", "1.3");
@@ -297,22 +317,32 @@ test.describe("会话备注 · 960px + 130% 字号", () => {
     expect(box.scrollHeight).toBeLessThanOrEqual(box.clientHeight + 1);
 
     await row.click();
-    await expect(page.locator('[data-probe="session-notes"]')).toBeVisible();
-    await page.locator('[data-probe="session-notes"]').getByRole("button", { name: "编辑" }).click();
+    await expect(notesTrigger(page)).toHaveAccessibleName("备注与标签 · 5");
+    const panel = await openNotesPanel(page);
+    await panel.getByRole("button", { name: "编辑" }).click();
     const editor = page.locator('[data-probe="session-notes-editor"]');
     await expect(editor).toBeVisible();
 
     const widths = await page.evaluate(() => {
       const doc = document.documentElement;
-      const notes = document.querySelector<HTMLElement>('[data-probe="session-notes-editor"]');
+      const notes = document.querySelector<HTMLElement>('[data-probe="session-notes"]');
+      const editor = document.querySelector<HTMLElement>('[data-probe="session-notes-editor"]');
+      const rect = notes?.getBoundingClientRect();
       return {
         docScroll: doc.scrollWidth,
         docClient: doc.clientWidth,
         notesScroll: notes?.scrollWidth ?? 0,
-        notesClient: notes?.clientWidth ?? 0
+        notesClient: notes?.clientWidth ?? 0,
+        editorScroll: editor?.scrollWidth ?? 0,
+        editorClient: editor?.clientWidth ?? 0,
+        panelBottom: rect?.bottom ?? 0,
+        viewportHeight: window.innerHeight
       };
     });
     expect(widths.docScroll).toBeLessThanOrEqual(widths.docClient + 1);
     expect(widths.notesScroll).toBeLessThanOrEqual(widths.notesClient + 1);
+    expect(widths.editorScroll).toBeLessThanOrEqual(widths.editorClient + 1);
+    // 面板有界：完整落在视口高度内。
+    expect(widths.panelBottom).toBeLessThanOrEqual(widths.viewportHeight);
   });
 });
