@@ -96,6 +96,10 @@ import {
 } from "./subscription";
 import type { Bridges, UpdateCheck } from "../../api/types";
 import { LocalDataSection } from "./LocalDataSection";
+import {
+  setMonthlyReportAuto,
+  useMonthlyReportAuto
+} from "../usage/monthlyReportArchive";
 import styles from "./ThresholdsPanel.module.css";
 
 /** Disk-full / permission failures get one actionable sentence; others stay verbatim. */
@@ -1258,6 +1262,41 @@ function CustomPricingSection() {
   );
 }
 
+/**
+ * 月度报告自动归档开关（Issue #512）。默认开；关掉后不再自动写盘，
+ * 已生成的报告保留（这个开关不提供删除）。
+ */
+function MonthlyReportAutoSection() {
+  const titleId = useId();
+  const enabled = useMonthlyReportAuto();
+
+  return (
+    <>
+      <h4 className={styles.sectionTitle}>月度报告归档</h4>
+      <div className={styles.grid}>
+        <label className={`${styles.field} ${styles.fieldCheck}`}>
+          <span className={styles.label} id={titleId}>
+            月度报告自动归档
+          </span>
+          <span className={styles.control}>
+            <input
+              type="checkbox"
+              aria-labelledby={titleId}
+              data-probe="monthly-report-auto-toggle"
+              checked={enabled}
+              onChange={(event) => setMonthlyReportAuto(event.target.checked)}
+            />
+          </span>
+          <span className={styles.hint}>
+            每月首次打开用量页时为上月生成 Markdown 报告，存应用数据目录的{" "}
+            <code>reports/monthly/</code>；不上传、不弹通知，也不会删除旧报告。
+          </span>
+        </label>
+      </div>
+    </>
+  );
+}
+
 export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
   // H9 数据体检：入口在本面板 footer，报告在独立浮层（§2-⑥ 侧栏装不下
   // 逐项明细）。取数在点开时现算（useCollectHealthSnapshot），不做轮询；
@@ -1425,6 +1464,7 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
       </div>
       <ArchiveSection bridges={bridges} />
       <LocalDataSection bridges={bridges} />
+      <MonthlyReportAutoSection />
 
       {/* 计费窗口放最后：它只影响「用量总览」的读数刻度，不改任何统计口径；
           放在阈值之后，先口径、后换算，和用量页的阅读顺序一致。 */}
