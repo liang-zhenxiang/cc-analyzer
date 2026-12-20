@@ -1040,4 +1040,181 @@ describe("useUsageOverview", () => {
     expect(second.result.current.inputs).toHaveLength(2);
     expect(second.result.current.aggregate.messages).toBe(4);
   });
+
+  it("prefetches reads with bounded overlap, keeps order, and skips cache hits", async () => {
+    const files: Record<string, string> = {};
+    const paths: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const path = `${PROJECTS_ROOT}/-repo-prefetch-window/pw-${index}.jsonl`;
+      paths.push(path);
+      files[path] =
+        userLine(`pw${index}-u`, `2026-05-0${index + 1}T10:00:00.000Z`) +
+        "\n" +
+        assistantLine(`pw${index}-a`, `2026-05-0${index + 1}T10:00:05.000Z`);
+    }
+    const bridges = createUsageBridges(files);
+    const originalReadText = bridges.fs.readText;
+    const started: string[] = [];
+    const pending = new Map<string, () => void>();
+    let active = 0;
+    let maxActive = 0;
+    bridges.fs.readText = vi.fn((path: string) => {
+      if (!path.endsWith(".jsonl")) return originalReadText(path);
+      started.push(path);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      return new Promise<string>((resolve) => {
+        pending.set(path, () => {
+          if (!pending.has(path)) return;
+          pending.delete(path);
+          active -= 1;
+          resolve(files[path] ?? "");
+        });
+      });
+    });
+
+    const first = renderUsageHook(bridges);
+    await waitFor(() => expect(started).toHaveLength(2));
+    expect(active).toBe(2);
+    expect(maxActive).toBe(2);
+
+    // 释放当前会话：它的解析与下一个文件的读取重叠，窗口仍然不超过 2。
+    pending.get(started[0]!)!();
+    await waitFor(() => expect(started).toHaveLength(3));
+    expect(maxActive).toBe(2);
+    expect(active).toBe(2);
+
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      const next = started.find((path) => pending.has(path));
+      if (next) pending.get(next)!();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      });
+      if (started.length === 5 && pending.size === 0 && !first.result.current.scanning) break;
+    }
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    await waitFor(() => expect(first.result.current.hydrating).toBeNull());
+
+    expect(started).toHaveLength(5);
+    expect(new Set(started).size).toBe(5);
+    expect(maxActive).toBe(2);
+    expect(first.result.current.inputs.map((input) => input.session?.path)).toEqual(started);
+    expect(first.result.current.inputs).toHaveLength(5);
+    expect(first.result.current.aggregate.sessionCount).toBe(5);
+    expect(first.result.current.aggregate.totals.input).toBe(5_000);
+    await waitFor(() =>
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeDefined()
+    );
+    for (const path of paths) {
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toContain(path);
+    }
+    first.unmount();
+
+    // 第二次挂载命中进程内解析缓存：预取不得对任何会话再发 readText。
+    const second = renderUsageHook(bridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(second.result.current.hydrating).toBeNull());
+    expect(started).toHaveLength(5);
+    expect(second.result.current.inputs).toHaveLength(5);
+    expect(second.result.current.aggregate.totals.input).toBe(5_000);
+    second.unmount();
+  });
+
+  it("stops prefetching and writes no cache when unmounted mid-scan", async () => {
+    const files: Record<string, string> = {};
+    const paths: string[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const path = `${PROJECTS_ROOT}/-repo-prefetch-cancel/pc-${index}.jsonl`;
+      paths.push(path);
+      files[path] =
+        userLine(`pc${index}-u`, `2026-05-0${index + 1}T10:00:00.000Z`) +
+        "\n" +
+        assistantLine(`pc${index}-a`, `2026-05-0${index + 1}T10:00:05.000Z`);
+    }
+    const bridges = createUsageBridges(files);
+    const originalReadText = bridges.fs.readText;
+    const started: string[] = [];
+    const pending = new Map<string, () => void>();
+    bridges.fs.readText = vi.fn((path: string) => {
+      if (!path.endsWith(".jsonl")) return originalReadText(path);
+      started.push(path);
+      return new Promise<string>((resolve) => {
+        pending.set(path, () => {
+          if (!pending.has(path)) return;
+          pending.delete(path);
+          resolve(files[path] ?? "");
+        });
+      });
+    });
+
+    const { unmount } = renderUsageHook(bridges);
+    await waitFor(() => expect(started).toHaveLength(2));
+
+    unmount();
+    for (const release of [...pending.values()]) release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(started).toHaveLength(2);
+    expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeUndefined();
+    for (const path of paths) {
+      expect(sharedSessionParseCache.get(path)).toBeUndefined();
+    }
+  });
+
+  it("cancels old prefetch reads when a new scan starts", async () => {
+    const files: Record<string, string> = {};
+    const paths: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const path = `${PROJECTS_ROOT}/-repo-prefetch-race/pr-${index}.jsonl`;
+      paths.push(path);
+      files[path] =
+        userLine(`pr${index}-u`, `2026-05-0${index + 1}T10:00:00.000Z`) +
+        "\n" +
+        assistantLine(`pr${index}-a`, `2026-05-0${index + 1}T10:00:05.000Z`);
+    }
+    const bridges = createUsageBridges(files);
+    const originalReadText = bridges.fs.readText;
+    const started: string[] = [];
+    const gated: Array<() => void> = [];
+    bridges.fs.readText = vi.fn((path: string) => {
+      if (!path.endsWith(".jsonl")) return originalReadText(path);
+      started.push(path);
+      // 只闸住旧扫描的预取窗口（前两次读）；重扫的读取立即完成。
+      if (started.length <= 2) {
+        return new Promise<string>((resolve) => {
+          gated.push(() => resolve(files[path] ?? ""));
+        });
+      }
+      return originalReadText(path);
+    });
+
+    const { result } = renderUsageHook(bridges);
+    await waitFor(() => expect(started).toHaveLength(2));
+
+    const extraPath = `${PROJECTS_ROOT}/-repo-prefetch-race/pr-3.jsonl`;
+    files[extraPath] =
+      userLine("pr3-u", "2026-05-04T10:00:00.000Z") +
+      "\n" +
+      assistantLine("pr3-a", "2026-05-04T10:00:05.000Z");
+    const importHandler = vi.mocked(bridges.events.onSessionImport).mock.calls[0]?.[0];
+    expect(importHandler).toBeTypeOf("function");
+    await act(async () => {
+      await importHandler?.(extraPath);
+    });
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.hydrating).toBeNull());
+    expect(result.current.progress).toEqual({ done: 4, total: 4 });
+    expect(result.current.inputs).toHaveLength(4);
+    expect(result.current.aggregate.messages).toBe(8);
+    expect(started).toHaveLength(6);
+
+    // 旧扫描的在途预取返回后：不继续读、不重复累加。
+    for (const release of gated) release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(started).toHaveLength(6);
+    expect(result.current.inputs).toHaveLength(4);
+    expect(result.current.aggregate.messages).toBe(8);
+  });
 });
