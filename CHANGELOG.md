@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-20
+
+本轮主题：**读得顺，才看得快**——会话文件读取移出主线程，预读与解析重叠，Codex 多路读取真正并行。
+
 ### Changed
 
 - **Claude 首段解析：文件读取移出主线程并预取流水线**：`read_text`、`read_head`、`read_codex_token_lines` 三个 Tauri 命令改为异步命令，文件 IO 放进 `tauri::async_runtime::spawn_blocking`，命令名、参数、返回形状与错误文案保持不变；多个并发读取（如 Codex 的 8 路）不再在 Rust 主线程排队、也不会在读取 50–100 MB 会话文件时堵住整条 IPC。前端用量页第一段与第二段 `hydrate` 增加小窗口读取预取（最多 2 个在途 `readText`）：只对投影缓存与进程内解析缓存都未命中的会话预读原文，按原顺序消费，当前会话解析时下一个文件已在读；缓存命中不读盘、单个读取失败仍按原路径跳过、取消/重扫时停止发起新读取并忽略在途结果（不写已取消扫描的缓存）。`parseCache` / 投影缓存写入、发布节奏与 `scanning` / `hydrating` 语义保持不变。本机真实数据（208 个会话文件 / 1.43 GB）读基准：串行 `read_to_string` 约 0.9–1.3 s，`spawn_blocking` 4 路并发约 0.31–0.33 s、8 路约 0.26 s（热缓存）；前端实测解析仍占首段主要时间（约 300 MB 子集 0.73–0.97 s），读取移出主线程与预取重叠主要减少卡顿并带来十余个百分点的首段提升，具体幅度取决于数据量与解析占比，不夸大（Issue #518）。

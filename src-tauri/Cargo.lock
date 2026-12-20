@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "cc-analyzer"
-version = "0.66.0"
+version = "0.67.0"
 dependencies = [
  "age",
  "base64 0.23.1",
