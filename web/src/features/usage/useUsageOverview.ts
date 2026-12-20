@@ -39,6 +39,7 @@ import {
 import { codexParseCacheFor } from "./codexParseCache";
 import { claudeProjectionCacheFor } from "./claudeProjectionCache";
 import { projectParsedSession } from "../sessions/parseJsonlProjection";
+import { createSessionReadPrefetcher } from "../sessions/sessionReadPrefetch";
 
 // 解析缓存与全局搜索共享同一单例（见 sessionParseCache.ts 的注释）：
 // 一个文件只解析一次，消费方再多也不重复付费。
@@ -149,7 +150,11 @@ export function useUsageOverview() {
    * `ParsedSession` 的完整结果仍只存在内存（见文件头隐私说明）。
    */
   const readSessionProjection = useCallback(
-    async (session: SessionMeta): Promise<SessionRead> => {
+    async (
+      session: SessionMeta,
+      readText?: () => Promise<string>,
+      isActive: () => boolean = () => true
+    ): Promise<SessionRead> => {
       const cachedProjection = projectionCache.get(
         session.path,
         session.mtimeMs,
@@ -181,8 +186,12 @@ export function useUsageOverview() {
         };
       }
 
-      const text = await bridges.fs.readText(session.path);
+      const text = await (readText
+        ? readText()
+        : bridges.fs.readText(session.path));
+      if (!isActive()) throw new Error("扫描已取消");
       const parsed = await parseJsonlTextAsync(text, session.path);
+      if (!isActive()) throw new Error("扫描已取消");
       parseCache.set(session.path, {
         mtimeMs: session.mtimeMs,
         sizeBytes: session.sizeBytes,
@@ -210,7 +219,11 @@ export function useUsageOverview() {
    * 已经把完整解析放进 `parseCache`，所以那条路径不会重复读盘。
    */
   const readFullSessionUsage = useCallback(
-    async (session: SessionMeta): Promise<SessionRead> => {
+    async (
+      session: SessionMeta,
+      readText?: () => Promise<string>,
+      isActive: () => boolean = () => true
+    ): Promise<SessionRead> => {
       const cached = parseCache.get(session.path);
       if (cached && cached.mtimeMs === session.mtimeMs && cached.sizeBytes === session.sizeBytes) {
         return {
@@ -222,8 +235,12 @@ export function useUsageOverview() {
         };
       }
 
-      const text = await bridges.fs.readText(session.path);
+      const text = await (readText
+        ? readText()
+        : bridges.fs.readText(session.path));
+      if (!isActive()) throw new Error("扫描已取消");
       const parsed = await parseJsonlTextAsync(text, session.path);
+      if (!isActive()) throw new Error("扫描已取消");
       parseCache.set(session.path, {
         mtimeMs: session.mtimeMs,
         sizeBytes: session.sizeBytes,
@@ -242,6 +259,8 @@ export function useUsageOverview() {
     const scanId = ++scanIdRef.current;
     // 新扫描一开始就让上一轮的第二段失效：它手里的 inputs 已经不是当前这份。
     hydrationIdRef.current += 1;
+    // 卸载 / 重扫时停止发起新的预取读取，并忽略已在途的结果（Issue #518）。
+    let disposed = false;
 
     setScanning(true);
     setHydrating(null);
@@ -278,7 +297,7 @@ export function useUsageOverview() {
       // Codex / Claude 投影两份磁盘缓存都只读一次。首次运行没有文件、坏
       // JSON、权限不足都按空缓存继续——缓存是可再生数据，绝不能挡住扫描。
       await Promise.all([codexCache.load(), projectionCache.load()]);
-      if (scanIdRef.current !== scanId) return;
+      if (disposed || scanIdRef.current !== scanId) return;
 
       const publish = () => {
         published = collected.length;
@@ -304,6 +323,8 @@ export function useUsageOverview() {
         let replaceFailed = 0;
         let replacements = new Map<string, UsageSessionInput>();
         const budget = new YieldBudget();
+        const hydrationActive = () =>
+          !disposed && hydrationIdRef.current === hydrationId && scanIdRef.current === scanId;
 
         const flush = () => {
           if (replacements.size === 0) return;
@@ -317,28 +338,58 @@ export function useUsageOverview() {
           );
         };
 
-        for (const session of scanTarget) {
-          if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
-          try {
-            const { input } = await readFullSessionUsage(session);
-            if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
-            if (input) replacements.set(session.path, input);
-          } catch {
-            // 第二段失败只记录：已发布的投影仍是一份正确（只是没有正文）的读数。
-            replaceFailed += 1;
+        // 只有 parseCache 未命中的会话才需要读盘；投影缓存命中后的冷启动
+        // 会在这里批量读原文，预取窗口让读取与完整解析重叠。
+        const needsRead = scanTarget.map((session) => {
+          const cached = parseCache.get(session.path);
+          return !(
+            cached &&
+            cached.mtimeMs === session.mtimeMs &&
+            cached.sizeBytes === session.sizeBytes
+          );
+        });
+        const prefetcher = createSessionReadPrefetcher(
+          scanTarget.map((session) => session.path),
+          needsRead,
+          (path) => bridges.fs.readText(path)
+        );
+
+        try {
+          for (let index = 0; index < scanTarget.length; index += 1) {
+            if (!hydrationActive()) return;
+            prefetcher.ensure(index);
+            const session = scanTarget[index]!;
+            try {
+              const { input } = await readFullSessionUsage(
+                session,
+                prefetcher.readerFor(index),
+                hydrationActive
+              );
+              if (!hydrationActive()) return;
+              if (input) replacements.set(session.path, input);
+            } catch {
+              // 取消不是失败：不再写缓存、不记 hydrationFailures。
+              if (!hydrationActive()) return;
+              // 第二段失败只记录：已发布的投影仍是一份正确（只是没有正文）的读数。
+              replaceFailed += 1;
+            } finally {
+              prefetcher.release(index);
+            }
+            replacedCount += 1;
+            if (replacedCount % PUBLISH_EVERY === 0 || replacedCount === scanTarget.length) {
+              flush();
+              setHydrating({ done: replacedCount, total: scanTarget.length });
+            }
+            if (budget.expired()) {
+              await yieldToMain();
+              budget.reset();
+            }
           }
-          replacedCount += 1;
-          if (replacedCount % PUBLISH_EVERY === 0 || replacedCount === scanTarget.length) {
-            flush();
-            setHydrating({ done: replacedCount, total: scanTarget.length });
-          }
-          if (budget.expired()) {
-            await yieldToMain();
-            budget.reset();
-          }
+        } finally {
+          prefetcher.stop();
         }
 
-        if (hydrationIdRef.current !== hydrationId || scanIdRef.current !== scanId) return;
+        if (!hydrationActive()) return;
         flush();
         setHydrating(null);
         setHydrationFailures(replaceFailed);
@@ -352,43 +403,79 @@ export function useUsageOverview() {
       } catch {
         codexFiles = [];
       }
-      if (scanIdRef.current !== scanId) return;
+      if (disposed || scanIdRef.current !== scanId) return;
       const total = scanTarget.length + codexFiles.length;
       setProgress({ done: 0, total });
 
+      const firstPassActive = () => !disposed && scanIdRef.current === scanId;
+
       try {
-        for (const session of scanTarget) {
-          if (scanIdRef.current !== scanId) return;
-          try {
-            const { input, health: sessionHealth } = await readSessionProjection(session);
-            if (scanIdRef.current !== scanId) return;
-            // H9 六数字：全会话级口径（不筛 records.length>0——空会话
-            // 也是「读到了的会话」，它的截断/警告同样是事实）。
-            healthClaude.sessions += 1;
-            healthClaude.totalRecords += sessionHealth.records;
-            healthClaude.unmatchedRecords += sessionHealth.unmatchedToolUses;
-            healthClaude.parseWarnings += sessionHealth.warnings;
-            healthClaude.truncatedLines += sessionHealth.unparsableLines;
-            healthClaude.missingUsage += sessionHealth.missingUsage;
-            if (input) {
-              collected.push(input);
-              mergeInto(accumulated, aggregateSessionInput(input));
+        // Issue #518：小型读取预取窗口。只对「投影缓存未命中且进程内解析
+        // 缓存也未命中」的会话预读原文；窗口最多 2 个在途读取，当前会话
+        // 解析时下一个文件已经在读，顺序与缓存写入路径不变。
+        const needsRead = scanTarget.map((session) => {
+          if (projectionCache.get(session.path, session.mtimeMs, session.sizeBytes)) {
+            return false;
+          }
+          const cached = parseCache.get(session.path);
+          return !(
+            cached &&
+            cached.mtimeMs === session.mtimeMs &&
+            cached.sizeBytes === session.sizeBytes
+          );
+        });
+        const prefetcher = createSessionReadPrefetcher(
+          scanTarget.map((session) => session.path),
+          needsRead,
+          (path) => bridges.fs.readText(path)
+        );
+
+        try {
+          for (let index = 0; index < scanTarget.length; index += 1) {
+            if (!firstPassActive()) return;
+            prefetcher.ensure(index);
+            const session = scanTarget[index]!;
+            try {
+              const { input, health: sessionHealth } = await readSessionProjection(
+                session,
+                prefetcher.readerFor(index),
+                firstPassActive
+              );
+              if (!firstPassActive()) return;
+              // H9 六数字：全会话级口径（不筛 records.length>0——空会话
+              // 也是「读到了的会话」，它的截断/警告同样是事实）。
+              healthClaude.sessions += 1;
+              healthClaude.totalRecords += sessionHealth.records;
+              healthClaude.unmatchedRecords += sessionHealth.unmatchedToolUses;
+              healthClaude.parseWarnings += sessionHealth.warnings;
+              healthClaude.truncatedLines += sessionHealth.unparsableLines;
+              healthClaude.missingUsage += sessionHealth.missingUsage;
+              if (input) {
+                collected.push(input);
+                mergeInto(accumulated, aggregateSessionInput(input));
+              }
+            } catch {
+              // 取消不是失败：不记 skipped、不写缓存。
+              if (!firstPassActive()) return;
+              // One unreadable session must not blank the whole dashboard.
+              failed += 1;
+            } finally {
+              prefetcher.release(index);
             }
-          } catch {
-            // One unreadable session must not blank the whole dashboard.
-            failed += 1;
+            done += 1;
+            setProgress({ done, total });
+            if (collected.length - published >= PUBLISH_EVERY) publish();
+            // Yield between sessions: `parseJsonlTextAsync` already yields inside
+            // a session, but a run of tiny sessions would otherwise hog the loop.
+            // 旧实现每会话一次 `setTimeout(0)`，后台窗口里被 WebKit 节流成约 1 秒；
+            // `yieldToMain` 走任务队列，且只在预算用满时才让出。
+            if (budget.expired()) {
+              await yieldToMain();
+              budget.reset();
+            }
           }
-          done += 1;
-          setProgress({ done, total });
-          if (collected.length - published >= PUBLISH_EVERY) publish();
-          // Yield between sessions: `parseJsonlTextAsync` already yields inside
-          // a session, but a run of tiny sessions would otherwise hog the loop.
-          // 旧实现每会话一次 `setTimeout(0)`，后台窗口里被 WebKit 节流成约 1 秒；
-          // `yieldToMain` 走任务队列，且只在预算用满时才让出。
-          if (budget.expired()) {
-            await yieldToMain();
-            budget.reset();
-          }
+        } finally {
+          prefetcher.stop();
         }
 
         // Codex 用量（Issue #445）：每条 token_usage_record 是一条增量读数，
@@ -414,7 +501,7 @@ export function useUsageOverview() {
           | { file: CodexSessionFile; error: true };
 
         for (let start = 0; start < codexFiles.length; start += CODEX_READ_CONCURRENCY) {
-          if (scanIdRef.current !== scanId) return;
+          if (disposed || scanIdRef.current !== scanId) return;
           const batch = codexFiles.slice(start, start + CODEX_READ_CONCURRENCY);
 
           const prefetched = await Promise.all(
@@ -438,7 +525,7 @@ export function useUsageOverview() {
               }
             })
           );
-          if (scanIdRef.current !== scanId) return;
+          if (disposed || scanIdRef.current !== scanId) return;
 
           for (const item of prefetched) {
             if ("error" in item) {
@@ -456,7 +543,7 @@ export function useUsageOverview() {
               }
             } else {
               const rollout = await parseCodexRolloutAsync(item.text);
-              if (scanIdRef.current !== scanId) return;
+              if (disposed || scanIdRef.current !== scanId) return;
               healthCodex.inspectedFiles += 1;
               addCodexRolloutToHealth(healthCodex, rollout);
               codexCache.set(
@@ -500,7 +587,7 @@ export function useUsageOverview() {
           codex: { ...healthCodex, models: [...healthCodex.models] }
         });
       } finally {
-        if (scanIdRef.current === scanId) {
+        if (!disposed && scanIdRef.current === scanId) {
           setScanning(false);
           setScannedAt(Date.now());
           // 落盘不参与「扫描完成」的等待：大文件序列化会拖慢首屏，而缓存
@@ -515,8 +602,10 @@ export function useUsageOverview() {
 
     void scan();
 
-    // 卸载 / 重扫：让进行中的第二段失效，不再向已卸载的页面写 state。
+    // 卸载 / 重扫：让进行中的第一段 / 第二段失效，不再发起新读取、不再向
+    // 已卸载的页面写 state。
     return () => {
+      disposed = true;
       hydrationIdRef.current += 1;
     };
   }, [scanTarget, readSessionProjection, readFullSessionUsage, codexCache, projectionCache]);

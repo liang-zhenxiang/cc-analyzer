@@ -128,20 +128,44 @@ fn stat(path: String) -> Result<StatInfo, String> {
     })
 }
 
-#[tauri::command]
-fn read_text(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| io_error("读取文件失败", e))
+/// 把阻塞式文件读取移出 Tauri 主线程（Issue #518）。
+///
+/// 同步 `#[tauri::command]` 在 Tauri 主线程执行：读 50–100 MB 会话文件时
+/// 整条 IPC 会被一个命令堵住，后续读请求只能排队。这里统一放进
+/// `spawn_blocking` 的阻塞线程池，多个并发 `read_text` 才能真正并行；命令名、
+/// 参数、返回形状与错误文案保持逐字不变。
+async fn run_blocking_read<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    match tauri::async_runtime::spawn_blocking(task).await {
+        Ok(result) => result,
+        Err(_) => Err("读取文件失败: 后台读取任务失败".to_string()),
+    }
+}
+
+fn read_text_blocking(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| io_error("读取文件失败", e))
 }
 
 #[tauri::command]
-fn read_head(path: String, max_bytes: u64) -> Result<String, String> {
-    use std::io::Read;
-    let file = std::fs::File::open(&path).map_err(|e| io_error("读取文件失败", e))?;
+async fn read_text(path: String) -> Result<String, String> {
+    run_blocking_read(move || read_text_blocking(&path)).await
+}
+
+fn read_head_blocking(path: &str, max_bytes: u64) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| io_error("读取文件失败", e))?;
     let mut bytes = Vec::new();
     file.take(max_bytes)
         .read_to_end(&mut bytes)
         .map_err(|e| io_error("读取文件失败", e))?;
     Ok(string_from_head(bytes))
+}
+
+#[tauri::command]
+async fn read_head(path: String, max_bytes: u64) -> Result<String, String> {
+    run_blocking_read(move || read_head_blocking(&path, max_bytes)).await
 }
 
 /// Codex rollout 单行上限（Issue #445）：8 MB。
@@ -227,12 +251,18 @@ fn codex_token_lines_from_reader<R: BufRead>(
 /// 用 `tauri::ipc::Response` 走**原始字节**而不是 JSON 字符串：实测 41 MB
 /// 的字符串走 JSON IPC 要约 17 秒（Tauri 需要转义/再解析），原始字节通道
 /// 没有这层开销。前端用 `TextDecoder` 还原成同一个字符串，JS 解析器不变。
-#[tauri::command]
-fn read_codex_token_lines(path: String) -> Result<tauri::ipc::Response, String> {
-    let file = std::fs::File::open(&path).map_err(|e| io_error("读取文件失败", e))?;
+fn read_codex_token_lines_blocking(path: &str) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| io_error("读取文件失败", e))?;
     let text = codex_token_lines_from_reader(BufReader::new(file), CODEX_MAX_LINE_BYTES)
         .map_err(|e| io_error("读取文件失败", e))?;
-    Ok(tauri::ipc::Response::new(text.into_bytes()))
+    Ok(text.into_bytes())
+}
+
+#[tauri::command]
+async fn read_codex_token_lines(path: String) -> Result<tauri::ipc::Response, String> {
+    // `Response` 在 await 之后（异步命令线程上）构造；阻塞线程只回传 Vec<u8>。
+    let bytes = run_blocking_read(move || read_codex_token_lines_blocking(&path)).await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -4052,8 +4082,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        codex_token_lines_from_reader, home_dir_from, io_error, read_codex_token_lines,
-        string_from_head, write_binary, write_text_atomic,
+        codex_token_lines_from_reader, home_dir_from, io_error, read_codex_token_lines, read_head,
+        read_text, string_from_head, write_binary, write_text_atomic,
     };
     use std::collections::BTreeSet;
     use std::ffi::OsString;
@@ -4185,6 +4215,57 @@ mod tests {
         assert_eq!(io_error("写入文件失败", error), "写入文件失败: 拒绝访问");
     }
 
+    // --- 异步读命令（Issue #518）：仍走 spawn_blocking 且错误文案 / 截断口径不变 ---
+
+    #[test]
+    fn async_read_text_returns_the_full_file() {
+        let dir = scratch_dir("read-text");
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        let path = dir.join("session.jsonl");
+        std::fs::write(&path, "line1\nline2\n").expect("write fixture");
+
+        let content =
+            tauri::async_runtime::block_on(read_text(path.to_string_lossy().into_owned()))
+                .expect("read_text should succeed");
+
+        assert_eq!(content, "line1\nline2\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_read_text_missing_file_keeps_the_old_error_text() {
+        let dir = scratch_dir("read-text-missing");
+        let path = dir.join("missing.jsonl");
+
+        let error = tauri::async_runtime::block_on(read_text(path.to_string_lossy().into_owned()))
+            .expect_err("missing file must fail");
+
+        assert!(error.contains("读取文件失败"), "unexpected: {error}");
+        assert!(error.contains("文件或目录不存在"), "unexpected: {error}");
+        assert!(
+            !error.contains("cc-analyzer-read-text-missing"),
+            "错误文案不应泄漏路径: {error}"
+        );
+    }
+
+    #[test]
+    fn async_read_head_truncates_at_the_byte_limit() {
+        let dir = scratch_dir("read-head");
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        let path = dir.join("session.jsonl");
+        std::fs::write(&path, "中文会话").expect("write fixture");
+        let raw = path.to_string_lossy().into_owned();
+
+        let partial = tauri::async_runtime::block_on(read_head(raw.clone(), 4))
+            .expect("read_head should succeed");
+        let full =
+            tauri::async_runtime::block_on(read_head(raw, 100)).expect("read_head should succeed");
+
+        assert_eq!(partial, "中");
+        assert_eq!(full, "中文会话");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // --- string_from_head：read_head 按字节截断，截口落在字符中间时不能产出半个字符 ---
 
     #[test]
@@ -4282,11 +4363,12 @@ mod tests {
 
     #[test]
     fn codex_filter_missing_file_is_an_error_without_leaking_the_path() {
-        let error =
-            match read_codex_token_lines("/definitely/not/here/codex-rollout.jsonl".to_string()) {
-                Ok(_) => panic!("不存在的文件必须返回 Err"),
-                Err(error) => error,
-            };
+        let error = match tauri::async_runtime::block_on(read_codex_token_lines(
+            "/definitely/not/here/codex-rollout.jsonl".to_string(),
+        )) {
+            Ok(_) => panic!("不存在的文件必须返回 Err"),
+            Err(error) => error,
+        };
 
         assert!(error.contains("文件或目录不存在"), "实际错误：{error}");
         assert!(
