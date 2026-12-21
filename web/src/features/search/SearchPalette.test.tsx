@@ -1,10 +1,15 @@
-import { createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
+import {
+  clearSessionNote,
+  resetSessionNotesForTest,
+  setSessionNote
+} from "../sessions/sessionNotes";
 import { sharedSearchIndex } from "./searchIndex";
 import { SearchPalette } from "./SearchPalette";
 
@@ -194,7 +199,7 @@ const SOURCE_FILES = {
 
 function renderPalette(
   files: Record<string, string> = FILES,
-  overrides: { onReveal?: (path: string, recordId: string) => void } = {}
+  overrides: { onReveal?: (path: string, recordId: string | null) => void } = {}
 ) {
   const onReveal = overrides.onReveal ?? vi.fn();
   const onClose = vi.fn();
@@ -215,7 +220,7 @@ const chipOf = (name: string) => screen.getByRole("button", { name });
  * 恰恰是要断言的合法状态，不该在断言前先抛错。
  */
 const rows = () =>
-  screen.queryAllByRole("button", { name: /^(我|助手|工具输出|文件路径|错误)：/ });
+  screen.queryAllByRole("button", { name: /^(我|助手|工具输出|文件路径|错误|备注与标签)：/ });
 
 describe("SearchPalette", () => {
   beforeEach(() => {
@@ -331,7 +336,7 @@ describe("来源过滤器", () => {
     sharedSearchIndex.clear();
   });
 
-  it("默认五个来源全选，六枚 chip 的档位与锚点齐全", async () => {
+  it("默认六个来源全选，七枚 chip 的档位与锚点齐全", async () => {
     renderPalette(SOURCE_FILES);
     const group = screen.getByRole("group", { name: "按来源过滤搜索结果" });
     expect(group).toHaveAttribute("data-probe", "search-filters");
@@ -342,7 +347,8 @@ describe("来源过滤器", () => {
       "assistant",
       "tool-output",
       "file-path",
-      "error"
+      "error",
+      "note"
     ]);
     expect([...chips].map((chip) => chip.textContent)).toEqual([
       "全部",
@@ -350,7 +356,8 @@ describe("来源过滤器", () => {
       "助手",
       "工具输出",
       "文件路径",
-      "错误"
+      "错误",
+      "备注与标签"
     ]);
     for (const chip of chips) expect(chip).toHaveAttribute("aria-pressed", "true");
   });
@@ -475,6 +482,11 @@ describe("样式（CSS 不变量）", () => {
     expect(css).toMatch(/\.snippet\s*\{[^}]*flex:\s*1 1 auto/s);
     expect(css).toMatch(/\.source\s*\{[^}]*flex:\s*none/s);
     expect(css).toMatch(/\.time\s*\{[^}]*flex:\s*none/s);
+  });
+
+  it("长片段不把结果行撑出面板：会话网格列可收缩，行自身 min-width 为 0", () => {
+    expect(css).toMatch(/\.session\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/s);
+    expect(css).toMatch(/\.item\s*\{[^}]*min-width:\s*0/s);
   });
 });
 
@@ -1022,5 +1034,137 @@ describe("搜索 2.0 · 分布带 CSS 不变量", () => {
     expect(paletteCss).toMatch(/\.projectSelect\s*\{[^}]*appearance:\s*none/s);
     // 分布带以外也不新增语义色：清除筛选是动作，不是警告。
     expect(paletteCss).not.toMatch(/\.clearFilters[^}]*--warning/s);
+  });
+});
+
+/**
+ * 备注与标签来源（Issue #523）：索引订阅 `useSessionNotes()`，备注 / 标签
+ * 修改与清除后结果随之更新；点击只落到会话（`recordId` 为 null）。
+ */
+describe("备注与标签来源（Issue #523）", () => {
+  const SOURCE_NOTE_PATH = `${PROJECTS_ROOT}/-repo-sources/sources.jsonl`;
+  const ALPHA_PATH = `${PROJECTS_ROOT}/-repo-alpha/aaa.jsonl`;
+
+  beforeEach(() => {
+    sharedSearchIndex.clear();
+    resetSessionNotesForTest();
+  });
+
+  afterEach(() => {
+    resetSessionNotesForTest();
+  });
+
+  const sourceOfRow = (row: HTMLElement) =>
+    row.querySelector("[data-probe='search-source']")!.getAttribute("data-source");
+
+  it("备注与标签进结果：来源标签与片段正确，点击只落到会话（recordId=null）", async () => {
+    setSessionNote(ALPHA_PATH, {
+      note: "排查回归验收",
+      tags: ["回归", "导出验收"]
+    });
+    const onReveal = vi.fn();
+    const { onClose } = renderPalette(FILES, { onReveal });
+
+    await userEvent.type(inputOf(), "导出验收");
+    const row = await screen.findByRole("button", { name: /^备注与标签：/ });
+    expect(sourceOfRow(row)).toBe("note");
+    expect(row.querySelector("[data-probe='search-source']")!.textContent).toBe("备注与标签");
+    expect(row.querySelector("[data-probe='search-snippet']")!.textContent).toContain(
+      "标签：回归、导出验收"
+    );
+
+    await userEvent.click(row);
+    expect(onReveal).toHaveBeenCalledWith(ALPHA_PATH, null);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("来源过滤多一档「备注与标签」：只选它时只剩备注命中", async () => {
+    setSessionNote(SOURCE_NOTE_PATH, { note: "关键词 备注专属", tags: [] });
+    renderPalette(SOURCE_FILES);
+    await userEvent.type(inputOf(), "关键词");
+    await waitForRows(6);
+
+    await userEvent.click(chipOf("全部"));
+    await waitFor(() => expect(rows()).toHaveLength(0));
+    await userEvent.click(chipOf("备注与标签"));
+
+    const remaining = await waitForRows(1);
+    expect(sourceOfRow(remaining[0])).toBe("note");
+    expect(chipOf("备注与标签")).toHaveAttribute("aria-pressed", "true");
+    expect(chipOf("我")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("`备注:` 前缀只清到备注与标签这一类，并同时匹配标签名", async () => {
+    setSessionNote(SOURCE_NOTE_PATH, { note: "备注正文", tags: ["回归标签"] });
+    renderPalette(SOURCE_FILES);
+    const input = inputOf();
+    await userEvent.type(input, "备注:回归标签");
+
+    expect(input).toHaveValue("回归标签");
+    const remaining = await waitForRows(1);
+    expect(sourceOfRow(remaining[0])).toBe("note");
+    expect(chipOf("备注与标签")).toHaveAttribute("aria-pressed", "true");
+    expect(chipOf("助手")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("修改备注文本后旧词不再命中、新词命中（条目数不变也重算）", async () => {
+    setSessionNote(SOURCE_NOTE_PATH, { note: "旧词专属", tags: [] });
+    renderPalette(SOURCE_FILES);
+    const input = inputOf();
+    await userEvent.type(input, "旧词专属");
+    await waitForRows(1);
+
+    act(() => {
+      setSessionNote(SOURCE_NOTE_PATH, { note: "新词专属", tags: [] });
+    });
+    await waitFor(() => expect(rows()).toHaveLength(0));
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "新词专属");
+    const remaining = await waitForRows(1);
+    expect(sourceOfRow(remaining[0])).toBe("note");
+  });
+
+  it("清除备注与标签后旧文本不再命中（备注与标签都消失）", async () => {
+    setSessionNote(SOURCE_NOTE_PATH, {
+      note: "清除前的专属词",
+      tags: ["临时标签"]
+    });
+    renderPalette(SOURCE_FILES);
+    const input = inputOf();
+    await userEvent.type(input, "清除前的专属词");
+    await waitForRows(1);
+
+    act(() => {
+      clearSessionNote(SOURCE_NOTE_PATH);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(0));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveAttribute("data-state", "zero")
+    );
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "临时标签");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveAttribute("data-state", "zero"));
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("空备注空标签不产生条目；同一会话备注与标签同时命中只出一行", async () => {
+    setSessionNote(SOURCE_NOTE_PATH, { note: "", tags: [] });
+    const first = renderPalette(SOURCE_FILES);
+    await userEvent.type(inputOf(), "关键词");
+    await waitForRows(5);
+    expect(screen.getByRole("status").textContent).toBe("5 条命中 · 已索引 5 条");
+    first.unmount();
+
+    sharedSearchIndex.clear();
+    setSessionNote(SOURCE_NOTE_PATH, {
+      note: "重复词 备注",
+      tags: ["重复词"]
+    });
+    renderPalette(SOURCE_FILES);
+    await userEvent.type(inputOf(), "重复词");
+    const remaining = await waitForRows(1);
+    expect(sourceOfRow(remaining[0])).toBe("note");
   });
 });

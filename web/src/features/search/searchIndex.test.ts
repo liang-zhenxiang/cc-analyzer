@@ -7,13 +7,19 @@ import {
   GlobalSearchIndex,
   entryOf,
   entriesOfSession,
+  noteEntryOf,
   scanHits,
   searchDistribution,
   searchEntries,
   snippetOf
 } from "./searchIndex";
 import type { SearchGroup } from "./searchIndex";
-import { INDEX_TEXT_LIMIT, sourcesOfRecord } from "./searchSources";
+import {
+  INDEX_TEXT_LIMIT,
+  noteSourceOf,
+  parseSearchQueryPrefix,
+  sourcesOfRecord
+} from "./searchSources";
 import type { SearchEntry } from "./searchIndex";
 
 import ansiFixture from "../../../tests/fixtures/session-ansi.jsonl?raw";
@@ -628,6 +634,148 @@ describe("跨夏令时：窗口按本地日键推进，不用 +86_400_000", () =
       if (original === undefined) delete process.env.TZ;
       else process.env.TZ = original;
     }
+  });
+});
+
+describe("备注与标签进索引（Issue #523）", () => {
+  function noteMeta(path: string, projectLabel: string, mtimeMs: number): SessionMeta {
+    return { path, projectLabel, mtimeMs } as SessionMeta;
+  }
+
+  it("noteEntryOf：备注与标签合并成一条，来源 note、时间取 mtimeMs、recordId 为 null", () => {
+    const session = noteMeta("/a.jsonl", "-repo-a", T(4));
+    const entry = noteEntryOf(session, {
+      note: "排查回归问题",
+      tags: ["回归", "导出验收"],
+      updatedAt: 1
+    });
+    expect(entry).toMatchObject({
+      sessionPath: "/a.jsonl",
+      projectLabel: "-repo-a",
+      recordId: null,
+      timestamp: T(4),
+      source: "note"
+    });
+    expect(entry!.text).toContain("排查回归问题");
+    expect(entry!.text).toContain("标签：回归、导出验收");
+    expect(entry!.haystack).toBe(entry!.text.toLowerCase());
+  });
+
+  it("空备注空标签不产生条目；只有标签也进索引；ANSI 被剥掉", () => {
+    expect(
+      noteEntryOf(meta("/a.jsonl", "-repo-a"), { note: "  ", tags: [], updatedAt: 0 })
+    ).toBeNull();
+    expect(noteSourceOf({ note: "", tags: ["   "] })).toBeNull();
+    const tagsOnly = noteEntryOf(meta("/a.jsonl", "-repo-a"), {
+      note: "",
+      tags: ["回归"],
+      updatedAt: 0
+    });
+    expect(tagsOnly?.text).toBe("标签：回归");
+    const ansi = noteEntryOf(meta("/a.jsonl", "-repo-a"), {
+      note: "\u001b[31m红字\u001b[0m",
+      tags: [],
+      updatedAt: 0
+    });
+    expect(ansi?.text).toBe("红字");
+    expect(ansi?.haystack).not.toContain("\u001b");
+  });
+
+  it("索引随 setNotes 更新：新增命中、修改替换、清除后旧文本不再命中", () => {
+    const index = new GlobalSearchIndex();
+    const session = noteMeta("/a.jsonl", "-repo-a", T(4));
+    index.add(session, parsed([record("r1", T(1), "普通消息")]));
+    expect(index.search("回归")).toEqual([]);
+
+    index.setNotes({ "/a.jsonl": { note: "排查回归", tags: ["导出验收"], updatedAt: 1 } });
+    expect(hitsOf(index.search("回归")).map((h) => [h.source, h.recordId])).toEqual([
+      ["note", null]
+    ]);
+    expect(hitsOf(index.search("导出验收")).map((h) => h.source)).toEqual(["note"]);
+
+    index.setNotes({ "/a.jsonl": { note: "改成了发布检查", tags: [], updatedAt: 2 } });
+    expect(index.search("回归")).toEqual([]);
+    expect(hitsOf(index.search("发布检查")).map((h) => h.source)).toEqual(["note"]);
+
+    index.setNotes({});
+    expect(index.search("发布检查")).toEqual([]);
+    expect(index.entryCount).toBe(1);
+  });
+
+  it("同一会话既有备注又有标签时只产出一条结果，不重复", () => {
+    const index = new GlobalSearchIndex();
+    index.add(noteMeta("/a.jsonl", "-repo-a", T(4)), parsed([record("r1", T(1), "普通消息")]));
+    index.setNotes({
+      "/a.jsonl": { note: "回归排查", tags: ["回归", "导出验收"], updatedAt: 1 }
+    });
+    const hits = hitsOf(index.search("回归"));
+    expect(hits).toHaveLength(1);
+    expect(hits[0].source).toBe("note");
+    expect(hits[0].recordId).toBeNull();
+  });
+
+  it("只有标签的会话：命中片段就是 `标签：…`", () => {
+    const index = new GlobalSearchIndex();
+    index.add(noteMeta("/t.jsonl", "-repo-t", T(4)), parsed([]));
+    index.setNotes({ "/t.jsonl": { note: "", tags: ["回归", "导出验收"], updatedAt: 1 } });
+    const hits = hitsOf(index.search("导出验收"));
+    expect(hits).toHaveLength(1);
+    expect(snippetOf(hits[0])).toBe("标签：回归、导出验收");
+  });
+
+  it("来源 / 时间 / 项目筛选对备注条目生效", () => {
+    const index = new GlobalSearchIndex();
+    index.add(
+      noteMeta("/old.jsonl", "-repo-old", at(2026, 11, 1, 12)),
+      parsed([record("o1", at(2026, 11, 1, 12), "普通消息")])
+    );
+    index.add(
+      noteMeta("/new.jsonl", "-repo-new", at(2026, 11, 30, 12)),
+      parsed([record("n1", at(2026, 11, 30, 12), "普通消息")])
+    );
+    index.setNotes({
+      "/old.jsonl": { note: "共同词 旧会话", tags: [], updatedAt: 1 },
+      "/new.jsonl": { note: "共同词 新会话", tags: [], updatedAt: 1 }
+    });
+
+    const paths = (filter?: Parameters<typeof searchEntries>[3]) =>
+      hitsOf(index.search("共同词", 50, filter))
+        .map((h) => h.sessionPath)
+        .sort();
+
+    expect(paths({ sources: new Set(["note"]) })).toEqual(["/new.jsonl", "/old.jsonl"]);
+    expect(paths({ sources: new Set(["user", "assistant"]) })).toEqual([]);
+    expect(paths({ sinceMs: at(2026, 11, 15, 0) })).toEqual(["/new.jsonl"]);
+    expect(paths({ projectLabels: new Set(["-repo-old"]) })).toEqual(["/old.jsonl"]);
+    const dist = index.distribution("共同词", { sinceMs: at(2026, 11, 15, 0) });
+    expect(dist.total).toBe(1);
+    expect(dist.byProject).toEqual([{ projectLabel: "-repo-new", count: 1 }]);
+  });
+
+  it("尚未扫描的会话不产生备注条目；retain 移除会话时连同备注条目一起清掉", () => {
+    const index = new GlobalSearchIndex();
+    index.setNotes({ "/ghost.jsonl": { note: "幽灵", tags: [], updatedAt: 1 } });
+    expect(index.search("幽灵")).toEqual([]);
+    expect(index.entryCount).toBe(0);
+
+    index.add(noteMeta("/a.jsonl", "-repo-a", T(4)), parsed([record("r1", T(1), "普通消息")]));
+    expect(index.search("幽灵")).toEqual([]);
+    index.setNotes({
+      "/a.jsonl": { note: "幽灵", tags: [], updatedAt: 1 },
+      "/ghost.jsonl": { note: "幽灵", tags: [], updatedAt: 1 }
+    });
+    expect(hitsOf(index.search("幽灵"))).toHaveLength(1);
+    index.retain(new Set());
+    expect(index.search("幽灵")).toEqual([]);
+    expect(index.entryCount).toBe(0);
+  });
+
+  it("`备注:` / `note:` 前缀解析到 note 来源；既有前缀语义不变", () => {
+    expect(parseSearchQueryPrefix("备注:回归")).toEqual({ source: "note", rest: "回归" });
+    expect(parseSearchQueryPrefix("note:回归")).toEqual({ source: "note", rest: "回归" });
+    expect(parseSearchQueryPrefix("备注：回归")).toBeNull();
+    expect(parseSearchQueryPrefix("路径:app.ts")).toEqual({ source: "file-path", rest: "app.ts" });
+    expect(parseSearchQueryPrefix("错误:boom")).toEqual({ source: "error", rest: "boom" });
   });
 });
 

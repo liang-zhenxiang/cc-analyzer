@@ -250,13 +250,17 @@
   white-space: nowrap;
 }
 
+/* 显式 minmax(0, 1fr)：默认的 auto 轨道按内容的 min-content 撑宽，长备注
+   片段（nowrap）会把整行推出面板，把右侧相对时间裁掉。 */
 .session {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .item {
   display: flex;
   width: 100%;
+  min-width: 0;
   gap: var(--sp-2);
   /* 来源标签是固定高的盒子，baseline 对齐会让它浮起来。 */
   align-items: center;
