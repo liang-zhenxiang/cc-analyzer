@@ -1,19 +1,21 @@
 import type { ParsedSession } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
+import type { SessionNote } from "../sessions/sessionNotes";
 import { stripAnsi } from "../../lib/ansi";
 import { formatProjectPath } from "../../lib/format";
 import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
-import { messageSourceOf, sourcesOfRecord } from "./searchSources";
+import { messageSourceOf, noteSourceOf, sourcesOfRecord } from "./searchSources";
 import type { SearchSource } from "./searchSources";
 
 /**
  * In-memory, case-insensitive substring search over every parsed session.
  *
- * Four sources feed it (see `searchSources.ts` for the extraction rules): the
- * user / assistant message text, tool output, the file paths a tool touched,
- * and the text of a failed tool call. v1 is deliberately plain: no fuzzy
- * matching, no ranking tricks — the problem it solves is "I cannot find that
- * conversation at all", and a substring that finds it beats a ranker that
+ * Five record sources feed it (see `searchSources.ts` for the extraction rules):
+ * the user / assistant message text, tool output, the file paths a tool touched,
+ * the text of a failed tool call, and — as a session-level sixth source
+ * (Issue #523) — the user's own notes and tags. v1 is deliberately plain: no
+ * fuzzy matching, no ranking tricks — the problem it solves is "I cannot find
+ * that conversation at all", and a substring that finds it beats a ranker that
  * almost does. The index never touches disk: search history is nobody's
  * business but the user's.
  */
@@ -22,7 +24,12 @@ export type { SearchSource };
 export type SearchEntry = {
   sessionPath: string;
   projectLabel: string;
-  recordId: string;
+  /**
+   * 命中落到的那条记录。备注与标签是会话级条目（Issue #523），
+   * `null` 表示只落到会话、不定位具体记录——与 reveal 握手的
+   * `recordId: null` 同义。
+   */
+  recordId: string | null;
   timestamp: number;
   /** 这一条来自哪一类来源——结果里的标签与来源筛选器都用它。 */
   source: SearchSource;
@@ -98,6 +105,29 @@ export function entriesOfSession(session: SessionMeta, parsed: ParsedSession): S
   return entries;
 }
 
+/**
+ * 会话级备注与标签条目（Issue #523）：每个有备注或标签的会话产出**一条**，
+ * 备注与标签合并在 `text` 里（`标签：a、b` 换行在后），所以同一会话既有备注
+ * 又有标签时也只占一行结果。时间戳用会话的 `mtimeMs`——时间筛选与分布统计
+ * 描述的是「这个会话发生在什么时候」，而不是「备注什么时候改的」。
+ * `recordId` 为 `null`：点击只打开会话，不定位记录。
+ */
+export function noteEntryOf(session: SessionMeta, note: SessionNote): SearchEntry | null {
+  const source = noteSourceOf(note);
+  if (source === null) return null;
+  const timestamp =
+    typeof session.mtimeMs === "number" && Number.isFinite(session.mtimeMs) ? session.mtimeMs : 0;
+  return {
+    sessionPath: session.path,
+    projectLabel: session.projectLabel,
+    recordId: null,
+    timestamp,
+    source: "note",
+    haystack: source.haystack,
+    text: source.text
+  };
+}
+
 const SNIPPET_RADIUS = 32;
 
 /**
@@ -166,7 +196,9 @@ export function scanHits(
     if (!matchesFilter(entry, filter)) continue;
     const at = entry.haystack.indexOf(query);
     if (at === -1) continue;
-    const recordKey = `${entry.sessionPath}\u0000${entry.recordId}`;
+    const recordKey = `${entry.sessionPath}\u0000${
+      entry.recordId === null ? "\u0000note" : entry.recordId
+    }`;
     if (seenRecords.has(recordKey)) continue;
     seenRecords.add(recordKey);
     hits.push({ ...entry, matchAt: at, matchLength: query.length });
@@ -326,6 +358,10 @@ export function searchDistribution(
 export class GlobalSearchIndex {
   private entries: SearchEntry[] = [];
   private knownPaths = new Set<string>();
+  /** path → SessionMeta：备注条目需要项目名与会话时间（Issue #523）。 */
+  private sessionMetas = new Map<string, SessionMeta>();
+  /** 当前备注状态（localStorage 的纯内存镜像）；只保留在索引生命周期内。 */
+  private notes: Readonly<Record<string, SessionNote>> = {};
 
   get size(): number {
     return this.entries.length;
@@ -343,6 +379,8 @@ export class GlobalSearchIndex {
   clear(): void {
     this.entries = [];
     this.knownPaths = new Set();
+    this.sessionMetas = new Map();
+    this.notes = {};
   }
 
   /** Distinct sessions indexed — the progress numerator. */
@@ -354,16 +392,46 @@ export class GlobalSearchIndex {
     return this.knownPaths.has(path);
   }
 
+  /**
+   * 备注/标签变化时调用：先摘掉旧的全部 `note` 条目再按当前备注重建，
+   * 所以修改与清除都不会残留旧文本。备注只对已索引的会话生效——尚未扫描到
+   * 的会话会在 `add` 时按这份状态补上自己的条目。
+   */
+  setNotes(notes: Readonly<Record<string, SessionNote>>): void {
+    this.notes = notes;
+    this.rebuildNoteEntries();
+  }
+
+  private noteEntryFor(session: SessionMeta): SearchEntry | null {
+    if (!Object.prototype.hasOwnProperty.call(this.notes, session.path)) return null;
+    const note = this.notes[session.path];
+    return note === undefined ? null : noteEntryOf(session, note);
+  }
+
+  private rebuildNoteEntries(): void {
+    this.entries = this.entries.filter((entry) => entry.source !== "note");
+    for (const session of this.sessionMetas.values()) {
+      const entry = this.noteEntryFor(session);
+      if (entry !== null) this.entries.push(entry);
+    }
+  }
+
   add(session: SessionMeta, parsed: ParsedSession): void {
     if (this.knownPaths.has(session.path)) return;
     this.knownPaths.add(session.path);
+    this.sessionMetas.set(session.path, session);
     this.entries.push(...entriesOfSession(session, parsed));
+    const noteEntry = this.noteEntryFor(session);
+    if (noteEntry !== null) this.entries.push(noteEntry);
   }
 
   /** Removes sessions no longer present (refresh/import changed the list). */
   retain(paths: ReadonlySet<string>): void {
     this.entries = this.entries.filter((entry) => paths.has(entry.sessionPath));
     this.knownPaths = new Set([...this.knownPaths].filter((path) => paths.has(path)));
+    for (const path of this.sessionMetas.keys()) {
+      if (!paths.has(path)) this.sessionMetas.delete(path);
+    }
   }
 
   search(query: string, limit?: number, filter?: SearchFilter): SearchGroup[] {

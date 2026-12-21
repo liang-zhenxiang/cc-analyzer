@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { snippetOf, sharedSearchIndex, type SearchFilter, type SearchHit } from "./searchIndex";
+import { parseSearchQueryPrefix } from "./searchSources";
 import type { SearchSource } from "./searchSources";
 import { useSearchIndex } from "./useSearchIndex";
 import { formatProjectPath, formatRelativeTime } from "../../lib/format";
@@ -25,24 +26,26 @@ import styles from "./SearchPalette.module.css";
 type FlatItem = { hit: SearchHit; sessionPath: string };
 
 /**
- * 五类来源的可见文案。这张表与 `data-source` 一一对应，e2e 与真机门禁按它逐项
- * 对账——文案与数据脱节时先红的是它们，因此这里不允许出现表外的第五种写法。
+ * 六类来源的可见文案。这张表与 `data-source` 一一对应，e2e 与真机门禁按它逐项
+ * 对账——文案与数据脱节时先红的是它们，因此这里不允许出现表外的写法。
  */
 const SOURCE_LABELS: Record<SearchSource, string> = {
   user: "我",
   assistant: "助手",
   "tool-output": "工具输出",
   "file-path": "文件路径",
-  error: "错误"
+  error: "错误",
+  note: "备注与标签"
 };
 
-/** 过滤条的档位顺序；`全部` 是快捷开关，不是第六个来源。 */
+/** 过滤条的档位顺序；`全部` 是快捷开关，不是第七个来源。 */
 const SOURCE_ORDER: readonly SearchSource[] = [
   "user",
   "assistant",
   "tool-output",
   "file-path",
-  "error"
+  "error",
+  "note"
 ];
 
 /** 时间档位。`all` 是默认档：不改变「⌘K 能搜到一切」的既有承诺。 */
@@ -56,33 +59,6 @@ const RANGE_LABELS: Record<RangeKey, string> = {
 };
 
 type StatusState = "idle" | "indexing" | "hits" | "zero" | "filtered-zero";
-
-/**
- * 输入糖：查询串开头的前缀等价于点选对应 chip（只清到这一类），前缀本身不参与
- * 子串匹配。表就是规格定死的那五行，长前缀在前，避免短前缀先命中。
- */
-const QUERY_PREFIXES: ReadonlyArray<readonly [string, SearchSource]> = [
-  ["文件路径:", "file-path"],
-  ["路径:", "file-path"],
-  ["source:file-path", "file-path"],
-  ["file:", "file-path"],
-  ["错误:", "error"],
-  ["error:", "error"],
-  ["助手:", "assistant"],
-  ["assistant:", "assistant"],
-  ["输出:", "tool-output"],
-  ["tool:", "tool-output"],
-  ["我:", "user"],
-  ["me:", "user"]
-];
-
-function parseQueryPrefix(raw: string): { source: SearchSource; rest: string } | null {
-  const lowered = raw.toLowerCase();
-  for (const [prefix, source] of QUERY_PREFIXES) {
-    if (lowered.startsWith(prefix)) return { source, rest: raw.slice(prefix.length) };
-  }
-  return null;
-}
 
 /** 未输入查询时的状态行原文——状态行的唯一权威在规格 §4.1。 */
 const STATUS_IDLE = "搜索会话消息、工具输出与文件路径（⌘K 关闭）";
@@ -108,7 +84,7 @@ export function SearchPalette({
 }: {
   open: boolean;
   onClose: () => void;
-  onReveal: (sessionPath: string, recordId: string) => void;
+  onReveal: (sessionPath: string, recordId: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
   // I7 保存的搜索：列表只在打开时读一次（存储是缓存，坏了按空列表渲染）。
@@ -130,7 +106,7 @@ export function SearchPalette({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const { indexed, total: sessionTotal, entries } = useSearchIndex();
+  const { indexed, total: sessionTotal, entries, notesRevision } = useSearchIndex();
 
   useEffect(() => {
     if (open) {
@@ -174,17 +150,18 @@ export function SearchPalette({
   );
 
   // 结果与分布来自同一个索引与同一个 filter；`indexed/entries` 进依赖让渐进
-  // 索引的增长也触发重算，否则分布带会停在半份索引上。
+  // 索引的增长也触发重算，否则分布带会停在半份索引上；`notesRevision` 覆盖
+  // 「只改备注文本、条目数不变」的情况。
   const groups = useMemo(
     () => (open ? sharedSearchIndex.search(query, undefined, filter) : []),
-    [open, query, filter, indexed, entries]
+    [open, query, filter, indexed, entries, notesRevision]
   );
   const distribution = useMemo(
     () =>
       open
         ? sharedSearchIndex.distribution(query, filter)
         : { total: 0, byDay: [], byProject: [] },
-    [open, query, filter, indexed, entries]
+    [open, query, filter, indexed, entries, notesRevision]
   );
   const flat: FlatItem[] = useMemo(
     () =>
@@ -226,7 +203,7 @@ export function SearchPalette({
           compareText(a.label, b.label)
       );
     // indexed/entries 让渐进索引补齐后选项跟着长。
-  }, [query, sources, rangeBounds, project, distribution, indexed, entries]);
+  }, [query, sources, rangeBounds, project, distribution, indexed, entries, notesRevision]);
 
   useEffect(() => {
     setActiveIndex((current) => Math.min(current, Math.max(0, flat.length - 1)));
@@ -413,12 +390,12 @@ export function SearchPalette({
           type="text"
           className={styles.input}
           aria-label="搜索会话记录"
-          placeholder="搜索消息、工具输出、文件路径…（Esc 关闭）"
-          title="可按来源快速过滤：路径: / 错误: / 我: / 助手: / 输出:"
+          placeholder="搜索消息、工具输出、文件路径、备注…（Esc 关闭）"
+          title="可按来源快速过滤：路径: / 错误: / 我: / 助手: / 输出: / 备注:（同时匹配备注与标签）"
           value={query}
           onChange={(event) => {
             const value = event.target.value;
-            const prefixed = parseQueryPrefix(value);
+            const prefixed = parseSearchQueryPrefix(value);
             if (prefixed) {
               // 前缀只清到这一类：过滤条随后就显示「只剩这一档」。
               setSources(new Set([prefixed.source]));
@@ -663,7 +640,7 @@ export function SearchPalette({
                     const isPath = hit.source === "file-path";
                     return (
                       <button
-                        key={`${hit.sessionPath}:${hit.recordId}`}
+                        key={`${hit.sessionPath}:${hit.recordId ?? "note"}`}
                         type="button"
                         data-item-index={itemIndex}
                         data-probe="search-result"

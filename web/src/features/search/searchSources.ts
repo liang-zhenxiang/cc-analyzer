@@ -3,9 +3,10 @@ import { stripAnsi } from "../../lib/ansi";
 
 /**
  * 命中来自哪一类索引条目。`user` / `assistant` 是消息类（v1 就有的那一类），
- * 其余三类是工具类；浮层用它在结果里打标签，也用来源筛选器挑要搜哪几类。
+ * 三类是工具类，`note` 是会话级备注与标签（Issue #523，不挂具体记录）；
+ * 浮层用它在结果里打标签，也用来源筛选器挑要搜哪几类。
  */
-export type SearchSource = "user" | "assistant" | "tool-output" | "file-path" | "error";
+export type SearchSource = "user" | "assistant" | "tool-output" | "file-path" | "error" | "note";
 
 /**
  * 单条工具类条目最多索引的字符数。
@@ -157,4 +158,57 @@ export function sourcesOfRecord(record: SessionRecord): SourceText[] {
   const tool = toolSourceOf(record);
   if (tool !== null) sources.push(tool);
   return sources;
+}
+
+/**
+ * 会话备注与标签（Issue #523）→ 一条可搜文本：备注在前、`标签：a、b` 在后。
+ * 两者都空（或只剩空白）返回 null——没有内容就不产生空条目。备注上限 2000 字，
+ * 与消息类同口径不截断（截断只会制造「明明写了却搜不到」）。
+ */
+export function noteSourceOf(note: {
+  note: string;
+  tags: readonly string[];
+}): SourceText | null {
+  const noteText = stripAnsi(note.note).trim();
+  const tags = note.tags
+    .map((tag) => stripAnsi(tag).trim())
+    .filter((tag) => tag.length > 0);
+  const parts = [noteText, tags.length > 0 ? `标签：${tags.join("、")}` : ""].filter(
+    (part) => part.length > 0
+  );
+  if (parts.length === 0) return null;
+  const text = parts.join("\n");
+  return { source: "note", text, haystack: text.toLowerCase() };
+}
+
+/**
+ * 输入框前缀糖：查询串开头的前缀等价于点选对应来源 chip（只清到这一类），
+ * 前缀本身不参与子串匹配。长前缀在前，避免短前缀先命中。
+ * `备注:` 同时匹配备注与标签（`标签:` 不是别名——标签名本身照常可搜）。
+ */
+export const SEARCH_QUERY_PREFIXES: ReadonlyArray<readonly [string, SearchSource]> = [
+  ["文件路径:", "file-path"],
+  ["路径:", "file-path"],
+  ["source:file-path", "file-path"],
+  ["file:", "file-path"],
+  ["错误:", "error"],
+  ["error:", "error"],
+  ["备注:", "note"],
+  ["note:", "note"],
+  ["助手:", "assistant"],
+  ["assistant:", "assistant"],
+  ["输出:", "tool-output"],
+  ["tool:", "tool-output"],
+  ["我:", "user"],
+  ["me:", "user"]
+];
+
+export function parseSearchQueryPrefix(
+  raw: string
+): { source: SearchSource; rest: string } | null {
+  const lowered = raw.toLowerCase();
+  for (const [prefix, source] of SEARCH_QUERY_PREFIXES) {
+    if (lowered.startsWith(prefix)) return { source, rest: raw.slice(prefix.length) };
+  }
+  return null;
 }
