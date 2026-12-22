@@ -67,20 +67,38 @@ describe("ShortcutSheet", () => {
     expect(document.activeElement).toBe(scroller);
   });
 
-  test("键位表里没有实现不了的东西：无 j/k、无数字键，每条都有代码出处", () => {
+  test("键位表里没有实现不了的东西：无 j/k、无裸数字键，每条都有代码出处", () => {
     const all = SHORTCUT_GROUPS.flatMap((group) => group.rows);
-    expect(all.length).toBe(26);
+    expect(all.length).toBe(28);
     for (const row of all) {
       expect(row.keys.length).toBeGreaterThan(0);
       expect(row.description.length).toBeGreaterThan(0);
       // 出处必须是「文件:行号」或「文件:常量」——空字符串和不带冒号的都不行。
       expect(row.source).toMatch(/\.tsx?(:|$)/u);
       for (const key of row.keys) {
-        expect(["j", "k", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]).not.toContain(
-          key.toLowerCase()
-        );
+        expect(["j", "k"]).not.toContain(key.toLowerCase());
+        // 数字键只允许作为修饰键组合（⌘1 / ⌘2 / ⌘3）出现，裸数字键不存在。
+        expect(key).not.toMatch(/^[0-9]/u);
       }
     }
+    const digitKeys = all.flatMap((row) => row.keys).filter((key) => /[0-9]/u.test(key));
+    expect(digitKeys).toEqual(["⌘1", "⌘2", "⌘3"]);
+  });
+
+  test("全局组列出 ⌘1/⌘2/⌘3 切页与 / 聚焦搜索框", () => {
+    const global = SHORTCUT_GROUPS[0];
+    expect(global.title).toBe("全局");
+
+    const tabs = global.rows.find((row) => row.keys.join("") === "⌘1⌘2⌘3");
+    expect(tabs).toBeDefined();
+    expect(tabs?.description).toContain("会话分析");
+    expect(tabs?.description).toContain("用量总览");
+    expect(tabs?.description).toContain("实时监控");
+    expect(tabs?.description).toContain("Ctrl+1/2/3");
+
+    const focusSearch = global.rows.find((row) => row.keys.includes("/"));
+    expect(focusSearch).toBeDefined();
+    expect(focusSearch?.description).toContain("会话搜索框");
   });
 
   test("分组标题与行都可读（dl/dt/dd 语义）", () => {

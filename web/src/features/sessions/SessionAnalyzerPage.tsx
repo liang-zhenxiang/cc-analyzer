@@ -173,7 +173,9 @@ function useBleedCounts(
 
 export function SessionAnalyzerPage({
   revealRequest = null,
-  onRevealHandled
+  onRevealHandled,
+  searchFocusRequest = 0,
+  onSearchFocusHandled
 }: {
   /**
    * 全局搜索的跳转请求：打开该会话并定位到该记录。`recordId` 为 null 时只
@@ -181,6 +183,9 @@ export function SessionAnalyzerPage({
    */
   revealRequest?: { path: string; recordId: string | null; nonce: number } | null;
   onRevealHandled?: () => void;
+  /** 全局 `/` 聚焦请求，透传给 SessionList（Issue #527）。 */
+  searchFocusRequest?: number;
+  onSearchFocusHandled?: (nonce: number) => void;
 } = {}) {
   const bridges = useBridges();
   const { notify } = useNotifications();
@@ -703,6 +708,8 @@ export function SessionAnalyzerPage({
           onOpenBleed={(session) => void openSession(session, "bleed")}
           onRefresh={() => void refresh()}
           onEnsureFacts={() => void indexFacts()}
+          searchFocusRequest={searchFocusRequest}
+          onSearchFocusHandled={onSearchFocusHandled}
         />
         <div className={styles.workspace}>
           {!parsed ? (

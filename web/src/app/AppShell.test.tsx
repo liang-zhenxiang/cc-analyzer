@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppShell } from "./AppShell";
 import { resetKioskForTest } from "./KioskMode";
@@ -495,3 +495,184 @@ test("命令面板里能搜到「快捷键速查」并执行它", async () => {
   expect(screen.queryByRole("dialog", { name: "命令面板" })).not.toBeInTheDocument();
   expect(screen.getByRole("dialog", { name: "键盘速查卡" })).toBeInTheDocument();
 });
+
+// Issue #527：三个主页面按路由懒加载，一次用例里依次首次进入三页，
+// 与既有「命令面板过滤后用 Enter 执行」同类，放宽用例级超时。
+test(
+  "⌘1/2/3 与 Ctrl+1/2/3 切换主页面并持久化",
+  async () => {
+    render(<AppShell bridges={bridges} />);
+    await screen.findByRole("complementary", { name: "会话列表" }, { timeout: 30_000 });
+
+    // ⌘2 → 用量总览
+    fireEvent.keyDown(window, { key: "2", metaKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
+    expect(
+      await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
+    ).toBeInTheDocument();
+
+    // Ctrl+3 → 实时监控
+    fireEvent.keyDown(window, { key: "3", ctrlKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("monitor");
+    await waitFor(
+      () => expect(document.querySelector('[data-probe="pulse-page"]')).not.toBeNull(),
+      { timeout: 30_000 }
+    );
+
+    // ⌘1 → 会话分析
+    fireEvent.keyDown(window, { key: "1", metaKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("analyzer");
+    expect(
+      await screen.findByRole("complementary", { name: "会话列表" }, { timeout: 30_000 })
+    ).toBeInTheDocument();
+
+    // 其余组合也走同一张表：Ctrl+2 → usage，⌘3 → monitor，Ctrl+1 → analyzer
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
+    fireEvent.keyDown(window, { key: "3", metaKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("monitor");
+    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("analyzer");
+  },
+  60_000
+);
+
+test("裸数字键与 Alt+数字不切页，AltGr 不误触", async () => {
+  render(<AppShell bridges={bridges} />);
+  await screen.findByRole("complementary", { name: "会话列表" }, { timeout: 30_000 });
+
+  fireEvent.keyDown(window, { key: "2" });
+  fireEvent.keyDown(window, { key: "3", metaKey: true, altKey: true });
+  fireEvent.keyDown(window, { key: "2", ctrlKey: true, altKey: true });
+  expect(localStorage.getItem("cca-workspace-tab")).toBe("analyzer");
+});
+
+test("浮层开着时按 ⌘2：先关浮层再切到用量总览", async () => {
+  render(<AppShell bridges={bridges} />);
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  expect(screen.getByRole("dialog", { name: "命令面板" })).toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "2", metaKey: true });
+  // 浮层先收起，否则命令面板会盖住刚切过去的用量总览。
+  expect(screen.queryByRole("dialog", { name: "命令面板" })).not.toBeInTheDocument();
+  expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
+  expect(
+    await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
+  ).toBeInTheDocument();
+}, 30_000);
+
+test("大屏模式下仍可用 ⌘2 切页", async () => {
+  const user = userEvent.setup();
+  render(<AppShell bridges={bridges} />);
+
+  await user.click(screen.getByRole("button", { name: "设置" }));
+  await user.click(screen.getByRole("checkbox", { name: "启用大屏模式" }));
+  expect(document.querySelector('[data-probe="kiosk-root"]')).toHaveAttribute("data-kiosk", "on");
+
+  fireEvent.keyDown(window, { key: "2", metaKey: true });
+  expect(localStorage.getItem("cca-workspace-tab")).toBe("usage");
+  expect(
+    await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
+  ).toBeInTheDocument();
+}, 30_000);
+
+test("`/` 聚焦会话搜索框并全选已有文本，不把斜杠打进输入框", async () => {
+  render(<AppShell bridges={bridges} />);
+  const search = await screen.findByRole(
+    "textbox",
+    { name: "搜索会话" },
+    { timeout: 30_000 }
+  );
+
+  // 已有搜索词时按 `/`：全选便于直接重输；斜杠本身被 preventDefault 挡掉。
+  fireEvent.change(search, { target: { value: "deploy" } });
+  (document.activeElement as HTMLElement | null)?.blur();
+  const event = createEvent.keyDown(window, { key: "/" });
+  fireEvent(window, event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(search).toHaveFocus();
+  expect((search as HTMLInputElement).selectionStart).toBe(0);
+  expect((search as HTMLInputElement).selectionEnd).toBe(6);
+  expect(search).toHaveValue("deploy");
+}, 30_000);
+
+test("焦点在 input / textarea / contenteditable 内按 `/` 不抢，能正常输入", async () => {
+  const user = userEvent.setup();
+  render(<AppShell bridges={bridges} />);
+  const search = await screen.findByRole(
+    "textbox",
+    { name: "搜索会话" },
+    { timeout: 30_000 }
+  );
+
+  // 焦点已在搜索框内：不重复触发，斜杠照常输入。
+  search.focus();
+  const inputEvent = createEvent.keyDown(search, { key: "/" });
+  fireEvent(search, inputEvent);
+  expect(inputEvent.defaultPrevented).toBe(false);
+  expect(search).toHaveFocus();
+  await user.type(search, "a/b");
+  expect(search).toHaveValue("a/b");
+
+  const textarea = document.createElement("textarea");
+  document.body.appendChild(textarea);
+  textarea.focus();
+  const textareaEvent = createEvent.keyDown(textarea, { key: "/" });
+  fireEvent(textarea, textareaEvent);
+  expect(textareaEvent.defaultPrevented).toBe(false);
+  expect(textarea).toHaveFocus();
+
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "true");
+  editable.tabIndex = 0;
+  document.body.appendChild(editable);
+  editable.focus();
+  const editableEvent = createEvent.keyDown(editable, { key: "/" });
+  fireEvent(editable, editableEvent);
+  expect(editableEvent.defaultPrevented).toBe(false);
+  expect(editable).toHaveFocus();
+
+  textarea.remove();
+  editable.remove();
+}, 30_000);
+
+test("浮层开着时按 `/` 不抢", async () => {
+  const user = userEvent.setup();
+  render(<AppShell bridges={bridges} />);
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  const commandInput = screen.getByLabelText("搜索命令");
+  expect(commandInput).toHaveFocus();
+
+  const event = createEvent.keyDown(window, { key: "/" });
+  fireEvent(window, event);
+  expect(event.defaultPrevented).toBe(false);
+  expect(commandInput).toHaveFocus();
+  expect(screen.getByRole("dialog", { name: "命令面板" })).toBeInTheDocument();
+
+  await user.type(commandInput, "/");
+  expect(commandInput).toHaveValue("/");
+});
+
+test(
+  "非会话分析页按 `/`：先切回会话分析并聚焦搜索框",
+  async () => {
+    window.localStorage.setItem("cca-workspace-tab", "usage");
+    render(<AppShell bridges={bridges} />);
+    await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 });
+
+    fireEvent.keyDown(window, { key: "/" });
+    expect(localStorage.getItem("cca-workspace-tab")).toBe("analyzer");
+
+    // 会话分析页懒加载：等搜索框挂载后由 SessionList 消费聚焦请求。
+    const search = await screen.findByRole(
+      "textbox",
+      { name: "搜索会话" },
+      { timeout: 30_000 }
+    );
+    await waitFor(() => expect(search).toHaveFocus());
+    expect(screen.getByRole("tab", { name: "会话分析", selected: true })).toBeInTheDocument();
+  },
+  45_000
+);

@@ -196,7 +196,9 @@ export function SessionList({
   bleedCounts,
   onSelect,
   onOpenBleed,
-  onRefresh
+  onRefresh,
+  searchFocusRequest = 0,
+  onSearchFocusHandled
 }: {
   sessions: SessionMeta[];
   selected: SessionMeta | null;
@@ -230,8 +232,17 @@ export function SessionList({
   /** 打开该会话并切到「出血点」标签；缺省时徽章退化为普通选中。 */
   onOpenBleed?: (session: SessionMeta) => void;
   onRefresh: () => void;
+  /**
+   * 全局 `/` 快捷键的聚焦请求（Issue #527）：nonce 递增即聚焦搜索框并
+   * `select()` 已有文本。用 nonce 而不是布尔值，才能连续按 `/` 反复聚焦；
+   * 由 AppShell 持有，切页时 SessionList 才挂载也照样在挂载后消费。
+   */
+  searchFocusRequest?: number;
+  /** 聚焦完成后回报 nonce，AppShell 据此把请求清零，避免下次挂载误聚焦。 */
+  onSearchFocusHandled?: (nonce: number) => void;
 }) {
   const [search, setSearch] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   // 标签筛选只在本次会话内有效（与 G2 条件同款）；无可用标签时控件不渲染。
   const [tagFilter, setTagFilter] = useState("");
   const { notes: notesByPath } = useSessionNotes();
@@ -282,6 +293,18 @@ export function SessionList({
       // 置顶是便利功能：写不进存储也不影响本次会话的使用。
     }
   }, [pinned]);
+
+  // 全局 `/` 的落点（Issue #527）：AppShell 发来 nonce，这里等输入框真正挂载
+  // 后聚焦并全选。从别的标签页按 `/` 时页面是懒加载的，这个 effect 会在
+  // SessionList 挂载后才第一次跑，因此不需要轮询；AppShell 另有超时兜底。
+  useEffect(() => {
+    if (searchFocusRequest === 0) return;
+    const input = searchInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+    onSearchFocusHandled?.(searchFocusRequest);
+  }, [searchFocusRequest, onSearchFocusHandled]);
 
   function toggleGroup(label: string) {
     setCollapsed((current) => {
@@ -476,6 +499,9 @@ export function SessionList({
         <span className={styles.search}>
           <Icon name="search" size={14} className={styles.searchIcon} />
           <TextInput
+            ref={searchInputRef}
+            data-probe="session-search"
+            title="按 / 快速聚焦"
             value={search}
             aria-label="搜索会话"
             placeholder="搜会话 ID 或目录…"
