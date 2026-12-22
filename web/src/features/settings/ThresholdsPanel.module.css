@@ -490,3 +490,49 @@
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
+
+/* 导出 / 导入（Issue #525）：放在小节底部，用发丝线与上面的增删改表单分开；
+   两枚按钮在窄面板 / 130% 字号下允许换行，不挤压、不裁字。 */
+.transferRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  margin-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
+}
+
+.transferResult {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.transferDetails {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.transferDetails summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.transferSkippedList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0 0;
+  padding-left: var(--sp-4);
+}
+
+.transferSkippedList li {
+  overflow-wrap: anywhere;
+}
+
+.transferSkippedId {
+  color: var(--text);
+  font-weight: 600;
+}

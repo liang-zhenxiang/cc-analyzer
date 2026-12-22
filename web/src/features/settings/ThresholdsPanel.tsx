@@ -53,12 +53,20 @@ import { exportArchiveBundle, importArchiveBundle } from "../archive/bundleStore
 import type { ImportFailure } from "../archive/bundle";
 import { formatBytes, formatDateTime, formatRelativeTime, formatUsd } from "../../lib/format";
 import {
+  getCustomPricing,
   removeCustomPrice,
+  replaceCustomPricing,
   setCustomPrice,
   useCustomPricing,
   type CustomModelPrice,
   type CustomPriceKey
 } from "../usage/customPricing";
+import {
+  mergeCustomPricing,
+  readCustomPricingFile,
+  writeCustomPricingFile,
+  type CustomPricingSkippedEntry
+} from "../usage/customPricingTransfer";
 import {
   DEFAULT_FONT_SCALE,
   FONT_SCALES,
@@ -1050,7 +1058,7 @@ function parsePriceDraft(
  *
  * 只写本机 localStorage；未填的模型仍是「未定价」，绝不在这里替用户猜价。
  */
-function CustomPricingSection() {
+function CustomPricingSection({ bridges }: { bridges: Bridges }) {
   const customPricing = useCustomPricing();
   const models = Object.entries(customPricing.models).sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0
@@ -1062,9 +1070,81 @@ function CustomPricingSection() {
   const [editDraft, setEditDraft] = useState<PriceDraft>(emptyPriceDraft);
   const [editError, setEditError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [transferBusy, setTransferBusy] = useState<"export" | "import" | null>(null);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<{
+    added: number;
+    overwritten: number;
+    unchanged: number;
+    skipped: number;
+    skippedEntries: CustomPricingSkippedEntry[];
+  } | null>(null);
 
   const pendingId = addDraft.model.trim();
   const willOverwrite = pendingId !== "" && existing.has(pendingId);
+
+  function clearTransferFeedback() {
+    setTransferNotice(null);
+    setTransferError(null);
+    setImportResult(null);
+  }
+
+  async function exportPrices() {
+    if (transferBusy !== null) return;
+    setNotice(null);
+    clearTransferFeedback();
+    setTransferBusy("export");
+    try {
+      const result = await writeCustomPricingFile(bridges, getCustomPricing(), Date.now());
+      // 取消系统保存对话框不是失败：不报错、不提示。
+      if (result === null) return;
+      setTransferNotice(`已导出自定义价格（${result.models} 个模型）`);
+    } catch {
+      // 不把可能含绝对路径的宿主错误原样丢到界面上。
+      setTransferError("导出失败：无法写入所选文件，请检查保存位置是否可写。");
+    } finally {
+      setTransferBusy(null);
+    }
+  }
+
+  async function importPrices() {
+    if (transferBusy !== null) return;
+    setNotice(null);
+    clearTransferFeedback();
+    setTransferBusy("import");
+    try {
+      const read = await readCustomPricingFile(bridges);
+      if (read.status === "cancelled") return;
+      if (read.status === "error") {
+        setTransferError(`导入失败：${read.error}`);
+        return;
+      }
+      const merged = mergeCustomPricing(getCustomPricing(), read.models);
+      // 只在真有新增 / 覆盖时提交：一次批量替换、订阅者只收到一次通知。
+      if (merged.added > 0 || merged.overwritten > 0) {
+        replaceCustomPricing(merged.state);
+      }
+      const skippedEntries = [...read.skipped];
+      if (merged.skipped > 0) {
+        skippedEntries.push({
+          id: "",
+          reason: `另有 ${merged.skipped} 条单价不合法`
+        });
+      }
+      setImportResult({
+        added: merged.added,
+        overwritten: merged.overwritten,
+        unchanged: merged.unchanged,
+        skipped: read.skipped.length + merged.skipped,
+        skippedEntries
+      });
+    } catch {
+      setTransferError("导入失败：无法读取所选文件。");
+    } finally {
+      setTransferBusy(null);
+    }
+  }
 
   function submitAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1080,6 +1160,7 @@ function CustomPricingSection() {
     }
     setAddDraft(emptyPriceDraft());
     setAddError(null);
+    clearTransferFeedback();
     setNotice(
       overwrote
         ? `已覆盖 ${parsed.model} 的自定义价。`
@@ -1092,6 +1173,7 @@ function CustomPricingSection() {
     setEditDraft(draftOf(model, price));
     setEditError(null);
     setNotice(null);
+    clearTransferFeedback();
   }
 
   function submitEdit(event: FormEvent<HTMLFormElement>) {
@@ -1108,6 +1190,7 @@ function CustomPricingSection() {
     }
     setEditing(null);
     setEditError(null);
+    clearTransferFeedback();
     setNotice(`已更新 ${parsed.model} 的自定义价。`);
   }
 
@@ -1115,6 +1198,7 @@ function CustomPricingSection() {
     removeCustomPrice(model);
     if (editing === model) setEditing(null);
     setEditError(null);
+    clearTransferFeedback();
     setNotice(`已删除 ${model} 的自定义价。`);
   }
 
@@ -1258,6 +1342,67 @@ function CustomPricingSection() {
       <span className={styles.hint}>
         同名模型再次保存即覆盖；删除后该模型回到「未定价」。单价只存本机，不联网、不上传。
       </span>
+      <div className={styles.transferRow} data-probe="custom-pricing-transfer">
+        <Button
+          type="button"
+          data-probe="custom-pricing-export"
+          onClick={() => void exportPrices()}
+          disabled={models.length === 0 || transferBusy !== null}
+          title={models.length === 0 ? "还没有自定义模型价格" : undefined}
+          aria-busy={transferBusy === "export" || undefined}
+        >
+          {transferBusy === "export" ? "正在导出…" : "导出价格…"}
+        </Button>
+        <Button
+          type="button"
+          data-probe="custom-pricing-import"
+          onClick={() => void importPrices()}
+          disabled={transferBusy !== null}
+          aria-busy={transferBusy === "import" || undefined}
+        >
+          {transferBusy === "import" ? "正在导入…" : "导入价格…"}
+        </Button>
+      </div>
+      {transferNotice ? (
+        <p className={styles.readout} role="status" data-probe="custom-pricing-transfer-status">
+          {transferNotice}
+        </p>
+      ) : null}
+      {importResult ? (
+        <div className={styles.transferResult} data-probe="custom-pricing-import-result">
+          <p className={styles.readout} role="status" data-probe="custom-pricing-import-readout">
+            新增 <span className={styles.number}>{importResult.added}</span> · 覆盖{" "}
+            <span className={styles.number}>{importResult.overwritten}</span> · 未变{" "}
+            <span className={styles.number}>{importResult.unchanged}</span> · 跳过{" "}
+            <span className={styles.number}>{importResult.skipped}</span>
+          </p>
+          {importResult.skipped > 0 ? (
+            <details className={styles.transferDetails} data-probe="custom-pricing-skipped">
+              <summary>查看跳过原因（{importResult.skipped}）</summary>
+              <ul className={styles.transferSkippedList}>
+                {importResult.skippedEntries.slice(0, 5).map((entry, index) => (
+                  <li key={`${entry.id}-${index}`}>
+                    <span className={styles.transferSkippedId}>
+                      {entry.id || "（无 id）"}
+                    </span>
+                    ：{entry.reason}
+                  </li>
+                ))}
+              </ul>
+              {importResult.skippedEntries.length > 5 ? (
+                <p className={styles.hint}>
+                  另有 {importResult.skippedEntries.length - 5} 条未列出。
+                </p>
+              ) : null}
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+      {transferError ? (
+        <p className={styles.alert} role="alert" data-probe="custom-pricing-transfer-error">
+          {transferError}
+        </p>
+      ) : null}
     </>
   );
 }
@@ -1568,7 +1713,7 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
       </div>
       {/* 模型定价紧挨计费窗口的预算：两者都在回答「这些 token 按什么价格
           折算」。它只影响估算成本，不改任何 token 统计口径。 */}
-      <CustomPricingSection />
+      <CustomPricingSection bridges={bridges} />
       {/* 越线提醒紧跟预算：它决定「什么时候告知」，而预算决定「有没有百分比」。
           官方读数其后，解释这个百分比从哪来。 */}
       <LimitAlertSection official={officialLimits} plan={plan} />
