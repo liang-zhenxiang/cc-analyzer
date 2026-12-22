@@ -171,10 +171,10 @@ function nextViewId(views: readonly LensView[]): string {
 }
 
 /**
- * 保存一个新视角并立即激活它——「保存了却看不到变化」会让人以为没保存成功。
- * 名字非法 / 视角已满时原样返回（引用相等，调用方据此提示错误）。
+ * 追加一个视角但不改变当前激活项——导入合并（Issue #529）用它，保证 id
+ * 生成与名字 / 板块校验只有一份实现。名字非法 / 视角已满时原样返回。
  */
-export function createLensView(
+export function addLensView(
   store: LensStore,
   input: { name: string; sections: readonly string[] }
 ): LensStore {
@@ -185,7 +185,21 @@ export function createLensView(
     name,
     sections: normalizeSections(input.sections)
   };
-  return { views: [...store.views, view], activeId: view.id };
+  return { views: [...store.views, view], activeId: store.activeId };
+}
+
+/**
+ * 保存一个新视角并立即激活它——「保存了却看不到变化」会让人以为没保存成功。
+ * 名字非法 / 视角已满时原样返回（引用相等，调用方据此提示错误）。
+ */
+export function createLensView(
+  store: LensStore,
+  input: { name: string; sections: readonly string[] }
+): LensStore {
+  const next = addLensView(store, input);
+  if (next === store) return store;
+  const created = next.views[next.views.length - 1];
+  return { views: next.views, activeId: created.id };
 }
 
 /**

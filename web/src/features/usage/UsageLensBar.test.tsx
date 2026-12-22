@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgesProvider } from "../../api/bridges";
+import type { Bridges } from "../../api/types";
 import { UsageLensEditor, UsageLensTrigger } from "./UsageLensBar";
 import {
   MAX_LENS_NAME_LENGTH,
@@ -14,6 +16,7 @@ import {
   resetUsageLensForTest,
   resolveVisibleSections
 } from "./usageLens";
+import { USAGE_LENS_FILE_SCHEMA } from "./usageLensTransfer";
 
 /** 入口在页头、编辑区按需挂载——测试用同款受控包装。 */
 function Harness() {
@@ -26,8 +29,44 @@ function Harness() {
   );
 }
 
-function renderBar() {
-  return render(<Harness />);
+type BridgeHooks = {
+  saveText?: (
+    defaultName: string,
+    contents: string,
+    options: { title: string; filterName: string; extensions: string[] }
+  ) => Promise<string | null>;
+  openFile?: (options: {
+    title: string;
+    filterName: string;
+    extensions: string[];
+  }) => Promise<string | null>;
+  readText?: (path: string) => Promise<string>;
+};
+
+function makeBridges(hooks: BridgeHooks = {}) {
+  const saveText = vi.fn(hooks.saveText ?? (async () => null));
+  const openFile = vi.fn(hooks.openFile ?? (async () => null));
+  const readText = vi.fn(
+    hooks.readText ??
+      (async () => {
+        throw new Error("missing");
+      })
+  );
+  const bridges = {
+    dialog: { saveText, openFile },
+    fs: { readText }
+  } as unknown as Bridges;
+  return { bridges, saveText, openFile, readText };
+}
+
+function renderBar(hooks: BridgeHooks = {}) {
+  const bridged = makeBridges(hooks);
+  const view = render(
+    <BridgesProvider bridges={bridged.bridges}>
+      <Harness />
+    </BridgesProvider>
+  );
+  return { ...view, ...bridged };
 }
 
 function toggleButton(): HTMLElement {
@@ -222,5 +261,231 @@ describe("UsageLensBar", () => {
 
     expect(resolveVisibleSections(getLensStore())).toEqual(new Set());
     expect(screen.getByRole("status")).toHaveTextContent("已保存视角「空的」");
+  });
+
+  it("没有保存的视角时导出按钮禁用并说明原因，导入仍可用", async () => {
+    const user = userEvent.setup();
+    renderBar();
+    await openEditor(user);
+
+    const exportButton = screen.getByRole("button", { name: "导出视角…" });
+    expect(exportButton).toBeDisabled();
+    expect(exportButton).toHaveAttribute("title", "还没有保存的视角");
+    expect(screen.getByRole("button", { name: "导入视角…" })).toBeEnabled();
+  });
+
+  it("导出视角：成功提示，文件只含视角名与页面顺序的板块", async () => {
+    applyLensStore(
+      createLensView(emptyLensStore(), {
+        name: "只看成本",
+        sections: ["usage-calendar", "removed", "kpi"]
+      })
+    );
+    const user = userEvent.setup();
+    const { saveText } = renderBar({
+      saveText: async () => "/Users/me/secret/views.json"
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导出视角…" }));
+
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已导出 1 个视角"));
+    expect(saveText).toHaveBeenCalledTimes(1);
+    const [defaultName, contents, options] = saveText.mock.calls[0] as [
+      string,
+      string,
+      { title: string; filterName: string; extensions: string[] }
+    ];
+    expect(defaultName).toMatch(/^cc-analyzer-usage-lenses-\d{4}-\d{2}-\d{2}\.json$/);
+    expect(options).toEqual({
+      title: "导出保存的视角",
+      filterName: "JSON",
+      extensions: ["json"]
+    });
+    const doc = JSON.parse(contents) as {
+      schema: string;
+      version: number;
+      views: Array<{ name: string; sections: string[] }>;
+    };
+    expect(doc.schema).toBe(USAGE_LENS_FILE_SCHEMA);
+    expect(doc.version).toBe(1);
+    expect(doc.views).toEqual([{ name: "只看成本", sections: ["kpi", "usage-calendar"] }]);
+    expect(contents).not.toContain('"id"');
+    expect(contents).not.toContain("activeId");
+    expect(contents).not.toContain("/Users/me");
+  });
+
+  it("导出取消不报错、不显示提示", async () => {
+    applyLensStore(createLensView(emptyLensStore(), { name: "A", sections: ["kpi"] }));
+    const user = userEvent.setup();
+    const { saveText } = renderBar({ saveText: async () => null });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导出视角…" }));
+
+    await waitFor(() => expect(saveText).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "导出视角…" })).toBeEnabled());
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("导出失败用 role=alert 且不泄露本机绝对路径", async () => {
+    applyLensStore(createLensView(emptyLensStore(), { name: "A", sections: ["kpi"] }));
+    const user = userEvent.setup();
+    renderBar({
+      saveText: async () => {
+        throw new Error("EACCES /Users/me/secret/views.json");
+      }
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导出视角…" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("导出失败");
+    expect(alert).not.toHaveTextContent("/Users/me");
+    expect(getLensStore().views).toHaveLength(1);
+  });
+
+  it("导入成功：读数准确、列表刷新、不激活、同名不覆盖", async () => {
+    applyLensStore({
+      views: [{ id: "lens-a", name: "已有", sections: ["kpi"] }],
+      activeId: null
+    });
+    const contents = JSON.stringify({
+      schema: USAGE_LENS_FILE_SCHEMA,
+      version: 1,
+      exportedAt: "2026-12-22T08:09:10.000Z",
+      views: [
+        { name: "已有", sections: ["billing"] },
+        { name: "新视角", sections: ["usage-calendar", "kpi", "removed"] }
+      ]
+    });
+    const user = userEvent.setup();
+    const { openFile, readText } = renderBar({
+      openFile: async () => "/Users/me/secret/views.json",
+      readText: async () => contents
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导入视角…" }));
+
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-probe="usage-lens-import-readout"]')
+      ).toHaveTextContent("新增 1 · 已存在 1 · 跳过 0")
+    );
+    expect(openFile).toHaveBeenCalledWith({
+      title: "导入保存的视角",
+      filterName: "JSON",
+      extensions: ["json"]
+    });
+    expect(readText).toHaveBeenCalledWith("/Users/me/secret/views.json");
+    const store = getLensStore();
+    expect(store.views.map((view) => ({ name: view.name, sections: view.sections }))).toEqual([
+      { name: "已有", sections: ["kpi"] },
+      { name: "新视角", sections: ["kpi", "usage-calendar"] }
+    ]);
+    expect(store.activeId).toBeNull();
+    expect(document.querySelector('[data-probe="usage-lens-active"]')).toBeNull();
+    expect(document.querySelectorAll('[data-probe="usage-lens-view"]')).toHaveLength(2);
+  });
+
+  it("导入坏文件：role=alert 报错、不改现有视角、不泄露路径", async () => {
+    applyLensStore(createLensView(emptyLensStore(), { name: "保留", sections: ["kpi"] }));
+    const before = getLensStore();
+    const user = userEvent.setup();
+    renderBar({
+      openFile: async () => "/Users/me/secret/broken.json",
+      readText: async () => JSON.stringify({ schema: "not-ours", version: 1, views: [] })
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导入视角…" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("导入失败");
+    expect(alert).toHaveTextContent("broken.json");
+    expect(alert).toHaveTextContent("schema");
+    expect(alert).not.toHaveTextContent("/Users/me");
+    expect(getLensStore()).toBe(before);
+  });
+
+  it("导入取消不报错、不读文件", async () => {
+    const user = userEvent.setup();
+    const { openFile, readText } = renderBar({ openFile: async () => null });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导入视角…" }));
+
+    await waitFor(() => expect(openFile).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "导入视角…" })).toBeEnabled());
+    expect(readText).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("导入跳过原因可展开查看，读数如实统计跳过数", async () => {
+    const contents = JSON.stringify({
+      schema: USAGE_LENS_FILE_SCHEMA,
+      version: 1,
+      views: [
+        { name: "有效", sections: ["kpi"] },
+        { name: "名".repeat(MAX_LENS_NAME_LENGTH + 1), sections: ["kpi"] },
+        { name: "只有未知", sections: ["gone"] },
+        { name: "有效", sections: ["billing"] }
+      ]
+    });
+    const user = userEvent.setup();
+    renderBar({
+      openFile: async () => "/Users/me/views.json",
+      readText: async () => contents
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导入视角…" }));
+
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-probe="usage-lens-import-readout"]')
+      ).toHaveTextContent("新增 1 · 已存在 0 · 跳过 3")
+    );
+    const details = document.querySelector(
+      '[data-probe="usage-lens-import-skipped"]'
+    ) as HTMLDetailsElement;
+    expect(details).not.toBeNull();
+    expect(details.querySelector("summary")).toHaveTextContent("查看跳过原因（3）");
+    expect(details).toHaveTextContent(`超过 ${MAX_LENS_NAME_LENGTH} 字`);
+    expect(details).toHaveTextContent("没有可识别的板块");
+    expect(details).toHaveTextContent("与文件内前面的视角重名");
+    expect(details.open).toBe(false);
+    await user.click(details.querySelector("summary") as HTMLElement);
+    expect(details.open).toBe(true);
+  });
+
+  it("达到上限后停止新增并如实提示未导入数量", async () => {
+    let store = emptyLensStore();
+    for (let index = 0; index < MAX_LENS_VIEWS - 1; index += 1) {
+      store = createLensView(store, { name: `已有 ${index}`, sections: ["kpi"] });
+    }
+    applyLensStore(store);
+    const contents = JSON.stringify({
+      schema: USAGE_LENS_FILE_SCHEMA,
+      version: 1,
+      views: [
+        { name: "新一", sections: ["kpi"] },
+        { name: "新二", sections: ["billing"] }
+      ]
+    });
+    const user = userEvent.setup();
+    renderBar({
+      openFile: async () => "/Users/me/views.json",
+      readText: async () => contents
+    });
+    await openEditor(user);
+    await user.click(screen.getByRole("button", { name: "导入视角…" }));
+
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-probe="usage-lens-import-readout"]')
+      ).toHaveTextContent("新增 1 · 已存在 0 · 跳过 0")
+    );
+    expect(
+      document.querySelector('[data-probe="usage-lens-import-overflow"]')
+    ).toHaveTextContent(`已达 ${MAX_LENS_VIEWS} 个上限，另有 1 个未导入`);
+    expect(getLensStore().views).toHaveLength(MAX_LENS_VIEWS);
   });
 });
