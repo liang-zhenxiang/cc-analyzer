@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useBridges } from "../../api/bridges";
 import { Button, IconButton } from "../../components/Button";
 import { TextInput } from "../../components/TextInput";
 import {
@@ -14,6 +15,12 @@ import {
   useUsageLens,
   type LensView
 } from "./usageLens";
+import {
+  mergeUsageLenses,
+  readUsageLensesFile,
+  writeUsageLensesFile,
+  type UsageLensSkippedEntry
+} from "./usageLensTransfer";
 import styles from "./UsageLensBar.module.css";
 
 /**
@@ -93,12 +100,29 @@ export function UsageLensTrigger({
 
 /** 按需展开的编辑区。只在页面决定 `editing` 时挂载。 */
 export function UsageLensEditor({ onClose }: { onClose: () => void }) {
+  const bridges = useBridges();
   const store = useUsageLens();
   const activeView = activeViewOf(store);
   const [draftName, setDraftName] = useState("");
   const [draftSections, setDraftSections] = useState<Set<string>>(allSectionIds);
   const [message, setMessage] = useState<Message | null>(null);
+  const [transferBusy, setTransferBusy] = useState<"export" | "import" | null>(null);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<{
+    added: number;
+    existing: number;
+    skipped: number;
+    overflow: number;
+    skippedEntries: UsageLensSkippedEntry[];
+  } | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+
+  function clearTransferFeedback() {
+    setTransferNotice(null);
+    setTransferError(null);
+    setImportResult(null);
+  }
 
   /**
    * 挂载即起稿：
@@ -115,6 +139,9 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
     setDraftName(active?.name ?? "");
     setDraftSections(active ? new Set(active.sections) : allSectionIds());
     setMessage(null);
+    setTransferNotice(null);
+    setTransferError(null);
+    setImportResult(null);
     const frame = requestAnimationFrame(() => {
       editorRef.current
         ?.querySelector<HTMLInputElement>('[data-probe="usage-lens-name"]')
@@ -143,6 +170,7 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
     setDraftName(view.name);
     setDraftSections(new Set(view.sections));
     setMessage(null);
+    clearTransferFeedback();
   }
 
   function removeView(view: LensView) {
@@ -154,6 +182,7 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
       setDraftSections(allSectionIds());
     }
     setMessage({ tone: "ok", text: `已删除视角「${view.name}」` });
+    clearTransferFeedback();
   }
 
   /** 「全部板块」与页头的「退出视角」是同一件事，两处文案按上下文各自说清楚。 */
@@ -162,6 +191,66 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
     setDraftName("");
     setDraftSections(allSectionIds());
     setMessage({ tone: "ok", text: "已退出视角，显示全部板块" });
+    clearTransferFeedback();
+  }
+
+  async function exportLenses() {
+    if (transferBusy !== null) return;
+    setMessage(null);
+    clearTransferFeedback();
+    setTransferBusy("export");
+    try {
+      const result = await writeUsageLensesFile(bridges, getLensStore(), Date.now());
+      // 取消系统保存对话框不是失败：不报错、不提示。
+      if (result.status === "cancelled") return;
+      if (result.status === "error") {
+        setTransferError(`导出失败：${result.error}`);
+        return;
+      }
+      setTransferNotice(`已导出 ${result.views} 个视角`);
+    } catch {
+      // 不把可能含绝对路径的宿主错误原样丢到界面上。
+      setTransferError("导出失败：无法写入所选文件，请检查保存位置是否可写。");
+    } finally {
+      setTransferBusy(null);
+    }
+  }
+
+  async function importLenses() {
+    if (transferBusy !== null) return;
+    setMessage(null);
+    clearTransferFeedback();
+    setTransferBusy("import");
+    try {
+      const read = await readUsageLensesFile(bridges);
+      if (read.status === "cancelled") return;
+      if (read.status === "error") {
+        setTransferError(`导入失败：${read.error}`);
+        return;
+      }
+      const merged = mergeUsageLenses(getLensStore(), read.views);
+      // 只在真有新增时提交：一次 applyLensStore、订阅者只收到一次通知，
+      // activeId 保持原样（导入不会替用户切换当前视角）。
+      if (merged.added > 0) applyLensStore(merged.store);
+      const skippedEntries = [...read.skipped];
+      if (merged.skipped > 0) {
+        skippedEntries.push({
+          name: "",
+          reason: `另有 ${merged.skipped} 个视角不合法`
+        });
+      }
+      setImportResult({
+        added: merged.added,
+        existing: merged.existing,
+        skipped: read.skipped.length + merged.skipped,
+        overflow: merged.overflow,
+        skippedEntries
+      });
+    } catch {
+      setTransferError("导入失败：无法读取所选文件。");
+    } finally {
+      setTransferBusy(null);
+    }
   }
 
   function validateName(): string | null {
@@ -177,6 +266,7 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
   }
 
   function saveAsNew() {
+    clearTransferFeedback();
     const name = validateName();
     if (name === null) return;
     if (store.views.length >= MAX_LENS_VIEWS) {
@@ -197,6 +287,7 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
 
   function updateCurrent() {
     if (!activeView) return;
+    clearTransferFeedback();
     const name = validateName();
     if (name === null) return;
     const next = updateLensView(store, activeView.id, {
@@ -324,6 +415,77 @@ export function UsageLensEditor({ onClose }: { onClose: () => void }) {
           收起
         </Button>
       </div>
+
+      <div className={styles.transferRow} data-probe="usage-lens-transfer">
+        <Button
+          type="button"
+          variant="secondary"
+          data-probe="usage-lens-export"
+          onClick={() => void exportLenses()}
+          disabled={store.views.length === 0 || transferBusy !== null}
+          title={store.views.length === 0 ? "还没有保存的视角" : undefined}
+          aria-busy={transferBusy === "export" || undefined}
+        >
+          {transferBusy === "export" ? "正在导出…" : "导出视角…"}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          data-probe="usage-lens-import"
+          onClick={() => void importLenses()}
+          disabled={transferBusy !== null}
+          aria-busy={transferBusy === "import" || undefined}
+        >
+          {transferBusy === "import" ? "正在导入…" : "导入视角…"}
+        </Button>
+      </div>
+
+      {transferNotice ? (
+        <p className={styles.status} role="status" data-probe="usage-lens-transfer-status">
+          {transferNotice}
+        </p>
+      ) : null}
+
+      {importResult ? (
+        <div className={styles.transferResult} data-probe="usage-lens-import-result">
+          <p className={styles.status} role="status" data-probe="usage-lens-import-readout">
+            新增 <span className={styles.number}>{importResult.added}</span> · 已存在{" "}
+            <span className={styles.number}>{importResult.existing}</span> · 跳过{" "}
+            <span className={styles.number}>{importResult.skipped}</span>
+          </p>
+          {importResult.overflow > 0 ? (
+            <p className={styles.hint} data-probe="usage-lens-import-overflow">
+              已达 {MAX_LENS_VIEWS} 个上限，另有 {importResult.overflow} 个未导入
+            </p>
+          ) : null}
+          {importResult.skipped > 0 ? (
+            <details className={styles.transferDetails} data-probe="usage-lens-import-skipped">
+              <summary>查看跳过原因（{importResult.skipped}）</summary>
+              <ul className={styles.transferSkippedList}>
+                {importResult.skippedEntries.slice(0, 5).map((entry, index) => (
+                  <li key={`${entry.name}-${index}`}>
+                    <span className={styles.transferSkippedName}>
+                      {entry.name || "（无名称）"}
+                    </span>
+                    ：{entry.reason}
+                  </li>
+                ))}
+              </ul>
+              {importResult.skippedEntries.length > 5 ? (
+                <p className={styles.hint}>
+                  另有 {importResult.skippedEntries.length - 5} 条未列出。
+                </p>
+              ) : null}
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+
+      {transferError ? (
+        <p className={styles.error} role="alert" data-probe="usage-lens-transfer-error">
+          {transferError}
+        </p>
+      ) : null}
 
       {message ? (
         <p
