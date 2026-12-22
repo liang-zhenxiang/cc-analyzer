@@ -56,6 +56,26 @@ const MonitorPage = lazy(() =>
 const TAB_KEY = "cca-workspace-tab";
 const MONITOR_VIEW_KEY = "cca-monitor-view";
 
+/**
+ * 主页面切换键（Issue #527）：⌘1/2/3（Windows / Linux 用 Ctrl+1/2/3）。
+ *
+ * 只认带 ⌘/Ctrl 的组合，裸数字键不触发；不要求 Shift——AZERTY 等键盘的数字
+ * 本身要按 Shift，要求「无 Shift」会让这些布局用不了。排除 Alt：AltGr 在
+ * 部分布局上会带 Alt，避免把它当成切页。Shift 在美式布局上把 1 变成 `!`，
+ * `event.key` 不是数字，自然不会误触。
+ */
+const TAB_SHORTCUTS: Record<string, WorkspaceTab> = {
+  "1": "analyzer",
+  "2": "usage",
+  "3": "monitor"
+};
+
+/**
+ * `/` 聚焦请求的兜底有效期：正常情况下 SessionList 挂载后会立刻消费并清零；
+ * 若页面一直没挂载（例如被引导层挡住），过期后自动丢弃，避免日后误聚焦。
+ */
+const SEARCH_FOCUS_REQUEST_TTL_MS = 15_000;
+
 /** Stored values are untrusted: anything unknown falls back to the analyzer. */
 function readStoredTab(): WorkspaceTab {
   try {
@@ -328,6 +348,8 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  // `/` 聚焦侧栏搜索框（Issue #527）：递增的 nonce 透传给 SessionList。
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   // 提醒 → 日历某天的握手：与 `revealRequest` 同款（请求 + nonce，页面消费后
   // 回调收口）。`UsageOverviewPage` 的展开状态仍住在日历面板内部。
   const [usageDayRequest, setUsageDayRequest] = useState<{
@@ -356,6 +378,70 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  /**
+   * ⌘1/2/3（Ctrl+1/2/3）切三个主页面（Issue #527）。
+   *
+   * 与 ⌘K 同款全局语义：输入框里也生效，且一律 `preventDefault`（Chrome 的
+   * Ctrl+1/2/3 会切浏览器标签页）。切页前先收起全部浮层——否则命令面板 /
+   * 设置 / 速查卡会盖住刚切过去的页面。大屏模式不拦，侧栏与主区都还在。
+   */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+      const target = TAB_SHORTCUTS[event.key];
+      if (!target) return;
+      event.preventDefault();
+      setPaletteOpen(false);
+      setSearchOpen(false);
+      setSettingsOpen(false);
+      setSheetOpen(false);
+      setInboxOpen(false);
+      setTab(target);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /**
+   * `/` 聚焦会话分析页侧栏的搜索框（Issue #527）。
+   *
+   * 边界：输入框 / 下拉框 / 可编辑区里不抢（打得出 `/`）；带 Ctrl / ⌘ / Alt
+   * 时不抢（浏览器快捷键）；任何浮层开着时不抢（`/` 属于那个浮层）。不在
+   * 会话分析页时先切页，再通过 nonce 让懒加载后的 SessionList 在挂载时聚焦
+   * 并 `select()`。大屏模式允许——侧栏还在，搜索照样有用。
+   */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "/") return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (searchOpen || settingsOpen || paletteOpen || sheetOpen || inboxOpen) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest("input, textarea, select, [contenteditable='true']")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (tab !== "analyzer") setTab("analyzer");
+      setSearchFocusRequest((current) => current + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [tab, searchOpen, settingsOpen, paletteOpen, sheetOpen, inboxOpen]);
+
+  // 请求被消费（或页面迟迟没挂载）后清零，避免下次挂载 SessionList 时误聚焦。
+  useEffect(() => {
+    if (searchFocusRequest === 0) return undefined;
+    const timer = window.setTimeout(() => setSearchFocusRequest(0), SEARCH_FOCUS_REQUEST_TTL_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchFocusRequest]);
+
+  // 离开会话分析页时作废未兑现的聚焦请求。
+  useEffect(() => {
+    if (tab !== "analyzer") setSearchFocusRequest(0);
+  }, [tab]);
 
   /**
    * `?`（Shift+/）唤起键盘速查卡。
@@ -517,6 +603,9 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
   }, []);
 
   const closeUsageDayRequest = useCallback(() => setUsageDayRequest(null), []);
+  const clearSearchFocus = useCallback((nonce: number) => {
+    setSearchFocusRequest((current) => (current === nonce ? 0 : current));
+  }, []);
 
   return (
     <ThemeProvider>
@@ -600,6 +689,8 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                         <SessionAnalyzerPage
                           revealRequest={revealRequest}
                           onRevealHandled={() => setRevealRequest(null)}
+                          searchFocusRequest={searchFocusRequest}
+                          onSearchFocusHandled={clearSearchFocus}
                         />
                       ) : tab === "usage" ? (
                         <UsageOverviewPage

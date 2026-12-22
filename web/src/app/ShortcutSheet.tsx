@@ -20,19 +20,27 @@ export type ShortcutGroup = {
 };
 
 /**
- * 全部键位**逐条从代码核实**过（2026-10-27，分支 `feat/v033-batch-ten-3`）。
+ * 全部键位**逐条从代码核实**过（2026-10-27，分支 `feat/v033-batch-ten-3`；
+ * Issue #527 补入 ⌘1/2/3 切页与 `/` 聚焦搜索框）。
  *
  * 这张表是唯一来源：界面、单测快照、设计规格 §7.2 都读它。仓库里**没有**
- * `j`/`k` 导航，也没有数字键切标签——所以这张卡上不会出现它们（走访查卡的人
- * 最信任的就是「这里没写 = 没有」，写一条不存在的键等于骗人）。
+ * `j`/`k` 导航，也没有裸数字键——数字键只以 ⌘1 / ⌘2 / ⌘3 的修饰键组合出现
+ * （Issue #527）。这张卡上没有的键就是没有（走访查卡的人最信任的就是
+ * 「这里没写 = 没有」，写一条不存在的键等于骗人）。
  */
 export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
   {
     title: "全局",
     rows: [
-      { keys: ["⌘K"], description: "打开命令面板（Windows / Linux 用 Ctrl+K）", source: "AppShell.tsx:300" },
-      { keys: ["?"], description: "打开这张速查卡", source: "AppShell.tsx:333" },
-      { keys: ["Esc"], description: "关闭当前浮层；没有浮层时退出大屏模式", source: "AppShell.tsx:332" }
+      { keys: ["⌘K"], description: "打开命令面板（Windows / Linux 用 Ctrl+K）", source: "AppShell.tsx:370" },
+      {
+        keys: ["⌘1", "⌘2", "⌘3"],
+        description: "切换到 会话分析 / 用量总览 / 实时监控（Windows / Linux 用 Ctrl+1/2/3）",
+        source: "AppShell.tsx:392"
+      },
+      { keys: ["/"], description: "聚焦会话搜索框", source: "AppShell.tsx:416" },
+      { keys: ["?"], description: "打开这张速查卡", source: "AppShell.tsx:455" },
+      { keys: ["Esc"], description: "关闭当前浮层；没有浮层时退出大屏模式", source: "AppShell.tsx:499" }
     ]
   },
   {

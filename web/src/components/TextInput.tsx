@@ -1,6 +1,10 @@
-import type { InputHTMLAttributes } from "react";
+import type { InputHTMLAttributes, Ref } from "react";
 import styles from "./TextInput.module.css";
 
-export function TextInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`${styles.input} ${className ?? ""}`} />;
+export function TextInput({
+  className,
+  ref,
+  ...props
+}: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement> }) {
+  return <input {...props} ref={ref} className={`${styles.input} ${className ?? ""}`} />;
 }
