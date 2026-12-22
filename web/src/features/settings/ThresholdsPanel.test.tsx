@@ -25,8 +25,10 @@ import { MONTHLY_REPORT_AUTO_KEY } from "../usage/monthlyReportArchive";
 import {
   CUSTOM_PRICING_STORAGE_KEY,
   __reloadCustomPricingForTest,
+  __setCustomPricingForTest,
   getCustomPrice,
-  resetCustomPricingForTest
+  resetCustomPricingForTest,
+  subscribeCustomPricing
 } from "../usage/customPricing";
 
 type BridgeOptions = {
@@ -48,6 +50,10 @@ type BridgeOptions = {
   exportResult?: { entries: number; bytes: number };
   savePath?: string | null;
   openPath?: string | null;
+  /** 自定义模型价格导出的保存路径（`dialog.saveText`）；null 表示取消。 */
+  saveTextPath?: string | null;
+  /** 让 `dialog.saveText` 抛错，验证导出失败提示。 */
+  saveTextError?: Error;
   /** 让清理缓存写盘挂起，观察「清理中禁用」状态。 */
   holdWrite?: () => Promise<void>;
 };
@@ -131,7 +137,14 @@ function createBridges(options: BridgeOptions = {}) {
     dialog: {
       savePath: vi.fn(async () => options.savePath ?? null),
       openFile: vi.fn(async () => options.openPath ?? null),
-      saveText: vi.fn(async () => null),
+      saveText: vi.fn(
+        async (_defaultName: string, contents: string, _dialogOptions: { title: string; filterName: string; extensions: string[] }) => {
+          if (options.saveTextError) throw options.saveTextError;
+          const path = options.saveTextPath ?? null;
+          if (path !== null) written[path] = contents;
+          return path;
+        }
+      ),
       saveMarkdown: vi.fn(async () => null)
     },
     archiveBundle,
@@ -1492,6 +1505,239 @@ describe("模型定价 · 单价显示精度（Issue #487）", () => {
     expect(row?.textContent).toContain("$0.01");
     expect(row?.textContent).toContain("$0.0028");
     expect(row?.textContent).not.toMatch(/\$0\.00(?![0-9])/);
+  });
+});
+
+describe("模型定价 · 导出与导入（Issue #525）", () => {
+  const PRICE_A = { input: 1, output: 2, cacheCreation: 3, cacheRead: 0.5 };
+  const PRICE_B = { input: 0.14, output: 0.28, cacheCreation: 0.014, cacheRead: 0.0028 };
+
+  function addForm(): HTMLElement {
+    const form = document.querySelector<HTMLElement>('[data-probe="custom-price-add"]');
+    if (!form) throw new Error("找不到新增模型表单");
+    return form;
+  }
+
+  async function addModel(
+    user: ReturnType<typeof userEvent.setup>,
+    model: string,
+    values: { input: string; output: string; cacheCreation: string; cacheRead: string }
+  ) {
+    const form = addForm();
+    await user.type(within(form).getByLabelText("模型 id"), model);
+    await user.type(within(form).getByLabelText("输入单价"), values.input);
+    await user.type(within(form).getByLabelText("输出单价"), values.output);
+    await user.type(within(form).getByLabelText("缓存写入单价"), values.cacheCreation);
+    await user.type(within(form).getByLabelText("缓存读取单价"), values.cacheRead);
+    await user.click(within(form).getByRole("button", { name: "保存单价" }));
+  }
+
+  function importFile(models: Record<string, unknown>): string {
+    return JSON.stringify({
+      schema: "cc-analyzer.custom-pricing",
+      version: 1,
+      exportedAt: "2026-12-22T08:09:10.000Z",
+      models
+    });
+  }
+
+  test("没有自定义价时导出按钮禁用并说明原因，导入按钮仍可用", () => {
+    renderPanel(createBridges().bridges);
+
+    const exportButton = screen.getByRole("button", { name: "导出价格…" });
+    expect(exportButton).toBeDisabled();
+    expect(exportButton).toHaveAttribute("title", "还没有自定义模型价格");
+    expect(screen.getByRole("button", { name: "导入价格…" })).toBeEnabled();
+  });
+
+  test("导出：取消不报错，成功后提示模型数并写入只含单价的 JSON", async () => {
+    const user = userEvent.setup();
+    const { bridges, written } = createBridges({
+      saveTextPath: "/Users/tester/custom-pricing.json"
+    });
+    renderPanel(bridges);
+    await addModel(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+
+    await user.click(screen.getByRole("button", { name: "导出价格…" }));
+    expect(await screen.findByText("已导出自定义价格（1 个模型）")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    const saveText = vi.mocked(bridges.dialog.saveText);
+    expect(saveText).toHaveBeenCalledTimes(1);
+    const [defaultName, contents, options] = saveText.mock.calls[0]!;
+    expect(defaultName).toMatch(/^cc-analyzer-custom-pricing-\d{4}-\d{2}-\d{2}\.json$/);
+    expect(options).toEqual({
+      title: "导出自定义模型价格",
+      filterName: "JSON",
+      extensions: ["json"]
+    });
+    const doc = JSON.parse(contents) as {
+      schema: string;
+      version: number;
+      exportedAt: string;
+      models: Record<string, unknown>;
+    };
+    expect(Object.keys(doc)).toEqual(["schema", "version", "exportedAt", "models"]);
+    expect(doc.schema).toBe("cc-analyzer.custom-pricing");
+    expect(doc.version).toBe(1);
+    expect(doc.models).toEqual({ "deepseek-chat": PRICE_A });
+    expect(written["/Users/tester/custom-pricing.json"]).toBe(contents);
+    // 不导出任何会话数据或本机路径。
+    expect(contents).not.toContain("/Users/");
+    expect(contents).not.toContain(".jsonl");
+  });
+
+  test("导出取消：不显示成功或失败提示", async () => {
+    const user = userEvent.setup();
+    const { bridges } = createBridges({ saveTextPath: null });
+    renderPanel(bridges);
+    await addModel(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+
+    await user.click(screen.getByRole("button", { name: "导出价格…" }));
+    await waitFor(() => expect(bridges.dialog.saveText).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/已导出自定义价格/)).toBeNull();
+  });
+
+  test("导出失败：role=alert 且不泄露宿主错误里的绝对路径", async () => {
+    const user = userEvent.setup();
+    const { bridges } = createBridges({
+      saveTextError: new Error("EACCES: /Users/tester/secret/path.json")
+    });
+    renderPanel(bridges);
+    await addModel(user, "deepseek-chat", {
+      input: "1",
+      output: "2",
+      cacheCreation: "3",
+      cacheRead: "0.5"
+    });
+
+    await user.click(screen.getByRole("button", { name: "导出价格…" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("导出失败");
+    expect(alert.textContent).not.toContain("/Users/");
+    expect(screen.queryByText(/已导出自定义价格/)).toBeNull();
+  });
+
+  test("导入成功：四种计数读数、状态刷新、跳过原因可展开，且只通知一次", async () => {
+    const user = userEvent.setup();
+    __setCustomPricingForTest({
+      models: {
+        "deepseek-chat": PRICE_A,
+        "glm-4": { input: 1, output: 1, cacheCreation: 1, cacheRead: 1 }
+      }
+    });
+    const contents = importFile({
+      "deepseek-chat": PRICE_A,
+      "glm-4": PRICE_B,
+      qwen: PRICE_B,
+      bad: { ...PRICE_A, output: -1 }
+    });
+    const { bridges } = createBridges({
+      openPath: "/Users/tester/prices.json",
+      preWritten: { "/Users/tester/prices.json": contents }
+    });
+    renderPanel(bridges);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeCustomPricing(listener);
+    try {
+      await user.click(screen.getByRole("button", { name: "导入价格…" }));
+      const readout = await waitFor(() => {
+        const node = document.querySelector<HTMLElement>(
+          '[data-probe="custom-pricing-import-readout"]'
+        );
+        if (!node) throw new Error("导入读数还没出现");
+        return node;
+      });
+      expect(readout).toHaveTextContent("新增 1 · 覆盖 1 · 未变 1 · 跳过 1");
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(getCustomPrice("deepseek-chat")).toEqual(PRICE_A);
+      expect(getCustomPrice("glm-4")).toEqual(PRICE_B);
+      expect(getCustomPrice("qwen")).toEqual(PRICE_B);
+      expect(getCustomPrice("bad")).toBeNull();
+      expect(document.querySelectorAll('[data-probe="custom-price-row"]')).toHaveLength(3);
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      const details = document.querySelector<HTMLDetailsElement>(
+        '[data-probe="custom-pricing-skipped"]'
+      );
+      expect(details).not.toBeNull();
+      expect(details?.querySelector("summary")).toHaveTextContent("查看跳过原因（1）");
+      expect(details?.textContent).toContain("bad");
+      expect(details?.textContent).toContain("不能为负数");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test("导入取消：不报错、不改变现有价格", async () => {
+    const user = userEvent.setup();
+    __setCustomPricingForTest({ models: { "deepseek-chat": PRICE_A } });
+    const { bridges } = createBridges({ openPath: null });
+    renderPanel(bridges);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeCustomPricing(listener);
+    try {
+      await user.click(screen.getByRole("button", { name: "导入价格…" }));
+      await waitFor(() => expect(bridges.dialog.openFile).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(document.querySelector('[data-probe="custom-pricing-import-result"]')).toBeNull();
+      expect(listener).not.toHaveBeenCalled();
+      expect(getCustomPrice("deepseek-chat")).toEqual(PRICE_A);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test("导入坏文件：role=alert 且不改变现有价格", async () => {
+    const user = userEvent.setup();
+    __setCustomPricingForTest({ models: { "deepseek-chat": PRICE_A } });
+    const { bridges } = createBridges({
+      openPath: "/Users/tester/broken.json",
+      preWritten: { "/Users/tester/broken.json": '{"schema":"wrong","version":1,"models":{}}' }
+    });
+    renderPanel(bridges);
+
+    const listener = vi.fn();
+    const unsubscribe = subscribeCustomPricing(listener);
+    try {
+      await user.click(screen.getByRole("button", { name: "导入价格…" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("导入失败");
+      expect(alert).toHaveTextContent("schema");
+      expect(alert.textContent).not.toContain("/Users/");
+      expect(listener).not.toHaveBeenCalled();
+      expect(getCustomPrice("deepseek-chat")).toEqual(PRICE_A);
+      expect(document.querySelectorAll('[data-probe="custom-price-row"]')).toHaveLength(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test("导入读取失败：报文件名与原因，不改变现有价格", async () => {
+    const user = userEvent.setup();
+    __setCustomPricingForTest({ models: { "deepseek-chat": PRICE_A } });
+    const { bridges } = createBridges({ openPath: "/Users/tester/missing.json" });
+    renderPanel(bridges);
+
+    await user.click(screen.getByRole("button", { name: "导入价格…" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("missing.json");
+    expect(alert).toHaveTextContent("无法读取");
+    expect(alert.textContent).not.toContain("/Users/");
+    expect(getCustomPrice("deepseek-chat")).toEqual(PRICE_A);
   });
 });
 

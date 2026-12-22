@@ -178,6 +178,15 @@ export function setCustomPrice(model: string, price: CustomModelPrice): boolean 
   return true;
 }
 
+/**
+ * 批量替换全部自定义价（导入用）：先逐条校验，再一次提交、只通知一次订阅者。
+ * 导入走这里而不是循环 `setCustomPrice`，否则 N 个模型会触发 N 次重渲染。
+ */
+export function replaceCustomPricing(state: CustomPricingState): CustomPricingState {
+  const sanitized = sanitizeCustomPricing(state);
+  return commit({ models: sanitized.models });
+}
+
 /** 删除一个模型的自定义价；没有该模型时是空操作。 */
 export function removeCustomPrice(model: string): CustomPricingState {
   const state = getCustomPricing();
