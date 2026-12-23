@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
 import {
+  LEGACY_PROJECT_BUDGETS_STORAGE_KEY,
   PROJECT_BUDGETS_STORAGE_KEY,
+  __reloadProjectBudgetsForTest,
   resetProjectBudgetsForTest,
   setProjectBudget
 } from "./projectBudgets";
@@ -322,7 +324,7 @@ describe("ProjectCardsPanel 季节条（G8）", () => {
  */
 describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
   it("设了预算的卡片显示本月进度、金额与百分比；未设预算的卡片只给入口", () => {
-    setProjectBudget(ALPHA, 10);
+    setProjectBudget(ALPHA, 10, NOW);
     render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
 
     const alpha = within(cardOf("alpha"));
@@ -349,7 +351,7 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
   });
 
   it("超预算：文字「超预算 · 超出 $x」+ 斜线穿线，不把填充写成超过 100%", () => {
-    setProjectBudget(ALPHA, 3);
+    setProjectBudget(ALPHA, 3, NOW);
     render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
 
     const alpha = within(cardOf("alpha"));
@@ -378,8 +380,8 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
       ],
       "/work/mixed"
     );
-    setProjectBudget("-work-mixed", 10);
-    setProjectBudget(ZETA, 10);
+    setProjectBudget("-work-mixed", 10, NOW);
+    setProjectBudget(ZETA, 10, NOW);
     render(<ProjectCardsPanel inputs={[...inputs(), mixed]} days={30} now={NOW} />);
 
     const mixedCard = within(cardOf("mixed"));
@@ -438,7 +440,11 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
     expect(alpha.getByText("36%")).toBeInTheDocument();
     expect(
       JSON.parse(localStorage.getItem(PROJECT_BUDGETS_STORAGE_KEY) ?? "{}")
-    ).toMatchObject({ budgets: { [ALPHA]: 12.34 } });
+    ).toMatchObject({
+      version: 2,
+      defaults: {},
+      months: { "2026-01": { [ALPHA]: 12.34 } }
+    });
 
     // 改预算：输入框带出现有值，覆盖保存。
     await user.click(alpha.getByRole("button", { name: "改预算" }));
@@ -459,7 +465,11 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
     expect(alpha.getByRole("button", { name: "设预算" })).toBeInTheDocument();
     expect(
       JSON.parse(localStorage.getItem(PROJECT_BUDGETS_STORAGE_KEY) ?? "{}")
-    ).toMatchObject({ budgets: {} });
+    ).toMatchObject({
+      version: 2,
+      defaults: {},
+      months: { "2026-01": { [ALPHA]: null } }
+    });
   });
 
   it("Esc 取消编辑：不保存，焦点回到入口按钮", async () => {
@@ -506,7 +516,7 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
   });
 
   it("订阅自定义价：自定义价改变时本月预算立即重算", () => {
-    setProjectBudget(ALPHA, 10);
+    setProjectBudget(ALPHA, 10, NOW);
     render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
     expect(within(cardOf("alpha")).getByText("$4.50 / $10.00")).toBeInTheDocument();
 
@@ -520,5 +530,224 @@ describe("ProjectCardsPanel 项目预算（Issue #503）", () => {
     });
     expect(within(cardOf("alpha")).getByText("$1.00 / $10.00")).toBeInTheDocument();
     expect(within(cardOf("alpha")).getByText("10%")).toBeInTheDocument();
+  });
+});
+
+/**
+ * 项目预算按月历史（Issue #531）：折叠 / 展开、改预算只影响本月及以后、
+ * 清除保留历史、旧 v1 数据迁移后本月读数不变。
+ */
+describe("ProjectCardsPanel 预算历史（Issue #531）", () => {
+  function multiMonthInputs(): UsageSessionInput[] {
+    return [
+      inputOf(
+        ALPHA,
+        [
+          recordOf("a-dec", new Date(2025, 11, 10, 10).getTime(), {
+            model: "claude-sonnet-4-5-20250929",
+            usage: usageOf(1_000_000)
+          }),
+          recordOf("a-jan", at(0), {
+            model: "claude-sonnet-4-5-20250929",
+            usage: usageOf(1_500_000)
+          })
+        ],
+        "/work/alpha"
+      ),
+      inputOf(
+        BETA,
+        [
+          recordOf("b-jan", at(0), {
+            model: "claude-sonnet-4-5-20250929",
+            usage: usageOf(1_000_000)
+          })
+        ],
+        "/work/beta"
+      )
+    ];
+  }
+
+  function historyOf(name: string): HTMLElement | null {
+    return cardOf(name).querySelector<HTMLElement>('[data-probe="card-budget-history"]');
+  }
+
+  function rowOf(name: string, month: string): HTMLElement {
+    const history = historyOf(name);
+    expect(history).not.toBeNull();
+    const row = history!.querySelector<HTMLElement>(
+      `[data-probe="card-budget-history-row"][data-month="${month}"]`
+    );
+    expect(row).not.toBeNull();
+    return row!;
+  }
+
+  it("默认收起；展开后列出最近 6 个月，当月与本月读数一致，无预算月不印假零", async () => {
+    const user = userEvent.setup();
+    setProjectBudget(ALPHA, 10, NOW);
+    render(<ProjectCardsPanel inputs={multiMonthInputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    const toggle = alpha.getByRole("button", { name: /预算历史（近 6 个月）/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(alpha.queryByRole("list")).toBeNull();
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const history = historyOf("alpha")!;
+    const rows = history.querySelectorAll<HTMLElement>(
+      '[data-probe="card-budget-history-row"]'
+    );
+    expect(rows).toHaveLength(6);
+    expect([...rows].map((row) => row.getAttribute("data-month"))).toEqual([
+      "2026-01",
+      "2025-12",
+      "2025-11",
+      "2025-10",
+      "2025-09",
+      "2025-08"
+    ]);
+
+    const jan = within(rowOf("alpha", "2026-01"));
+    expect(jan.getByText("2026-01 · 本月")).toBeInTheDocument();
+    expect(jan.getByText("$4.50 / $10.00")).toBeInTheDocument();
+    expect(jan.getByText("45%")).toBeInTheDocument();
+
+    // 2025-12 尚无预算：写「无预算」+ 已花，不印 $0.00。
+    const dec = within(rowOf("alpha", "2025-12"));
+    expect(dec.getByText("无预算")).toBeInTheDocument();
+    expect(dec.getByText("已花 $3.00")).toBeInTheDocument();
+    expect(dec.queryByText("$0.00")).toBeNull();
+
+    // 更早的月份既无预算也无记录：只给「—」，不印 $0.00。
+    const nov = within(rowOf("alpha", "2025-11"));
+    expect(nov.getByText("无预算")).toBeInTheDocument();
+    expect(nov.getByText("—")).toBeInTheDocument();
+    expect(nov.queryByText("$0.00")).toBeNull();
+
+    // 没有预算的项目不显示历史块。
+    expect(historyOf("beta")).toBeNull();
+  });
+
+  it("改预算只影响本月及以后：过去月份历史仍用旧预算；超预算行带文字与斜线", async () => {
+    const user = userEvent.setup();
+    // 2025-12 预算 $2（已花 $3 → 超预算 $1），2026-01 预算 $10。
+    setProjectBudget(ALPHA, 2, new Date(2025, 11, 5, 12).getTime());
+    setProjectBudget(ALPHA, 10, NOW);
+    render(<ProjectCardsPanel inputs={multiMonthInputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    await user.click(alpha.getByRole("button", { name: /预算历史/ }));
+
+    const decBefore = within(rowOf("alpha", "2025-12"));
+    expect(decBefore.getByText("$3.00 / $2.00")).toBeInTheDocument();
+    expect(decBefore.getByText("超预算 · 超出 $1.00")).toBeInTheDocument();
+    expect(
+      rowOf("alpha", "2025-12").querySelector(
+        '[data-probe="card-budget-history-strike"]'
+      )
+    ).not.toBeNull();
+
+    // 通过卡片表单改预算为 $20：当月读数与历史当月行更新。
+    await user.click(alpha.getByRole("button", { name: "改预算" }));
+    const input = alpha.getByLabelText(/月度预算（USD）/);
+    await user.clear(input);
+    await user.type(input, "20");
+    await user.keyboard("{Enter}");
+
+    const jan = within(rowOf("alpha", "2026-01"));
+    expect(jan.getByText("$4.50 / $20.00")).toBeInTheDocument();
+    expect(jan.getByText("23%")).toBeInTheDocument();
+    // 过去月份仍是旧预算 $2。
+    const decAfter = within(rowOf("alpha", "2025-12"));
+    expect(decAfter.getByText("$3.00 / $2.00")).toBeInTheDocument();
+    expect(decAfter.getByText("超预算 · 超出 $1.00")).toBeInTheDocument();
+    // 当前读数同步。
+    const readout = cardOf("alpha").querySelector<HTMLElement>(
+      '[data-probe="card-budget"]'
+    )!;
+    expect(within(readout).getByText("$4.50 / $20.00")).toBeInTheDocument();
+  });
+
+  it("表单提示从本月起生效；清除后当月无预算、历史仍保留", async () => {
+    const user = userEvent.setup();
+    setProjectBudget(ALPHA, 4, new Date(2025, 11, 5, 12).getTime());
+    setProjectBudget(ALPHA, 10, NOW);
+    render(<ProjectCardsPanel inputs={multiMonthInputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    await user.click(alpha.getByRole("button", { name: "改预算" }));
+    expect(
+      alpha.getByText(
+        "从本月起生效，过去月份不变；清除后当月及以后无预算，历史仍可查看。"
+      )
+    ).toBeInTheDocument();
+
+    await user.click(alpha.getByRole("button", { name: "清除" }));
+    expect(alpha.queryByText("本月预算")).toBeNull();
+    expect(alpha.getByRole("button", { name: "设预算" })).toBeInTheDocument();
+    // 历史仍在（过去月份有预算）：展开后当月无预算、过去月份保留旧预算。
+    expect(historyOf("alpha")).not.toBeNull();
+    await user.click(alpha.getByRole("button", { name: /预算历史/ }));
+    const jan = within(rowOf("alpha", "2026-01"));
+    expect(jan.getByText("无预算")).toBeInTheDocument();
+    expect(jan.getByText("已花 $4.50")).toBeInTheDocument();
+    const dec = within(rowOf("alpha", "2025-12"));
+    expect(dec.getByText("$3.00 / $4.00")).toBeInTheDocument();
+    expect(dec.getByText("75%")).toBeInTheDocument();
+  });
+
+  it("未定价历史月：有预算时写「未定价 / $x」与无法计算进度，不写 0%", async () => {
+    const user = userEvent.setup();
+    setProjectBudget(ALPHA, 10, new Date(2025, 11, 5, 12).getTime());
+    setProjectBudget(ALPHA, 10, NOW);
+    const inputs = [
+      inputOf(
+        ALPHA,
+        [
+          recordOf("a-dec", new Date(2025, 11, 10, 10).getTime(), {
+            model: "gpt-5",
+            usage: usageOf(1_000_000)
+          }),
+          recordOf("a-jan", at(0), {
+            model: "claude-sonnet-4-5-20250929",
+            usage: usageOf(1_000_000)
+          })
+        ],
+        "/work/alpha"
+      )
+    ];
+    render(<ProjectCardsPanel inputs={inputs} days={30} now={NOW} />);
+    const alpha = within(cardOf("alpha"));
+    await user.click(alpha.getByRole("button", { name: /预算历史/ }));
+    const dec = within(rowOf("alpha", "2025-12"));
+    expect(dec.getByText("未定价 / $10.00")).toBeInTheDocument();
+    expect(dec.getByText("未定价，无法计算进度")).toBeInTheDocument();
+    expect(dec.queryByText("0%")).toBeNull();
+    expect(dec.queryByText("$0.00 / $10.00")).toBeNull();
+  });
+
+  it("旧版 v1 数据迁移后本月读数不变，历史照常可用", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(
+      LEGACY_PROJECT_BUDGETS_STORAGE_KEY,
+      JSON.stringify({ budgets: { [ALPHA]: 10 } })
+    );
+    act(() => {
+      __reloadProjectBudgetsForTest();
+    });
+    render(<ProjectCardsPanel inputs={multiMonthInputs()} days={30} now={NOW} />);
+
+    const alpha = within(cardOf("alpha"));
+    expect(alpha.getByText("$4.50 / $10.00")).toBeInTheDocument();
+    expect(alpha.getByText("45%")).toBeInTheDocument();
+    expect(alpha.getByRole("button", { name: "改预算" })).toBeInTheDocument();
+
+    await user.click(alpha.getByRole("button", { name: /预算历史/ }));
+    // 旧数据成为 defaults：所有月份都有 $10 预算（含 2025-12）。
+    const dec = within(rowOf("alpha", "2025-12"));
+    expect(dec.getByText("$3.00 / $10.00")).toBeInTheDocument();
+    expect(dec.getByText("30%")).toBeInTheDocument();
+    // 旧键保持只读不删除。
+    expect(localStorage.getItem(LEGACY_PROJECT_BUDGETS_STORAGE_KEY)).not.toBeNull();
   });
 });
