@@ -118,6 +118,13 @@ test.describe("预算日历叠加层", () => {
     const budgetUsd = daysInMonth * 2; // 每日额度恒为 $2.00；今天 $3.00 必超
     const budgetText = `$${budgetUsd.toFixed(2)}`;
     const remainingText = `$${(budgetUsd - 3).toFixed(2)}`;
+    // 月底预测（Issue #533）：已过天数取今天本地日期（含今天）；今天恰为 1 号时
+    // 样本不足分支不显示金额，其余日子可逐字算出日均与月底金额。
+    const elapsedDays = new Date(FIXED_NOW).getDate();
+    const projectedUsd = (3 / elapsedDays) * daysInMonth;
+    const dailyAvgText = `$${(3 / elapsedDays).toFixed(2)}`;
+    const projectedText = `$${projectedUsd.toFixed(2)}`;
+    const projectedRemainingText = `$${(budgetUsd - projectedUsd).toFixed(2)}`;
 
     await page.clock.setFixedTime(FIXED_NOW);
     await openUsage(page);
@@ -144,6 +151,19 @@ test.describe("预算日历叠加层", () => {
     await expect(overlay.locator('[data-probe="budget-calendar-hint"]')).toHaveText(
       "设一个月度预算后显示每日额度线与超支日"
     );
+    const forecast = overlay.locator('[data-probe="budget-calendar-forecast"]');
+    await expect(forecast).toBeVisible();
+    if (elapsedDays < 2) {
+      await expect(forecast).toHaveText("月底预测 · 已过不足 2 天，暂不推算");
+      await expect(forecast).toHaveAttribute("data-forecast-state", "insufficient");
+    } else {
+      await expect(forecast).toHaveText(
+        `月底预测（推算） · 按已过 ${elapsedDays} 天日均 ${dailyAvgText} 推算，月底约 ${projectedText} · 未设月预算`
+      );
+      await expect(forecast).toHaveAttribute("data-forecast-state", "projected");
+      await expect(forecast).toHaveAttribute("data-elapsed-days", String(elapsedDays));
+    }
+    await expect(forecast).toHaveAttribute("aria-label", /推算/);
     await expect(
       overlay.locator('[data-probe="budget-calendar-allowance-label"]')
     ).toHaveCount(0);
@@ -164,6 +184,14 @@ test.describe("预算日历叠加层", () => {
     await expect(overlay.locator('[data-probe="budget-calendar-delta"]')).toHaveText(
       `剩余 ${remainingText}`
     );
+    // 有预算：预测行给出预计结余（与月累计 $3 / 已过天数 × 当月天数一致）。
+    if (elapsedDays >= 2) {
+      await expect(forecast).toHaveText(
+        `月底预测（推算） · 按已过 ${elapsedDays} 天日均 ${dailyAvgText} 推算，月底约 ${projectedText} · 预计剩余 ${projectedRemainingText}`
+      );
+    } else {
+      await expect(forecast).toHaveText("月底预测 · 已过不足 2 天，暂不推算");
+    }
     const todayDay = overlay.locator('[data-probe="budget-calendar-day"][data-today="true"]');
     await expect(todayDay).toHaveAttribute("data-over", "true");
     await expect(
@@ -199,6 +227,13 @@ test.describe("预算日历叠加层", () => {
     await expect(
       overlayAfter.locator('[data-probe="budget-calendar-day"][data-today="true"]')
     ).toHaveAttribute("data-over", "true");
+    await expect(overlayAfter.locator('[data-probe="budget-calendar-forecast"]')).toBeVisible();
+
+    // 过去月不渲染月底预测（不留空壳）；切回当月后预测行回来。
+    await overlayAfter.locator('[data-probe="budget-calendar-prev"]').click();
+    await expect(overlayAfter.locator('[data-probe="budget-calendar-forecast"]')).toHaveCount(0);
+    await overlayAfter.locator('[data-probe="budget-calendar-next"]').click();
+    await expect(overlayAfter.locator('[data-probe="budget-calendar-forecast"]')).toBeVisible();
 
     // 关闭：叠加层消失，365 天网格仍在。
     await page.locator('[data-probe="budget-calendar-toggle"]').click();

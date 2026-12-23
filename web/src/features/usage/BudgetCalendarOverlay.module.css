@@ -191,6 +191,16 @@
   color: var(--text-secondary);
 }
 
+/* 月底预测行（Issue #533）：与读数区同一条文字语言；超预算不着红，只用文字。
+   窄窗 / 130% 字号下允许自然换行，不撑破面板宽度。 */
+.forecast {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .chartWrap {
   min-width: 0;
   border-radius: var(--r-sm);

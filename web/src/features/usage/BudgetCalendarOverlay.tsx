@@ -4,13 +4,16 @@ import { TextInput } from "../../components/TextInput";
 import { formatUsd } from "../../lib/format";
 import { PRICING_AS_OF } from "./pricingSnapshot";
 import {
+  BUDGET_FORECAST_METHOD_NOTE,
+  buildBudgetForecast,
   clearMonthlyBudget,
   monthLabelOf,
   parseMonthlyBudgetInput,
   setMonthlyBudget,
   shiftMonthStart,
   type BudgetCalendar,
-  type BudgetCalendarDay
+  type BudgetCalendarDay,
+  type BudgetForecast
 } from "./budgetCalendar";
 import styles from "./BudgetCalendarOverlay.module.css";
 
@@ -104,8 +107,31 @@ export function dayReadoutOf(
   return parts.join(" · ");
 }
 
+/** 月底预测行文案（Issue #533）：只说推算，不把未知价写成 $0.00。 */
+export function forecastReadoutOf(forecast: BudgetForecast): string {
+  if (forecast.unpricedOnly) return "月底预测 · 未定价，无法推算";
+  if (forecast.insufficient) return "月底预测 · 已过不足 2 天，暂不推算";
+  const parts = [
+    "月底预测（推算）",
+    `按已过 ${forecast.elapsedDays} 天日均 ${formatUsd(forecast.dailyAverageUsd ?? 0)} 推算，月底约 ${formatUsd(forecast.projectedUsd ?? 0)}`
+  ];
+  if (forecast.hasUnknownCost) parts.push("仅计已定价部分");
+  if (forecast.monthlyUsd !== null) {
+    parts.push(
+      forecast.projectedOver
+        ? `预计超出 ${formatUsd(Math.max(0, -(forecast.projectedRemainingUsd ?? 0)))}`
+        : `预计剩余 ${formatUsd(Math.max(0, forecast.projectedRemainingUsd ?? 0))}`
+    );
+  } else {
+    parts.push("未设月预算");
+  }
+  return parts.join(" · ");
+}
+
 type Props = {
   calendar: BudgetCalendar;
+  /** 当前时刻：用于判断当前月与已过天数，过去 / 未来月不显示预测。 */
+  now: number;
   /** 可切换月份窗口（近 12 个月）的最早月份（月初）。 */
   monthMin: number;
   /** 可切换月份窗口的上界 = 当前月（月初，不向未来翻）。 */
@@ -115,6 +141,7 @@ type Props = {
 
 export function BudgetCalendarOverlay({
   calendar,
+  now,
   monthMin,
   monthMax,
   onMonthChange
@@ -133,6 +160,21 @@ export function BudgetCalendarOverlay({
   const fullyUnpriced = calendar.hasUnknownCost && calendar.monthToDateUsd <= 0;
   const hasAnyUnpriced = days.some((day) => !day.isFuture && day.hasUnknownCost);
   const hasAnyOver = days.some((day) => day.overAllowance);
+  // 月底预测（Issue #533）：只对当前月生效；calendar 已随自定义价重建，这里
+  // 只需在 calendar / now 变化时重算。
+  const forecast = useMemo(
+    () => buildBudgetForecast(calendar, now),
+    [calendar, now]
+  );
+  const forecastText = forecast ? forecastReadoutOf(forecast) : null;
+  const forecastState =
+    forecast === null
+      ? null
+      : forecast.unpricedOnly
+        ? "unpriced"
+        : forecast.insufficient
+          ? "insufficient"
+          : "projected";
 
   const defaultIndex = useMemo(() => {
     const todayIndex = days.findIndex((day) => day.isToday);
@@ -420,6 +462,21 @@ export function BudgetCalendarOverlay({
           </>
         )}
       </div>
+
+      {forecast && forecastText !== null ? (
+        <p
+          className={styles.forecast}
+          role="note"
+          aria-label={`${forecastText}。${BUDGET_FORECAST_METHOD_NOTE}`}
+          title={`${forecastText}。${BUDGET_FORECAST_METHOD_NOTE}`}
+          data-probe="budget-calendar-forecast"
+          data-forecast-state={forecastState}
+          data-elapsed-days={forecast.elapsedDays}
+          data-projected-usd={forecast.projectedUsd ?? undefined}
+        >
+          {forecastText}
+        </p>
+      ) : null}
 
       <div
         className={styles.chartWrap}
