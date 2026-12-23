@@ -7,6 +7,7 @@ import {
   __reloadBudgetCalendarForTest,
   budgetCalendarMonthRange,
   buildBudgetCalendar,
+  buildBudgetForecast,
   clearMonthlyBudget,
   getBudgetCalendarEnabled,
   getMonthlyBudget,
@@ -370,6 +371,256 @@ describe("budgetCalendar · 每日额度、超额度与未定价", () => {
       expect(result.remainingUsd).toBeNull();
       expect(result.overBudget).toBe(false);
     }
+  });
+});
+
+describe("budgetCalendar · 月底预测（Issue #533）", () => {
+  const DEC_START = new Date(2026, 11, 1).getTime();
+
+  function recordOn(
+    monthStart: number,
+    day: number,
+    overrides: Partial<SessionRecord> = {}
+  ): SessionRecord {
+    const date = new Date(monthStart);
+    return recordOf(
+      `forecast-${date.getMonth() + 1}-${day}`,
+      new Date(date.getFullYear(), date.getMonth(), day, 10).getTime(),
+      overrides
+    );
+  }
+
+  it("31 天月：已过天数日均 × 当月天数（含今天）", () => {
+    const now = new Date(2026, 11, 17, 12).getTime();
+    const calendar = buildBudgetCalendar(
+      [
+        inputOf([
+          recordOn(DEC_START, 5, { usage: usageOf(1_000_000) }),
+          recordOn(DEC_START, 17, { usage: usageOf(1_000_000) })
+        ])
+      ],
+      DEC_START,
+      62,
+      now
+    );
+    const forecast = buildBudgetForecast(calendar, now);
+    expect(forecast).not.toBeNull();
+    expect(forecast!.elapsedDays).toBe(17);
+    expect(forecast!.daysInMonth).toBe(31);
+    expect(forecast!.insufficient).toBe(false);
+    expect(forecast!.unpricedOnly).toBe(false);
+    expect(forecast!.dailyAverageUsd).toBeCloseTo(6 / 17, 10);
+    expect(forecast!.projectedUsd).toBeCloseTo((6 / 17) * 31, 10);
+    expect(forecast!.projectedRemainingUsd).toBeCloseTo(62 - (6 / 17) * 31, 10);
+    expect(forecast!.projectedOver).toBe(false);
+  });
+
+  it("闰年 2 月（29 天）、30 天月、DST 切换月都按日历分量算天数与日均", () => {
+    const cases: Array<{ year: number; month: number; day: number; days: number }> = [
+      { year: 2024, month: 1, day: 10, days: 29 }, // 闰年 2 月
+      { year: 2026, month: 3, day: 15, days: 30 }, // 4 月
+      { year: 2026, month: 2, day: 15, days: 31 } // 3 月（美国 DST 开始）
+    ];
+    for (const { year, month, day, days } of cases) {
+      const monthStart = new Date(year, month, 1).getTime();
+      const now = new Date(year, month, day, 12).getTime();
+      const calendar = buildBudgetCalendar(
+        [
+          inputOf([
+            recordOn(monthStart, 1, { usage: usageOf(1_000_000) }),
+            recordOn(monthStart, day, { usage: usageOf(1_000_000) })
+          ])
+        ],
+        monthStart,
+        null,
+        now
+      );
+      const forecast = buildBudgetForecast(calendar, now);
+      expect(forecast).not.toBeNull();
+      expect(forecast!.daysInMonth).toBe(days);
+      expect(forecast!.elapsedDays).toBe(day);
+      expect(forecast!.projectedUsd).toBeCloseTo((6 / day) * days, 10);
+    }
+  });
+
+  it("月末最后一天：已过天数 = 当月天数，预测等于当月累计", () => {
+    const now = new Date(2026, 11, 31, 23, 59).getTime();
+    const calendar = buildBudgetCalendar(
+      [inputOf([recordOn(DEC_START, 5, { usage: usageOf(1_000_000) })])],
+      DEC_START,
+      null,
+      now
+    );
+    const forecast = buildBudgetForecast(calendar, now);
+    expect(forecast!.elapsedDays).toBe(31);
+    expect(forecast!.projectedUsd).toBeCloseTo(3, 10);
+  });
+
+  it("第 1 天样本不足不外推；第 2 天起开始外推", () => {
+    const day1Now = new Date(2026, 9, 1, 12).getTime();
+    const octStart = new Date(2026, 9, 1).getTime();
+    const day1Calendar = buildBudgetCalendar(
+      [inputOf([recordOn(octStart, 1, { usage: usageOf(1_000_000) })])],
+      octStart,
+      62,
+      day1Now
+    );
+    const day1 = buildBudgetForecast(day1Calendar, day1Now);
+    expect(day1).not.toBeNull();
+    expect(day1!.elapsedDays).toBe(1);
+    expect(day1!.insufficient).toBe(true);
+    expect(day1!.dailyAverageUsd).toBeNull();
+    expect(day1!.projectedUsd).toBeNull();
+    expect(day1!.projectedRemainingUsd).toBeNull();
+    expect(day1!.projectedOver).toBe(false);
+
+    const day2Now = new Date(2026, 9, 2, 12).getTime();
+    const day2Calendar = buildBudgetCalendar(
+      [
+        inputOf([
+          recordOn(octStart, 1, { usage: usageOf(1_000_000) }),
+          recordOn(octStart, 2, { usage: usageOf(1_000_000) })
+        ])
+      ],
+      octStart,
+      62,
+      day2Now
+    );
+    const day2 = buildBudgetForecast(day2Calendar, day2Now);
+    expect(day2!.elapsedDays).toBe(2);
+    expect(day2!.insufficient).toBe(false);
+    expect(day2!.dailyAverageUsd).toBeCloseTo(3, 10);
+    expect(day2!.projectedUsd).toBeCloseTo(93, 10); // 31 天 × $3
+    expect(day2!.projectedOver).toBe(true);
+    expect(day2!.projectedRemainingUsd).toBeCloseTo(-31, 10);
+  });
+
+  it("有预算：预计结余 / 预计超出（可为负）；无预算：仍给推算金额但不判结余", () => {
+    const now = new Date(2026, 11, 17, 12).getTime();
+    const inputs = [
+      inputOf([
+        recordOn(DEC_START, 5, { usage: usageOf(1_000_000) }),
+        recordOn(DEC_START, 17, { usage: usageOf(1_000_000) })
+      ])
+    ];
+    const projected = (6 / 17) * 31; // ≈ $10.94
+
+    const under = buildBudgetForecast(
+      buildBudgetCalendar(inputs, DEC_START, 62, now),
+      now
+    );
+    expect(under!.projectedOver).toBe(false);
+    expect(under!.projectedRemainingUsd).toBeCloseTo(62 - projected, 10);
+
+    const over = buildBudgetForecast(
+      buildBudgetCalendar(inputs, DEC_START, 5, now),
+      now
+    );
+    expect(over!.projectedOver).toBe(true);
+    expect(over!.projectedRemainingUsd).toBeCloseTo(5 - projected, 10);
+    expect(over!.projectedRemainingUsd!).toBeLessThan(0);
+
+    const noBudget = buildBudgetForecast(
+      buildBudgetCalendar(inputs, DEC_START, null, now),
+      now
+    );
+    expect(noBudget!.monthlyUsd).toBeNull();
+    expect(noBudget!.projectedUsd).toBeCloseTo(projected, 10);
+    expect(noBudget!.projectedRemainingUsd).toBeNull();
+    expect(noBudget!.projectedOver).toBe(false);
+  });
+
+  it("全部未定价：标 unpricedOnly 且不外推出 $0.00；部分未定价：仅按已定价部分推算", () => {
+    const now = new Date(2026, 11, 17, 12).getTime();
+    const unknownOnly = buildBudgetForecast(
+      buildBudgetCalendar(
+        [
+          inputOf([
+            recordOn(DEC_START, 5, {
+              model: "gpt-unknown-9",
+              usage: usageOf(1_000_000)
+            })
+          ])
+        ],
+        DEC_START,
+        62,
+        now
+      ),
+      now
+    );
+    expect(unknownOnly!.hasUnknownCost).toBe(true);
+    expect(unknownOnly!.unpricedOnly).toBe(true);
+    expect(unknownOnly!.dailyAverageUsd).toBeNull();
+    expect(unknownOnly!.projectedUsd).toBeNull();
+    expect(unknownOnly!.projectedRemainingUsd).toBeNull();
+    expect(unknownOnly!.projectedOver).toBe(false);
+
+    const partial = buildBudgetForecast(
+      buildBudgetCalendar(
+        [
+          inputOf([
+            recordOn(DEC_START, 5, { usage: usageOf(1_000_000) }), // $3 已定价
+            recordOn(DEC_START, 6, {
+              model: "gpt-unknown-9",
+              usage: usageOf(1_000_000)
+            })
+          ])
+        ],
+        DEC_START,
+        62,
+        now
+      ),
+      now
+    );
+    expect(partial!.hasUnknownCost).toBe(true);
+    expect(partial!.unpricedOnly).toBe(false);
+    expect(partial!.projectedUsd).toBeCloseTo((3 / 17) * 31, 10);
+  });
+
+  it("过去月与未来月返回 null（不拿整月 / 0 累计冒充当前月预测）", () => {
+    const decNow = new Date(2026, 11, 17, 12).getTime();
+    const novStart = new Date(2026, 10, 1).getTime();
+    const janStart = new Date(2027, 0, 1).getTime();
+
+    const past = buildBudgetCalendar(
+      [inputOf([recordOn(novStart, 5, { usage: usageOf(1_000_000) })])],
+      novStart,
+      62,
+      decNow
+    );
+    expect(past.monthToDateUsd).toBeCloseTo(3, 10);
+    expect(buildBudgetForecast(past, decNow)).toBeNull();
+
+    const future = buildBudgetCalendar([], janStart, 62, decNow);
+    expect(future.monthToDateUsd).toBe(0);
+    expect(buildBudgetForecast(future, decNow)).toBeNull();
+  });
+
+  it("自定义价参与预测：第三方模型按填写的单价计入日均与月底金额", () => {
+    setCustomPrice("deepseek-chat", {
+      input: 1,
+      output: 0,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    const now = new Date(2026, 11, 12, 12).getTime();
+    const calendar = buildBudgetCalendar(
+      [
+        inputOf([
+          recordOn(DEC_START, 5, {
+            model: "deepseek-chat",
+            usage: usageOf(2_000_000) // $2
+          })
+        ])
+      ],
+      DEC_START,
+      62,
+      now
+    );
+    const forecast = buildBudgetForecast(calendar, now);
+    expect(forecast!.elapsedDays).toBe(12);
+    expect(forecast!.projectedUsd).toBeCloseTo((2 / 12) * 31, 10);
+    expect(forecast!.projectedRemainingUsd).toBeCloseTo(62 - (2 / 12) * 31, 10);
   });
 });
 

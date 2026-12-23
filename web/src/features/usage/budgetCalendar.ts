@@ -23,6 +23,8 @@ import { countsAsMessage } from "./usageCalendar";
  *   模型的日子成本只是已知部分，不能据此判超支；
  * - 当月累计只算到今天（未来日 `isFuture` 不计入；过去月份整月都已过去，自然算
  *   整月）；`remainingUsd` 可为负，`overBudget = monthToDateUsd > monthlyUsd`。
+ * - 月底预测（Issue #533）由 `buildBudgetForecast(calendar, now)` 独立计算：只对
+ *   当前月生效，口径为「已过天数日均 × 当月天数」，样本不足 / 未定价不外推。
  *
  * 存储：`localStorage["cca-monthly-budget-usd-v1"] = { monthlyUsd: number | null }`；
  * 开关 `localStorage["cca-budget-calendar-on"]` 只认明确的 `"true"`（默认关闭）。
@@ -436,6 +438,96 @@ export function buildBudgetCalendar(
     unknownTokens,
     remainingUsd,
     overBudget: budget !== null && monthToDateUsd > budget
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 月底预测（Issue #533）
+// ---------------------------------------------------------------------------
+
+/** 至少已过这么多天（含今天）才外推：第 1 天的单日样本不足以代表整月。 */
+export const BUDGET_FORECAST_MIN_ELAPSED_DAYS = 2;
+
+/** 预测口径说明：可见文案的 aria-label / title 与脚注共用同一句，避免两处漂移。 */
+export const BUDGET_FORECAST_METHOD_NOTE =
+  "口径：已过天数日均（本月累计 ÷ 已过天数）× 当月天数；这是推算，不是承诺。";
+
+export type BudgetForecast = {
+  /** 当月 1 日 00:00。 */
+  monthStart: number;
+  /** 当月已过天数（含今天，本地日历日计数）。 */
+  elapsedDays: number;
+  /** 当月天数。 */
+  daysInMonth: number;
+  /** 样本不足（已过天数 < 2）：不外推，外推字段为 null。 */
+  insufficient: boolean;
+  /** 全部未定价（hasUnknownCost 且已定价累计 <= 0）：不把预测写成 $0.00。 */
+  unpricedOnly: boolean;
+  /** 当月累计范围内含未定价模型（预测仅计已定价部分）。 */
+  hasUnknownCost: boolean;
+  /** 已过天数日均（已定价部分）；不可推算时为 null。 */
+  dailyAverageUsd: number | null;
+  /** 月底预测金额（已定价部分）；不可推算时为 null。 */
+  projectedUsd: number | null;
+  /** 月预算；无预算为 null。 */
+  monthlyUsd: number | null;
+  /** 预计剩余 = 月预算 − 预测；无预算 / 不可推算时为 null，可为负。 */
+  projectedRemainingUsd: number | null;
+  /** 预计超出：预测 > 月预算；无预算 / 不可推算时为 false。 */
+  projectedOver: boolean;
+};
+
+/**
+ * 当前月的月底预测（Issue #533）。
+ *
+ * 口径：`已过天数日均（本月累计 ÷ 已过天数）× 当月天数`，只计已定价部分；
+ * 这是按已有消耗速度的**推算**，不是承诺。规则：
+ * - 只对 `now` 所在的当前月生效；过去月已结束、未来月尚无消耗 → 返回 null；
+ * - 已过天数按本地日历日计数（含今天），用日历分量而非毫秒除法，DST / 闰年安全；
+ * - 已过不足 2 天 → `insufficient: true`，不外推；
+ * - 全部未定价（`hasUnknownCost && monthToDateUsd <= 0`）→ `unpricedOnly: true`，
+ *   `projectedUsd` / `dailyAverageUsd` 为 null（UI 不印 `$0.00` 假零）；
+ * - 无预算时仍给出推算金额，但 `projectedRemainingUsd` / `projectedOver` 为 null / false。
+ *
+ * 只依赖传入的 `calendar` 与 `now`；自定义价已体现在 `calendar.monthToDateUsd`
+ * 里，React 调用方把 `calendar` 放进 memo 依赖即可随自定义价重算。
+ */
+export function buildBudgetForecast(
+  calendar: BudgetCalendar,
+  now: number = Date.now()
+): BudgetForecast | null {
+  if (calendar.monthStart !== monthStartOf(now)) return null;
+
+  const daysInMonth = calendar.daysInMonth;
+  const elapsedDays = Math.min(Math.max(new Date(now).getDate(), 1), daysInMonth);
+  const unpricedOnly = calendar.hasUnknownCost && calendar.monthToDateUsd <= 0;
+  const insufficient = elapsedDays < BUDGET_FORECAST_MIN_ELAPSED_DAYS;
+  const canProject = !insufficient && !unpricedOnly;
+
+  const dailyAverageUsd = canProject ? calendar.monthToDateUsd / elapsedDays : null;
+  const projectedUsd = canProject
+    ? (calendar.monthToDateUsd / elapsedDays) * daysInMonth
+    : null;
+  const monthlyUsd = calendar.monthlyUsd;
+  const projectedRemainingUsd =
+    projectedUsd !== null && monthlyUsd !== null
+      ? monthlyUsd - projectedUsd
+      : null;
+  const projectedOver =
+    projectedUsd !== null && monthlyUsd !== null && projectedUsd > monthlyUsd;
+
+  return {
+    monthStart: calendar.monthStart,
+    elapsedDays,
+    daysInMonth,
+    insufficient,
+    unpricedOnly,
+    hasUnknownCost: calendar.hasUnknownCost,
+    dailyAverageUsd,
+    projectedUsd,
+    monthlyUsd,
+    projectedRemainingUsd,
+    projectedOver
   };
 }
 

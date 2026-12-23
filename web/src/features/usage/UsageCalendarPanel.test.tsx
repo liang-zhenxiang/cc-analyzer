@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionMeta } from "../sessions/metadataCache";
@@ -12,6 +12,7 @@ import {
   MONTHLY_BUDGET_STORAGE_KEY,
   resetBudgetCalendarForTest
 } from "./budgetCalendar";
+import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 
 /**
  * 组件直挂（页面级集成由 UsageOverviewPage.test 与 e2e 负责）：网格几何、
@@ -1320,11 +1321,13 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
   beforeEach(() => {
     localStorage.clear();
     resetBudgetCalendarForTest();
+    resetCustomPricingForTest();
   });
 
   afterEach(() => {
     localStorage.clear();
     resetBudgetCalendarForTest();
+    resetCustomPricingForTest();
   });
 
   function toggle(): HTMLElement {
@@ -1335,6 +1338,10 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
 
   function overlay(): HTMLElement | null {
     return document.querySelector('[data-probe="budget-calendar-overlay"]');
+  }
+
+  function forecast(): HTMLElement | null {
+    return document.querySelector('[data-probe="budget-calendar-forecast"]');
   }
 
   function dayReadout(): HTMLElement {
@@ -1414,6 +1421,19 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
     const readout = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
     expect(readout.textContent).toContain("本月累计 $9.00");
     expect(readout.textContent).toContain("未设月预算");
+    // 月底预测（Issue #533）：当月、无预算仍给推算金额并注明未设月预算；
+    // 本月有未定价模型 → 标注仅计已定价部分；可访问名与 title 写清口径。
+    const forecastNode = forecast() as HTMLElement;
+    expect(forecastNode.textContent).toBe(
+      "月底预测（推算） · 按已过 12 天日均 $0.75 推算，月底约 $23.25 · 仅计已定价部分 · 未设月预算"
+    );
+    expect(forecastNode).toHaveAttribute("data-forecast-state", "projected");
+    expect(forecastNode).toHaveAttribute("data-elapsed-days", "12");
+    expect(forecastNode).toHaveAttribute("data-projected-usd", "23.25");
+    expect(forecastNode).toHaveAccessibleName(
+      /月底预测（推算）.*按已过 12 天日均 \$0\.75 推算.*已过天数日均.*不是承诺/
+    );
+    expect(forecastNode).toHaveAttribute("title", expect.stringContaining("不是承诺"));
     expect(
       document.querySelector('[data-probe="budget-calendar-hint"]')?.textContent
     ).toBe("设一个月度预算后显示每日额度线与超支日");
@@ -1460,6 +1480,10 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
       document.querySelector('[data-probe="budget-calendar-delta"]')?.textContent
     ).toBe("剩余 $53.00");
     expect(readout.textContent).toContain("仅计已定价部分");
+    // 有预算：预测行给出预计结余（预算 $62 − 月底预测 $23.25）。
+    expect(forecast()?.textContent).toBe(
+      "月底预测（推算） · 按已过 12 天日均 $0.75 推算，月底约 $23.25 · 仅计已定价部分 · 预计剩余 $38.75"
+    );
     expect(
       document.querySelector('[data-probe="budget-calendar-allowance-label"]')?.textContent
     ).toBe("每日额度 $2.00");
@@ -1505,6 +1529,10 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
     expect(
       document.querySelector('[data-probe="budget-calendar-delta"]')?.textContent
     ).toBe("超出 $4.00");
+    // 预测超预算只用文字（不着红）：预计超出 = $23.25 − $5.00。
+    expect(forecast()?.textContent).toBe(
+      "月底预测（推算） · 按已过 12 天日均 $0.75 推算，月底约 $23.25 · 仅计已定价部分 · 预计超出 $18.25"
+    );
 
     // 清空预算：读数回到空态，额度线与超额度标记消失，存储写回 null。
     await user.click(screen.getByRole("button", { name: "改预算" }));
@@ -1512,6 +1540,7 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
     expect(screen.queryByLabelText("月度预算（USD）")).toBeNull();
     const cleared = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
     expect(cleared.textContent).toContain("未设月预算");
+    expect(forecast()?.textContent).toContain("未设月预算");
     expect(document.querySelector('[data-probe="budget-calendar-hint"]')).not.toBeNull();
     expect(document.querySelector('[data-probe="budget-calendar-allowance-label"]')).toBeNull();
     expect(
@@ -1543,6 +1572,8 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
       document.querySelectorAll('[data-probe="budget-calendar-day"]')
     ).toHaveLength(30);
     expect(dayGroup(1).getAttribute("data-future")).toBe("false");
+    // 过去月不渲染月底预测（不留空壳）。
+    expect(forecast()).toBeNull();
 
     // 往回 10 次 → 2025-11（窗口最早月份）；上一月按钮禁用。
     for (let index = 0; index < 10; index += 1) await user.click(prev);
@@ -1606,8 +1637,49 @@ describe("UsageCalendarPanel · 预算叠加层（Issue #505）", () => {
     const readout = document.querySelector('[data-probe="budget-calendar-readout"]') as HTMLElement;
     expect(readout.textContent).toContain("未定价，无法计算进度");
     expect(readout.textContent).not.toContain("$0.00");
+    // 全部未定价：预测行写「未定价，无法推算」，不印 $0.00 假零。
+    expect(forecast()?.textContent).toBe("月底预测 · 未定价，无法推算");
+    expect(forecast()).toHaveAttribute("data-forecast-state", "unpriced");
+    expect(forecast()?.textContent).not.toContain("$");
     expect(dayReadout().textContent).toContain("未定价，无法估算当日成本");
     expect(dayGroup(12)).toHaveAttribute("data-unpriced", "true");
     expect(dayGroup(12)).toHaveAttribute("data-over", "false");
+  });
+
+  it("月底预测：第 1 天样本不足不外推，只说明原因", async () => {
+    const user = userEvent.setup();
+    const day1Now = new Date(2026, 9, 1, 12).getTime();
+    const inputs = [sessionAt("/sessions/day1.jsonl", "一号", new Date(2026, 9, 1).getTime(), 1_000_000)];
+    render(<UsageCalendarPanel inputs={inputs} now={day1Now} />);
+    await user.click(toggle());
+
+    expect(forecast()?.textContent).toBe("月底预测 · 已过不足 2 天，暂不推算");
+    expect(forecast()).toHaveAttribute("data-forecast-state", "insufficient");
+    expect(forecast()).toHaveAttribute("data-elapsed-days", "1");
+    expect(forecast()?.textContent).not.toContain("月底约");
+    expect(forecast()?.textContent).not.toContain("$");
+    expect(forecast()).toHaveAttribute("aria-label", expect.stringContaining("不是承诺"));
+  });
+
+  it("月底预测随自定义价重算：未定价模型填价后预测行更新", async () => {
+    const user = userEvent.setup();
+    render(<UsageCalendarPanel inputs={budgetInputs()} now={NOW} />);
+    await user.click(toggle());
+    expect(forecast()?.textContent).toContain("仅计已定价部分");
+    expect(forecast()?.textContent).toContain("月底约 $23.25");
+
+    // 给本月未定价的模型填 $10 / 百万 input：10-06 与 10-07 各 500K → 共 $10。
+    act(() => {
+      setCustomPrice("gpt-unknown-9", {
+        input: 10,
+        output: 0,
+        cacheCreation: 0,
+        cacheRead: 0
+      });
+    });
+    // 月累计 $9 → $19，日均 $19 / 12，月底 ≈ $49.08；不再有未定价标注。
+    expect(forecast()?.textContent).toBe(
+      "月底预测（推算） · 按已过 12 天日均 $1.58 推算，月底约 $49.08 · 未设月预算"
+    );
   });
 });

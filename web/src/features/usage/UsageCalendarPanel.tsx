@@ -1083,6 +1083,7 @@ export function UsageCalendarPanel({
         {budgetCalendarEnabled && budgetCalendar ? (
           <BudgetCalendarOverlay
             calendar={budgetCalendar}
+            now={now}
             monthMin={budgetMonthRange.oldest}
             monthMax={budgetMonthRange.current}
             onMonthChange={setBudgetMonth}
