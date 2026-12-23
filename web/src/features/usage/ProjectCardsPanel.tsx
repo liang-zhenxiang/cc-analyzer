@@ -12,12 +12,16 @@ import {
   budgetAriaText,
   budgetOverText,
   budgetPercentLabel,
+  buildProjectBudgetHistory,
   buildProjectBudgetStatus,
   clearProjectBudget,
   isBudgetFullyUnpriced,
+  monthKeyOf,
   parseProjectBudgetInput,
   setProjectBudget,
   useProjectBudgets,
+  type ProjectBudgetHistory,
+  type ProjectBudgetMonthPoint,
   type ProjectBudgetStatus
 } from "./projectBudgets";
 import type { UsageSessionInput } from "./usageAggregations";
@@ -172,11 +176,13 @@ function CardBudgetReadout({ status }: { status: ProjectBudgetStatus }) {
 function CardBudgetControls({
   label,
   displayName,
-  status
+  status,
+  now
 }: {
   label: string;
   displayName: string;
   status: ProjectBudgetStatus | undefined;
+  now: number;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -204,7 +210,7 @@ function CardBudgetControls({
       setError(parsed.error);
       return;
     }
-    if (!setProjectBudget(label, parsed.usd)) {
+    if (!setProjectBudget(label, parsed.usd, now)) {
       setError("保存失败，请检查预算金额");
       return;
     }
@@ -212,7 +218,7 @@ function CardBudgetControls({
   };
 
   const clear = (): void => {
-    clearProjectBudget(label);
+    clearProjectBudget(label, now);
     setDraft("");
     closeEditor();
   };
@@ -274,9 +280,142 @@ function CardBudgetControls({
               {error}
             </p>
           ) : null}
+          <p className={styles.budgetHint} data-probe="card-budget-hint">
+            从本月起生效，过去月份不变；清除后当月及以后无预算，历史仍可查看。
+          </p>
         </form>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * 预算历史（Issue #531）：默认收起的展开按钮（`aria-expanded` + 条件渲染，
+ * 收起时不往 DOM 塞隐藏行，避免与本月读数重复），展开后按「最近月份在前」
+ * 列出近 6 个本地自然月的预算 / 已花 / 状态。超预算沿用「超预算 · 超出 $x」
+ * 文字 + 斜线贯穿（不着红）；未定价月标「仅计已定价部分」或「未定价」；
+ * 无预算月份写「无预算」并只给已花（若有）或「—」，不印 $0.00 假零。
+ */
+function CardBudgetHistory({
+  history,
+  currentMonthKey
+}: {
+  history: ProjectBudgetHistory;
+  currentMonthKey: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  return (
+    <div className={styles.history} data-probe="card-budget-history">
+      <button
+        type="button"
+        className={styles.historySummary}
+        data-probe="card-budget-history-toggle"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        预算历史（近 {history.months.length} 个月）{" "}
+        <span aria-hidden="true">{open ? "▴" : "▾"}</span>
+      </button>
+      {open ? (
+        <ul
+          id={listId}
+          className={styles.historyList}
+          data-probe="card-budget-history-list"
+        >
+          {history.months.map((month) => (
+            <BudgetHistoryRow
+              key={month.monthKey}
+              month={month}
+              isCurrent={month.monthKey === currentMonthKey}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function BudgetHistoryRow({
+  month,
+  isCurrent
+}: {
+  month: ProjectBudgetMonthPoint;
+  isCurrent: boolean;
+}) {
+  const monthLabel = isCurrent ? `${month.monthKey} · 本月` : month.monthKey;
+  const over = month.over;
+  if (month.budgetUsd === null) {
+    // 无预算月不印 $0.00 假零：有已花给已花，有未定价给未定价，否则「—」。
+    const spentText =
+      month.hasUnknownCost && month.spentUsd <= 0
+        ? "未定价"
+        : month.spentUsd > 0
+          ? `已花 ${formatUsd(month.spentUsd)}`
+          : "—";
+    return (
+      <li
+        className={styles.historyRow}
+        data-probe="card-budget-history-row"
+        data-month={month.monthKey}
+        data-budget="none"
+      >
+        <span className={styles.historyMonth}>{monthLabel}</span>
+        <span className={styles.historyBody}>
+          <span className={styles.historyAmounts}>无预算</span>
+          <span className={styles.historyDetail}>{spentText}</span>
+          {month.hasUnknownCost && month.spentUsd > 0 ? (
+            <span className={styles.historyDetail}>仅计已定价部分</span>
+          ) : null}
+        </span>
+      </li>
+    );
+  }
+
+  // 复用本月读数的同一套文案 helper：当月行与卡片读数逐字一致。
+  const statusLike = {
+    budgetUsd: month.budgetUsd,
+    spentUsd: month.spentUsd,
+    hasUnknownCost: month.hasUnknownCost,
+    ratio: month.ratio ?? 0,
+    over: month.over,
+    remainingUsd: month.remainingUsd ?? 0
+  };
+  const fullyUnpriced = isBudgetFullyUnpriced(statusLike);
+  const amounts = budgetAmountsText(statusLike);
+  const percent = budgetPercentLabel(statusLike);
+  return (
+    <li
+      className={styles.historyRow}
+      data-probe="card-budget-history-row"
+      data-month={month.monthKey}
+      data-budget="set"
+      data-over={over ? "true" : "false"}
+    >
+      {over ? (
+        <span
+          className={styles.historyStrike}
+          data-probe="card-budget-history-strike"
+          aria-hidden="true"
+        />
+      ) : null}
+      <span className={styles.historyMonth}>{monthLabel}</span>
+      <span className={styles.historyBody}>
+        <span className={styles.historyAmounts}>{amounts}</span>
+        {fullyUnpriced ? (
+          <span className={styles.historyDetail}>未定价，无法计算进度</span>
+        ) : (
+          <span className={styles.historyDetail}>{percent}</span>
+        )}
+        {over ? (
+          <span className={styles.historyOver}>{budgetOverText(statusLike)}</span>
+        ) : null}
+        {month.hasUnknownCost && !fullyUnpriced ? (
+          <span className={styles.historyDetail}>仅计已定价部分</span>
+        ) : null}
+      </span>
+    </li>
   );
 }
 
@@ -328,6 +467,15 @@ export function ProjectCardsPanel({
     // 自定义价改变时项目卡里的成本读数要立刻重算。
     [inputs, days, limit, stamp, customPricing]
   );
+  const budgetHistoryByLabel = useMemo(() => {
+    const map = new Map<string, ProjectBudgetHistory>();
+    for (const history of buildProjectBudgetHistory(inputs, projectBudgets, stamp, 6)) {
+      map.set(history.projectLabel, history);
+    }
+    return map;
+    // 自定义价改变时，历史各月的已花金额也要立刻重算。
+  }, [inputs, projectBudgets, stamp, customPricing]);
+  const currentMonthKey = monthKeyOf(stamp);
   // G8 季节：模型口径是 monthSpanOf 全历史窗口（与 G4/G6 同一条月几何），
   // 与卡片 30/90 天窗口正交——季节是项目的生命周期，不该跟着区间选择伸缩。
   const seasons = useMemo(
@@ -353,6 +501,7 @@ export function ProjectCardsPanel({
             // 通道补读：可见的 seasonText + 卡 aria-label 末尾全量。
             const season = seasonOf(seasons.get(card.label));
             const budget = budgetByLabel.get(card.label);
+            const budgetHistory = budgetHistoryByLabel.get(card.label);
             const ariaLabel = `${card.displayName}：${card.sessions} 个会话，${formatTokenCount(
               card.tokens
             )} token，成本 ${costText}，最近活跃 ${activeText}${season ? `，季节性：${seasonAria(season.shares)}` : ""}${budget ? `，${budgetAriaText(budget)}` : ""}`;
@@ -414,8 +563,15 @@ export function ProjectCardsPanel({
                 label={card.label}
                 displayName={card.displayName}
                 status={budget}
+                now={stamp}
               />
             );
+            const budgetHistoryBlock = budgetHistory ? (
+              <CardBudgetHistory
+                history={budgetHistory}
+                currentMonthKey={currentMonthKey}
+              />
+            ) : null;
             return onOpenProject ? (
               <article
                 key={card.label}
@@ -435,6 +591,7 @@ export function ProjectCardsPanel({
                 </button>
                 {budgetReadout}
                 {budgetControls}
+                {budgetHistoryBlock}
               </article>
             ) : (
               <article
@@ -447,6 +604,7 @@ export function ProjectCardsPanel({
                 {body}
                 {budgetReadout}
                 {budgetControls}
+                {budgetHistoryBlock}
               </article>
             );
           })}

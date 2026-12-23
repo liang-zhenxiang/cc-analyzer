@@ -276,7 +276,7 @@ describe("ProjectArenaPanel", () => {
 
 describe("ProjectArenaPanel 项目预算（Issue #503）", () => {
   it("排行榜行对设了预算的项目追加紧凑读数，未设预算的行不变", () => {
-    setProjectBudget(ALPHA, 4);
+    setProjectBudget(ALPHA, 4, NOW);
     renderPanel();
 
     const chart = screen.getByRole("img", { name: "按项目分布" });
@@ -287,7 +287,7 @@ describe("ProjectArenaPanel 项目预算（Issue #503）", () => {
   });
 
   it("超预算在行内用文字表达，不染红", () => {
-    setProjectBudget(BETA, 3);
+    setProjectBudget(BETA, 3, NOW);
     renderPanel();
 
     const chart = screen.getByRole("img", { name: "按项目分布" });
@@ -305,7 +305,7 @@ describe("ProjectArenaPanel 项目预算（Issue #503）", () => {
       percents: { claude: 68, codex: 32 },
       note: "含 Codex 32%"
     };
-    setProjectBudget(ALPHA, 4);
+    setProjectBudget(ALPHA, 4, NOW);
     renderPanel({
       data: DATA.map((point) =>
         point.label === "alpha" ? { ...point, note: split.note } : point
@@ -324,8 +324,8 @@ describe("ProjectArenaPanel 项目预算（Issue #503）", () => {
 
   it("对比视图两侧也给出预算读数（超预算用文字）", async () => {
     const user = userEvent.setup();
-    setProjectBudget(ALPHA, 4);
-    setProjectBudget(BETA, 3);
+    setProjectBudget(ALPHA, 4, NOW);
+    setProjectBudget(BETA, 3, NOW);
     renderPanel();
     await user.click(screen.getByRole("button", { name: "对比" }));
 

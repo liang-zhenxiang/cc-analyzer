@@ -315,3 +315,99 @@
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
 }
+
+.budgetHint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 预算历史（Issue #531）：按钮控制展开，默认收起、只在展开后占高；行内
+   允许折行，240px 卡与 130% 字号不裁字。超预算沿用文字 + 斜线贯穿（不着红）。 */
+.history {
+  min-width: 0;
+  margin-top: var(--sp-1);
+}
+
+.historySummary {
+  display: inline-block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.historySummary:hover {
+  color: var(--text);
+}
+
+.historySummary:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.historyList {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-15);
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.historyRow {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 var(--sp-2);
+  min-width: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.historyMonth {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.historyBody {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+}
+
+.historyAmounts {
+  color: var(--text-secondary);
+}
+
+.historyDetail {
+  color: var(--text-tertiary);
+}
+
+.historyOver {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* 斜线贯穿行（不是红条），压淡一层让文字仍可读。 */
+.historyStrike {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    var(--text) 5px 6px
+  );
+  opacity: 0.25;
+  pointer-events: none;
+}

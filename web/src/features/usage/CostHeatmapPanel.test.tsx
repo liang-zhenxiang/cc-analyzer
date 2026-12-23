@@ -446,7 +446,7 @@ describe("CostHeatmapPanel", () => {
 
 describe("CostHeatmapPanel 项目预算（Issue #503）", () => {
   it("行标签旁显示紧凑预算状态，行 title 带完整句；未设预算的行不显示", () => {
-    setProjectBudget("-repo-a", 10);
+    setProjectBudget("-repo-a", 10, NOW);
     const { container } = render(
       <CostHeatmapPanel
         inputs={[
@@ -481,7 +481,7 @@ describe("CostHeatmapPanel 项目预算（Issue #503）", () => {
   });
 
   it("超预算：行标签上必须有可见文字「超预算」，title 说明超出多少", () => {
-    setProjectBudget("-repo-a", 2);
+    setProjectBudget("-repo-a", 2, NOW);
     const { container } = render(
       <CostHeatmapPanel
         inputs={[
@@ -504,7 +504,7 @@ describe("CostHeatmapPanel 项目预算（Issue #503）", () => {
   });
 
   it("未定价：部分未定价在 title 里标明仅计已定价部分，全部未定价不留 0%", () => {
-    setProjectBudget("-repo-a", 10);
+    setProjectBudget("-repo-a", 10, NOW);
     const partial = render(
       <CostHeatmapPanel
         inputs={[
@@ -551,7 +551,7 @@ describe("CostHeatmapPanel 项目预算（Issue #503）", () => {
   });
 
   it("自定义价改变后热点行预算读数立即重算", () => {
-    setProjectBudget("-repo-a", 10);
+    setProjectBudget("-repo-a", 10, NOW);
     const { container, rerender } = render(
       <CostHeatmapPanel
         inputs={[
