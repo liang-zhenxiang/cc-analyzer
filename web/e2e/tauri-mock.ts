@@ -74,6 +74,14 @@ export type MockScenario = {
    * `statMtimeMs ?? 1_700_000_000_000`：不给这个字段时行为与从前逐字相同。
    */
   fileMtimes?: Record<string, number>;
+  /**
+   * **逐文件**的 Codex 预筛读取延迟（毫秒；绝对路径 → 延迟）。
+   *
+   * 只用于 Codex 渐进扫描（Issue #539）的端到端取证：把 >90 天历史文件的
+   * `read_codex_token_lines` 挂住，才能稳定断言第一段不等它、先发布近期数据，
+   * 补全提示在场。未列出的文件不延迟。
+   */
+  codexReadDelays?: Record<string, number>;
 };
 
 /**
@@ -273,7 +281,10 @@ export function installTauriMock(scenario: MockScenario): void {
           // 与 Rust 侧同一套行过滤：只回传三类记录；超长行丢弃。
           // 真实的 Rust 命令用原始字节响应，JS 侧 `tauri.ts` 会按 ArrayBuffer
           // 还原成文本——桩必须返回同一种线格式（Uint8Array）。
-          const lines = readFile(a.path as unknown as string).split(/\r?\n/);
+          const path = norm(String(a.path));
+          const delayMs = scenario.codexReadDelays?.[path];
+          if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+          const lines = readFile(path).split(/\r?\n/);
           const kept = lines.filter(
             (line) =>
               line.length <= 8 * 1024 * 1024 &&

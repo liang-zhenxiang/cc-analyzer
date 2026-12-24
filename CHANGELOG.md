@@ -15,6 +15,10 @@ All notable changes to this project will be documented in this file.
 - **全局搜索纳入会话备注与标签**：⌘K 全局搜索新增来源「备注与标签」，会话备注文本与标签名进入纯内存索引（大小写不敏感子串匹配），来源过滤条多一档、输入框前缀支持 `备注:`（同时匹配备注与标签，另有 `note:` 别名；`标签:` 不单独设前缀，标签名可直接搜）。每个有备注或标签的会话合并为一条会话级结果（备注正文在前、`标签：a、b` 在后），同一会话既有备注又有标签时不会重复出两行；命中行给出备注节选或 `标签：…` 片段，时间戳取会话 `mtimeMs`，可叠加时间与项目筛选；点击只打开该会话、不定位具体记录（`recordId` 为 `null`）。备注 / 标签修改或清除后索引随之重建，清除后的旧文本不再命中，空备注空标签不产生条目；索引仍只在本机内存中，不落盘、不联网、不新增 Tauri 命令或依赖（Issue #523）。
 - **自定义模型价格导出与导入**：设置 →「计费窗口 → 模型定价」底部新增「导出价格…」「导入价格…」两枚按钮。导出走系统保存对话框（默认文件名 `cc-analyzer-custom-pricing-YYYY-MM-DD.json`，JSON 过滤），文件格式为 `{ schema: "cc-analyzer.custom-pricing", version: 1, exportedAt, models: { 模型 id: { input, output, cacheCreation, cacheRead } } }`，模型 id 按码元排序、2 空格缩进并带末尾换行，只含模型 id 与四类单价，不含任何会话数据或路径；没有自定义价时导出按钮禁用并说明「还没有自定义模型价格」。导入读取 JSON 后先做文件级校验（坏 JSON、schema 不符、version 不符、models 非对象整份拒收且不改变本机价格），单条非法（空 id、缺字段、非数字、非有限数、负数）逐条跳过并给出原因；合并语义为新 id 新增、同 id 不同价覆盖、同 id 同价计入未变（不算覆盖），一次批量提交只通知一次订阅者，并就地显示「新增 N · 覆盖 M · 未变 U · 跳过 K」读数，跳过项可展开查看前几条原因。取消系统对话框不报错；成功用 `role="status"`、失败用 `role="alert"`，错误文案不暴露本机绝对路径。不联网、不新增 Tauri 命令或依赖（Issue #525）。
 
+### Changed
+
+- **Codex 扫描渐进先近后远**：用量页扫描把 Codex rollout 按扫描起点（整趟扫描内固定）的 `mtimeMs` 切成两段——`mtimeMs >= 起点 - 90 天`（含边界）归「近期」，更早的归「历史」。第一段只扫近期文件：`progress.total` 只含 Claude 会话数与近期 Codex 文件数，扫完即发布首屏，不再等历史文件；`scanning` 落定后，后台补全在 `hydrate` 补正文的同时并行扫描历史文件（同样 8 路并发、同样解析缓存与 Rust 预筛回退、同样体检口径），**不重新把 `scanning` 置 true**、不清空或覆盖已发布数据。历史每批以函数式更新追加到 `inputs`（与 `hydrate` 按 path 替换 Claude 项互不覆盖）、把该批新增输入聚合成 `batchAggregate` 后只并入 `aggregate` 一次（不重复计数），并按批函数式发布体检与累加失败计数（读不动的历史文件同样计入 `skipped` 与 Codex 区 `unreadableFiles`）。页头状态行新增安静提示 `正在补全 Codex 历史 done/total`（`data-probe="usage-codex-backfill"`，可与 `hydrating` 提示并存，窄窗换行不溢出）；补全完成、无历史文件或取消时该状态为 null。取消 / 重扫 / 卸载后每个 `await` 之后都检查有效性：失效即返回，不再 setState、不写半截缓存（已解析条目保留在内存，下一轮扫描结束统一落盘）。最终统计口径不变：历史仍全量纳入年报 / 里程碑等全历史视图，`healthCodex.files` 始终是全部 Codex 文件数，`inspectedFiles` / `cacheHits` 随两段累加（Issue #539）。
+
 ## [0.67.0] - 2026-12-20
 
 本轮主题：**读得顺，才看得快**——会话文件读取移出主线程，预读与解析重叠，Codex 多路读取真正并行。

@@ -394,8 +394,18 @@ export function UsageOverviewPage({
   /** 请求已消费的信号（AppShell 据此把 `dayRequest` 置回 null）。 */
   onDayRequestHandled?: () => void;
 } = {}) {
-  const { inputs, progress, scanning, hydrating, error, skipped, refresh, scannedAt, rootCheck } =
-    useUsageOverview();
+  const {
+    inputs,
+    progress,
+    scanning,
+    hydrating,
+    codexBackfill,
+    error,
+    skipped,
+    refresh,
+    scannedAt,
+    rootCheck
+  } = useUsageOverview();
   const [days, setDays] = useState<UsageRange>(readStoredRange);
   // 对照的两段区间各自独立（Issue #377）：A 只有 7/30/90，B 多一个
   // 「上一个等长区间」。now 取挂载时刻并保持稳定（与 calendarNow 同款取舍），
@@ -1414,6 +1424,16 @@ export function UsageOverviewPage({
             ) : (
               `近 ${days} 天内 ${range.kpi.sessions} 个会话纳入统计`
             )}
+            {/* 第三段（Issue #539）：后台补全 Codex 历史时加一句安静的状态，
+                放在既有状态文本行内，不遮挡读数；与 hydrating 并存时都显示。 */}
+            {!scanning && codexBackfill ? (
+              <>
+                {" · "}
+                <span data-probe="usage-codex-backfill">
+                  正在补全 Codex 历史 {codexBackfill.done}/{codexBackfill.total}
+                </span>
+              </>
+            ) : null}
             {skipped > 0 ? ` · ${skipped} 个会话读取失败已跳过` : ""}
           </span>
           {view === "usage" ? (

@@ -10,7 +10,12 @@ import {
 } from "../sessions/codexScanner";
 import { parseCodexRolloutAsync, type CodexRollout } from "../sessions/parseCodexRollout";
 import { codexRolloutToUsageInput } from "./codexInput";
+import { splitCodexFilesByRecency } from "./codexRecency";
 import { YieldBudget, yieldToMain } from "../../lib/yieldToMain";
+
+// 近期 / 历史拆分的纯函数与 90 天窗口常量对外再导出：单测既可直接测纯函数，
+// 也可以从 hook 模块取到同一份口径，不必猜实现放在哪个文件。
+export { CODEX_RECENT_WINDOW_MS, splitCodexFilesByRecency } from "./codexRecency";
 import type { SessionMeta } from "../sessions/metadataCache";
 import {
   aggregateSessionInput,
@@ -87,6 +92,10 @@ export function useUsageOverview() {
   const [hydrating, setHydrating] = useState<UsageScanProgress | null>(null);
   // 补载失败的会话数。只记录，不参与 `skipped`（那是第一段读不动的语义）。
   const [hydrationFailures, setHydrationFailures] = useState(0);
+  // 第三段（Issue #539）：第一段之后后台补全 90 天以前的 Codex 历史。
+  // null = 没有在补全（没有历史文件 / 已完成 / 已取消）。与 `scanning` /
+  // `hydrating` 完全独立：不遮挡已发布读数，只驱动页头一句安静的状态。
+  const [codexBackfill, setCodexBackfill] = useState<UsageScanProgress | null>(null);
   const [skipped, setSkipped] = useState(0);
   // 根目录自检结果：空态的三步引导要拿真实值判断「目录是否可用」，
   // 而不是像旧代码那样恒定报 true。与扫描共用 `claudeRoot.ts` 的口径。
@@ -257,6 +266,9 @@ export function useUsageOverview() {
   useEffect(() => {
     if (!scanTarget) return;
     const scanId = ++scanIdRef.current;
+    // 扫描起点取一次并固定整趟：近期 / 历史按 `mtimeMs >= 起点 - 90 天`
+    // 拆分（Issue #539），后台补全时墙钟继续走也不会改变边界。
+    const scanStartedAt = Date.now();
     // 新扫描一开始就让上一轮的第二段失效：它手里的 inputs 已经不是当前这份。
     hydrationIdRef.current += 1;
     // 卸载 / 重扫时停止发起新的预取读取，并忽略已在途的结果（Issue #518）。
@@ -264,6 +276,7 @@ export function useUsageOverview() {
 
     setScanning(true);
     setHydrating(null);
+    setCodexBackfill(null);
     setHydrationFailures(0);
     setSkipped(0);
     // 总数要等 Codex 文件列完才知道（Claude 会话数 + Codex 文件数）；先按
@@ -404,10 +417,144 @@ export function useUsageOverview() {
         codexFiles = [];
       }
       if (disposed || scanIdRef.current !== scanId) return;
-      const total = scanTarget.length + codexFiles.length;
+      // Issue #539：近期 / 历史拆分。第一段只扫近 90 天（`mtimeMs >=
+      // scanStartedAt - 90 天`，含边界），首屏不必等几百个历史文件；更早的
+      // 文件由 `backfillCodexHistory` 在后台补全，统计口径最终仍是全历史。
+      const { recentFiles, historyFiles } = splitCodexFilesByRecency(
+        codexFiles,
+        scanStartedAt
+      );
+      const total = scanTarget.length + recentFiles.length;
       setProgress({ done: 0, total });
 
       const firstPassActive = () => !disposed && scanIdRef.current === scanId;
+
+      type Prefetched =
+        | { file: CodexSessionFile; rollout: CodexRollout }
+        | { file: CodexSessionFile; text: string }
+        | { file: CodexSessionFile; error: true };
+
+      /**
+       * 读取 / 解析一批 Codex rollout（最多 `CODEX_READ_CONCURRENCY` 个并发），
+       * 读数计入 `healthCodex`，返回可用输入与读失败数。第一段（近期）与
+       * 第三段（历史）共用这一处，缓存、预筛回退与体检口径不会漂移。
+       *
+       * 失效（取消 / 重扫 / 卸载）时返回 null：调用方立即收手，不再写 state。
+       * 已解析的条目会留在 `codexCache` 内存里（取消后不落盘，见下方注释）。
+       */
+      const loadCodexBatch = async (
+        batch: CodexSessionFile[],
+        isActive: () => boolean
+      ): Promise<{ inputs: UsageSessionInput[]; failed: number } | null> => {
+        const prefetched = await Promise.all(
+          batch.map(async (file): Promise<Prefetched> => {
+            const cached = codexCache.get(file.path, file.mtimeMs, file.sizeBytes);
+            if (cached) return { file, rollout: cached };
+            try {
+              // 优先走 Rust 侧流式预筛：934 MB 的消息原文留在原生进程里，
+              // 只把三类记录行过 IPC。老宿主没有这个命令时回退整文件读取
+              // ——解析逻辑与产出完全一致，只是慢。
+              const text = bridges.fs.readCodexTokenLines
+                ? await bridges.fs.readCodexTokenLines(file.path)
+                : await bridges.fs.readText(file.path);
+              return { file, text };
+            } catch {
+              return { file, error: true };
+            }
+          })
+        );
+        if (!isActive()) return null;
+
+        const inputs: UsageSessionInput[] = [];
+        let failed = 0;
+        for (const item of prefetched) {
+          if ("error" in item) {
+            // 单个 Codex 文件读不动不拖垮整个仪表盘，也不影响 Claude 数据。
+            failed += 1;
+            healthCodex.unreadableFiles += 1;
+          } else if ("rollout" in item) {
+            healthCodex.inspectedFiles += 1;
+            healthCodex.cacheHits += 1;
+            addCodexRolloutToHealth(healthCodex, item.rollout);
+            const input = codexRolloutToUsageInput(item.rollout);
+            if (input) inputs.push(input);
+          } else {
+            const rollout = await parseCodexRolloutAsync(item.text);
+            if (!isActive()) return null;
+            healthCodex.inspectedFiles += 1;
+            addCodexRolloutToHealth(healthCodex, rollout);
+            codexCache.set(item.file.path, item.file.mtimeMs, item.file.sizeBytes, rollout);
+            const input = codexRolloutToUsageInput(rollout);
+            if (input) inputs.push(input);
+          }
+        }
+        return { inputs, failed };
+      };
+
+      /**
+       * 第三段（Issue #539）：第一段发布后，在后台补全 90 天以前的 Codex 历史。
+       *
+       * 与 `hydrate()` 并行，两者都用函数式 state 更新，不会互相覆盖：
+       * - 不重新置 `scanning`、不改 `progress`（那是第一段的分母）；
+       * - 每批把新增 Codex 输入追加到 `inputs`（`hydrate` 按 path 替换 Claude
+       *   项、保留 Codex 项；这里追加也不会丢 Claude 的替换结果）；
+       * - 每批把该批输入聚合成 `batchAggregate` 后**只并入一次**
+       *   （`setAggregate(prev => mergeAggregate(prev, batchAggregate))`），
+       *   重渲染不会重复计数；
+       * - 体检按批函数式发布（保留 `claude` 区），失败按批累加 `skipped` 与
+       *   `healthCodex.unreadableFiles`；`healthCodex.files` 仍是全部文件数；
+       * - `codexBackfill` 开始时置 `{ done: 0, total }`，每批更新，完成 / 失败
+       *   时置 null；没有历史文件时从不置非 null；
+       * - 取消 / 重扫 / 卸载后每个 await 后检查，失效立即返回：不再 setState、
+       *   不写缓存。缓存只在正常完成时落盘一次（整份写，不写半截）；取消时
+       *   内存里已解析的条目保留，下一次同实例扫描仍可命中，下一轮扫描结束
+       *   会统一落盘。
+       */
+      const backfillCodexHistory = async () => {
+        if (historyFiles.length === 0) return;
+        const backfillActive = () => !disposed && scanIdRef.current === scanId;
+        const backfillBudget = new YieldBudget();
+        setCodexBackfill({ done: 0, total: historyFiles.length });
+        let backfilled = 0;
+        try {
+          for (let start = 0; start < historyFiles.length; start += CODEX_READ_CONCURRENCY) {
+            if (!backfillActive()) return;
+            const batch = historyFiles.slice(start, start + CODEX_READ_CONCURRENCY);
+            const outcome = await loadCodexBatch(batch, backfillActive);
+            if (!outcome || !backfillActive()) return;
+
+            if (outcome.inputs.length > 0) {
+              const batchAggregate = emptyAggregate();
+              for (const input of outcome.inputs) {
+                mergeInto(batchAggregate, aggregateSessionInput(input));
+              }
+              // 近期 / 历史按 mtime 互斥，同一路径不会进两次；每批只并入一次。
+              setInputs((previous) => [...previous, ...outcome.inputs]);
+              setAggregate((previous) => mergeAggregate(previous, batchAggregate));
+            }
+            if (outcome.failed > 0) {
+              setSkipped((previous) => previous + outcome.failed);
+            }
+            // 先拍快照再进函数式更新：healthCodex 是可变累计器，后续批次会继续
+            // 改它；快照保证每次发布的是「这一批结束时」的体检数字。
+            const codexHealth = { ...healthCodex, models: [...healthCodex.models] };
+            setHealthStats((previous) => ({ claude: previous.claude, codex: codexHealth }));
+
+            backfilled += batch.length;
+            setCodexBackfill({ done: backfilled, total: historyFiles.length });
+            if (backfillBudget.expired()) {
+              await yieldToMain();
+              backfillBudget.reset();
+              if (!backfillActive()) return;
+            }
+          }
+        } finally {
+          if (backfillActive()) {
+            setCodexBackfill(null);
+            void codexCache.persist();
+          }
+        }
+      };
 
       try {
         // Issue #518：小型读取预取窗口。只对「投影缓存未命中且进程内解析
@@ -485,8 +632,10 @@ export function useUsageOverview() {
         // 截断行是 Claude 日志口径），Codex 另累加自己的坏行 / 跳过记录 /
         // 不可读文件 / 模型与解析缓存命中；两区分母各自独立。
         //
-        // 读取按 `CODEX_READ_CONCURRENCY` 成批并发，解析与聚合仍逐个进行：
-        // 进度与顺序不变，只是把 IPC 往返的等待重叠起来。
+        // 第一段只扫 `recentFiles`（Issue #539）：读取按
+        // `CODEX_READ_CONCURRENCY` 成批并发，解析与聚合仍逐个进行；进度分母
+        // 与 `progress.total` 只含近期文件，历史文件由第三段补全。
+        // `healthCodex.files` 仍记**全部** Codex 文件数，不随两段变化。
         healthCodex.files = codexFiles.length;
         // Codex 段的分批发布（Issue #462）：只发**第一批 + 结尾**，不每 8 个
         // 文件发一次。本机 475 个文件实测：每 8 个发一次会多花约 1.16 秒
@@ -495,89 +644,39 @@ export function useUsageOverview() {
         // 排序是 mtime 降序，所以这第一批就是最新的 8 个文件。
         let codexDone = 0;
         let firstCodexPublished = false;
-        type Prefetched =
-          | { file: CodexSessionFile; rollout: CodexRollout }
-          | { file: CodexSessionFile; text: string }
-          | { file: CodexSessionFile; error: true };
 
-        for (let start = 0; start < codexFiles.length; start += CODEX_READ_CONCURRENCY) {
-          if (disposed || scanIdRef.current !== scanId) return;
-          const batch = codexFiles.slice(start, start + CODEX_READ_CONCURRENCY);
+        for (let start = 0; start < recentFiles.length; start += CODEX_READ_CONCURRENCY) {
+          if (!firstPassActive()) return;
+          const batch = recentFiles.slice(start, start + CODEX_READ_CONCURRENCY);
+          const outcome = await loadCodexBatch(batch, firstPassActive);
+          if (!outcome) return;
 
-          const prefetched = await Promise.all(
-            batch.map(async (file): Promise<Prefetched> => {
-              const cached = codexCache.get(
-                file.path,
-                file.mtimeMs,
-                file.sizeBytes
-              );
-              if (cached) return { file, rollout: cached };
-              try {
-                // 优先走 Rust 侧流式预筛：934 MB 的消息原文留在原生进程里，
-                // 只把三类记录行过 IPC。老宿主没有这个命令时回退整文件读取
-                // ——解析逻辑与产出完全一致，只是慢。
-                const text = bridges.fs.readCodexTokenLines
-                  ? await bridges.fs.readCodexTokenLines(file.path)
-                  : await bridges.fs.readText(file.path);
-                return { file, text };
-              } catch {
-                return { file, error: true };
-              }
-            })
-          );
-          if (disposed || scanIdRef.current !== scanId) return;
-
-          for (const item of prefetched) {
-            if ("error" in item) {
-              // 单个 Codex 文件读不动不拖垮整个仪表盘，也不影响 Claude 数据。
-              failed += 1;
-              healthCodex.unreadableFiles += 1;
-            } else if ("rollout" in item) {
-              healthCodex.inspectedFiles += 1;
-              healthCodex.cacheHits += 1;
-              addCodexRolloutToHealth(healthCodex, item.rollout);
-              const input = codexRolloutToUsageInput(item.rollout);
-              if (input) {
-                collected.push(input);
-                mergeInto(accumulated, aggregateSessionInput(input));
-              }
-            } else {
-              const rollout = await parseCodexRolloutAsync(item.text);
-              if (disposed || scanIdRef.current !== scanId) return;
-              healthCodex.inspectedFiles += 1;
-              addCodexRolloutToHealth(healthCodex, rollout);
-              codexCache.set(
-                item.file.path,
-                item.file.mtimeMs,
-                item.file.sizeBytes,
-                rollout
-              );
-              const input = codexRolloutToUsageInput(rollout);
-              if (input) {
-                collected.push(input);
-                mergeInto(accumulated, aggregateSessionInput(input));
-              }
-            }
-            done += 1;
-            codexDone += 1;
-            setProgress({ done, total });
-            // 结尾还有一次 publish；文件总数不超过一批时直接留给结尾，
-            // 避免同一批数据被发布两次。
-            if (
-              codexDone >= PUBLISH_EVERY &&
-              codexDone < codexFiles.length &&
-              !firstCodexPublished
-            ) {
-              publish();
-              firstCodexPublished = true;
-            }
+          for (const input of outcome.inputs) {
+            collected.push(input);
+            mergeInto(accumulated, aggregateSessionInput(input));
+          }
+          failed += outcome.failed;
+          done += batch.length;
+          codexDone += batch.length;
+          setProgress({ done, total });
+          // 结尾还有一次 publish；近期文件不超过一批时直接留给结尾，
+          // 避免同一批数据被发布两次。
+          if (
+            codexDone >= PUBLISH_EVERY &&
+            codexDone < recentFiles.length &&
+            !firstCodexPublished
+          ) {
+            publish();
+            firstCodexPublished = true;
           }
           if (budget.expired()) {
             await yieldToMain();
             budget.reset();
+            if (!firstPassActive()) return;
           }
         }
 
+        if (!firstPassActive()) return;
         publish();
 
         setSkipped(failed);
@@ -594,16 +693,18 @@ export function useUsageOverview() {
           // 只是下一次启动的加速器。失败由 store 自己吞掉并保留 dirty。
           void codexCache.persist();
           void projectionCache.persist();
-          // 第一段已经全部发布；从现在起后台补正文，`scanning` 不再改变。
+          // 第一段已经全部发布；从现在起并行做两件后台事：补正文与补
+          // Codex 历史。两者都不再改变 `scanning`。
           void hydrate();
+          void backfillCodexHistory();
         }
       }
     };
 
     void scan();
 
-    // 卸载 / 重扫：让进行中的第一段 / 第二段失效，不再发起新读取、不再向
-    // 已卸载的页面写 state。
+    // 卸载 / 重扫：让进行中的第一段 / 第二段 / 第三段失效，不再发起新读取、
+    // 不再向已卸载的页面写 state。
     return () => {
       disposed = true;
       hydrationIdRef.current += 1;
@@ -618,6 +719,7 @@ export function useUsageOverview() {
     progress,
     scanning,
     hydrating,
+    codexBackfill,
     hydrationFailures,
     error,
     skipped,
