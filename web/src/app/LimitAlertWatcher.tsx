@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useAlertThreshold } from "../features/usage/alertSettings";
+import { useAlertRules } from "../features/usage/alertRules";
 import { useLimitAlertDelivery } from "../features/usage/limitAlertDelivery";
 import {
   evaluateOfficialLimitAlerts,
@@ -29,9 +30,13 @@ export const OFFICIAL_ALERT_POLL_MS = 60_000;
 export function LimitAlertWatcher(): null {
   const official = useOfficialLimits({ pollIntervalMs: OFFICIAL_ALERT_POLL_MS });
   const threshold = useAlertThreshold();
+  const rules = useAlertRules();
   const deliver = useLimitAlertDelivery();
 
   useEffect(() => {
+    // 越线提醒关闭：不评估、不投递、也不 mark。重新打开时只按当前窗口与
+    // 既有 readAlertedKeys 判定，不会补发关闭期间错过的旧窗口。
+    if (!rules.limit) return;
     const now = Date.now();
     const alerts = evaluateOfficialLimitAlerts(
       official,
@@ -41,7 +46,7 @@ export function LimitAlertWatcher(): null {
     );
     // 与页面级本地兜底共用同一份投递逻辑与已提醒 key 集合。
     deliver(alerts, now);
-  }, [official, threshold, deliver]);
+  }, [official, threshold, deliver, rules.limit]);
 
   return null;
 }

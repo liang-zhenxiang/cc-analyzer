@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { BillingReadouts } from "./billingReadouts";
 import type { OfficialLimitsState } from "./useOfficialLimits";
 import { useAlertThreshold } from "./alertSettings";
+import { useAlertRules } from "./alertRules";
 import { useLimitAlertDelivery } from "./limitAlertDelivery";
 import { evaluateLocalFallbackLimitAlerts, readAlertedKeys } from "./limitAlerts";
 
@@ -24,11 +25,14 @@ export function useLimitAlerts({
   readouts: BillingReadouts;
 }): void {
   const threshold = useAlertThreshold();
+  const rules = useAlertRules();
   const deliver = useLimitAlertDelivery();
 
   const { now, plan, active, week } = readouts;
 
   useEffect(() => {
+    // 越线提醒关闭：不评估、不投递、也不 mark；阈值与窗口逻辑保持原样。
+    if (!rules.limit) return;
     const alerts = evaluateLocalFallbackLimitAlerts(
       official,
       { now, plan, active, week },
@@ -37,5 +41,5 @@ export function useLimitAlerts({
     );
     // 与官方 watcher 共用同一份投递逻辑与已提醒 key 集合。
     deliver(alerts, now);
-  }, [official, now, plan, active, week, threshold, deliver]);
+  }, [official, now, plan, active, week, threshold, deliver, rules.limit]);
 }

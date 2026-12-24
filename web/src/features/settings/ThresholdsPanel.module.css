@@ -162,6 +162,30 @@
   font-weight: 600;
 }
 
+/* 小节内的子块标题（如「提醒规则与静音」）：再降一级，只做路标不抢 h4。 */
+.subSectionTitle {
+  margin: var(--sp-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+}
+
+/* 静音状态 + 取消静音：窄窗 / 130% 字号下允许换行，不挤压、不裁字。 */
+.muteRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.muteStatus {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* 预览块：标签 + 两行示例。标签是 11px 的说明字，示例本身保持原字号——
    预览要测的是读数密度，不能跟着标签一起缩小。 */
 .previewBlock {

@@ -1,4 +1,4 @@
-import { renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
@@ -9,6 +9,8 @@ import {
   ANOMALY_ALERTED_KEY_PREFIX,
   readAnomalyAlertedDates
 } from "./anomalyAlerts";
+import { getAlertInbox, resetAlertInboxForTest } from "./alertInbox";
+import { resetAlertRulesForTest, setAlertRule } from "./alertRules";
 import { resetLimitAlertDeliveryForTest } from "./limitAlertDelivery";
 import { useAnomalyAlerts } from "./useAnomalyAlerts";
 
@@ -54,12 +56,15 @@ type HookProps = {
 
 beforeEach(() => {
   localStorage.clear();
+  resetAlertRulesForTest();
   resetLimitAlertDeliveryForTest();
+  resetAlertInboxForTest();
   setVisibility("visible");
 });
 
 afterEach(() => {
   setVisibility("visible");
+  resetAlertRulesForTest();
 });
 
 describe("useAnomalyAlerts", () => {
@@ -179,5 +184,45 @@ describe("useAnomalyAlerts", () => {
 
     await waitFor(() => expect(readAnomalyAlertedDates().size).toBe(0));
     expect(screen.queryByText(/用量异常/)).toBeNull();
+  });
+
+  it("关闭异常日提醒：不投递、不 mark、不留档；重新打开只按两天窗口评估，不补发更早的", async () => {
+    setAlertRule("anomaly", false);
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const THREE_DAYS_AGO = "2026-12-06";
+    const anomalies = [
+      anomaly(YESTERDAY, 4.8),
+      anomaly(DAY_BEFORE, 3.1),
+      anomaly(THREE_DAYS_AGO, 6.0)
+    ];
+
+    const { rerender } = renderHook(
+      (props: HookProps) => useAnomalyAlerts(props),
+      {
+        initialProps: { anomalies, now: NOW, ready: true },
+        wrapper: wrapperFor(bridges)
+      }
+    );
+
+    await waitFor(() => expect(notify.ensurePermission).not.toHaveBeenCalled());
+    expect(screen.queryByText(MESSAGE)).toBeNull();
+    expect(readAnomalyAlertedDates().size).toBe(0);
+    expect(getAlertInbox().alerts).toHaveLength(0);
+
+    await act(async () => {
+      setAlertRule("anomaly", true);
+    });
+
+    expect(await screen.findByText(MESSAGE)).toBeInTheDocument();
+    expect(readAnomalyAlertedDates()).toEqual(new Set([YESTERDAY]));
+
+    // 下一拍提醒前天；更早的 12-06 不在两天窗口内，永远不补发。
+    rerender({ anomalies, now: NOW + 30_000, ready: true });
+    expect(await screen.findByText("12-07 用量异常（+3.1σ）")).toBeInTheDocument();
+    rerender({ anomalies, now: NOW + 60_000, ready: true });
+    await waitFor(() => expect(readAnomalyAlertedDates().size).toBe(2));
+    expect(screen.queryByText(/12-06/)).toBeNull();
+    expect(notify.send).not.toHaveBeenCalled();
   });
 });

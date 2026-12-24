@@ -129,4 +129,38 @@ test.describe("异常日主动提醒", () => {
     await expect(page.getByRole("status").getByText(MESSAGE)).toHaveCount(0);
     expect(await alertedKeys(page)).toHaveLength(1);
   });
+
+  test("关闭异常日提醒：打开用量页也不提醒、不 mark、不留档（Issue #537）", async ({ page }) => {
+    await page.goto("/");
+    // 默认停在会话分析页：异常日提醒只在用量页评估，先关开关再进用量页。
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = page.getByRole("region", { name: "设置" });
+    const toggle = settings.getByRole("checkbox", { name: "异常日提醒" });
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await expect(toggle).not.toBeChecked();
+    await settings.getByRole("button", { name: "关闭" }).click();
+
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("cca-alert-rules-v1") ?? "{}")
+      )
+    ).toMatchObject({ anomaly: false });
+
+    await page.getByRole("tab", { name: "用量总览" }).click();
+    // 等扫描与读数落定，再给评估 effect 一拍时间。
+    await expect(page.getByText("8,500", { exact: true }).first()).toBeVisible({
+      timeout: 15_000
+    });
+    await page.waitForTimeout(1_000);
+
+    await expect(page.getByRole("status").getByText(MESSAGE)).toHaveCount(0);
+    expect(await alertedKeys(page)).toHaveLength(0);
+
+    await page.getByRole("button", { name: /提醒中心/ }).click();
+    const inbox = page.getByRole("dialog", { name: "提醒中心" });
+    await expect(
+      inbox.getByText("还没有提醒。达到阈值或出现异常日时，会在这里留一条。")
+    ).toBeVisible();
+  });
 });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ThresholdsPanel } from "./ThresholdsPanel";
 import { BridgesProvider } from "../../api/bridges";
@@ -20,6 +20,11 @@ import {
   getAlertThreshold,
   resetAlertThresholdForTest
 } from "../usage/alertSettings";
+import {
+  ALERT_RULES_STORAGE_KEY,
+  resetAlertRulesForTest,
+  setMuteUntil
+} from "../usage/alertRules";
 import { TRAY_ENABLED_KEY, TRAY_SOURCE_KEY } from "../usage/useTrayReadout";
 import { MONTHLY_REPORT_AUTO_KEY } from "../usage/monthlyReportArchive";
 import {
@@ -178,6 +183,7 @@ beforeEach(() => {
   resetThresholds();
   resetArchiveTask();
   resetCustomPricingForTest();
+  resetAlertRulesForTest();
   localStorage.clear();
 });
 
@@ -1276,6 +1282,7 @@ describe("ThresholdsPanel · 官方限额读数", () => {
 describe("计费窗口 section · 越线提醒（Issue #436）", () => {
   beforeEach(() => {
     resetAlertThresholdForTest();
+    resetAlertRulesForTest();
   });
 
   afterEach(() => {
@@ -1316,6 +1323,185 @@ describe("计费窗口 section · 越线提醒（Issue #436）", () => {
     // 等官方读数那一次异步读取落定，避免在 loading 状态下断言。
     await screen.findByText(/尚未收到官方读数|正在读取本机快照/);
     expect(screen.queryByText(/没有分母，不会提醒/)).toBeNull();
+  });
+});
+
+describe("提醒规则与静音（Issue #537）", () => {
+  beforeEach(() => {
+    resetAlertRulesForTest();
+    resetAlertThresholdForTest();
+  });
+
+  afterEach(() => {
+    resetAlertRulesForTest();
+    setPlan({ id: "none", limitTokens: null, weeklyLimitTokens: null });
+    localStorage.clear();
+  });
+
+  test("三个规则开关默认全开，可访问名、说明与探针齐全，且不是 switch", () => {
+    renderPanel(createBridges().bridges);
+
+    expect(
+      screen.getByRole("heading", { name: "提醒规则与静音", level: 5 })
+    ).toBeInTheDocument();
+    const limit = screen.getByRole("checkbox", { name: "越线提醒" });
+    const anomaly = screen.getByRole("checkbox", { name: "异常日提醒" });
+    const system = screen.getByRole("checkbox", { name: "后台系统通知" });
+    expect(limit).toBeChecked();
+    expect(anomaly).toBeChecked();
+    expect(system).toBeChecked();
+    expect(limit).toHaveAttribute("data-probe", "alert-rule-limit");
+    expect(anomaly).toHaveAttribute("data-probe", "alert-rule-anomaly");
+    expect(system).toHaveAttribute("data-probe", "alert-rule-system");
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    const text = screen.getByLabelText("设置").textContent ?? "";
+    expect(text).toContain("官方读数与本地估算达到阈值时提醒");
+    expect(text).toContain("用量页发现陡升日时提醒一次");
+    expect(text).toContain("关闭后切到后台也只用应用内提示");
+    expect(text).toContain("静音期间提醒仍会进入提醒中心");
+  });
+
+  test("取消勾选持久化并广播；重开面板保持关闭", async () => {
+    const user = userEvent.setup();
+    const { bridges } = createBridges();
+    const first = renderPanel(bridges);
+
+    await user.click(screen.getByRole("checkbox", { name: "越线提醒" }));
+    await user.click(screen.getByRole("checkbox", { name: "异常日提醒" }));
+    await user.click(screen.getByRole("checkbox", { name: "后台系统通知" }));
+
+    expect(screen.getByRole("checkbox", { name: "越线提醒" })).not.toBeChecked();
+    expect(JSON.parse(localStorage.getItem(ALERT_RULES_STORAGE_KEY) ?? "{}")).toEqual({
+      limit: false,
+      anomaly: false,
+      systemNotification: false,
+      mutedUntil: null
+    });
+
+    first.unmount();
+    resetAlertRulesForTest();
+    renderPanel(bridges);
+    expect(screen.getByRole("checkbox", { name: "越线提醒" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "异常日提醒" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "后台系统通知" })).not.toBeChecked();
+  });
+
+  test("静音分段控件四档齐全、默认关闭；选 1 小时后显示剩余时间与取消静音", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+
+    const group = screen.getByRole("radiogroup", { name: "静音时长" });
+    expect(within(group).getAllByRole("radio").map((radio) => radio.textContent)).toEqual([
+      "关闭",
+      "1 小时",
+      "4 小时",
+      "24 小时"
+    ]);
+    expect(within(group).getByRole("radio", { name: "关闭" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByText("未静音")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消静音" })).toBeNull();
+
+    await user.click(within(group).getByRole("radio", { name: "1 小时" }));
+
+    expect(within(group).getByRole("radio", { name: "1 小时" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    const status = document.querySelector<HTMLElement>('[data-probe="alert-mute-status"]');
+    expect(status).not.toBeNull();
+    expect(status?.textContent).toMatch(/^静音中 · 还剩 1 小时 0 分（至 \d{2}:\d{2}）$/);
+    expect(screen.getByRole("button", { name: "取消静音" })).toBeInTheDocument();
+
+    const stored = JSON.parse(localStorage.getItem(ALERT_RULES_STORAGE_KEY) ?? "{}") as {
+      mutedUntil: number;
+    };
+    const expected = Date.now() + 3_600_000;
+    expect(stored.mutedUntil).toBeGreaterThan(expected - 5_000);
+    expect(stored.mutedUntil).toBeLessThan(expected + 5_000);
+  });
+
+  test("静音中选中态按剩余时长归入档位；选 24 小时为 24 小时，取消静音回到关闭", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+    const group = screen.getByRole("radiogroup", { name: "静音时长" });
+
+    await user.click(within(group).getByRole("radio", { name: "24 小时" }));
+    expect(within(group).getByRole("radio", { name: "24 小时" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(
+      document.querySelector('[data-probe="alert-mute-status"]')?.textContent
+    ).toMatch(/^静音中 · 还剩 24 小时 0 分/);
+
+    await user.click(screen.getByRole("button", { name: "取消静音" }));
+    expect(within(group).getByRole("radio", { name: "关闭" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByText("未静音")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(ALERT_RULES_STORAGE_KEY) ?? "{}").mutedUntil).toBeNull();
+  });
+
+  test("选「关闭」即取消静音", async () => {
+    const user = userEvent.setup();
+    setMuteUntil(Date.now() + 3_600_000);
+    renderPanel(createBridges().bridges);
+    const group = screen.getByRole("radiogroup", { name: "静音时长" });
+    expect(within(group).getByRole("radio", { name: "1 小时" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+
+    await user.click(within(group).getByRole("radio", { name: "关闭" }));
+    expect(within(group).getByRole("radio", { name: "关闭" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+    expect(screen.getByText("未静音")).toBeInTheDocument();
+  });
+
+  test("静音已到期显示「已恢复」，分段控件回到关闭且不再显示取消静音", () => {
+    setMuteUntil(Date.now() - 60_000);
+    renderPanel(createBridges().bridges);
+
+    expect(screen.getByText("静音已结束，提醒已恢复。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消静音" })).toBeNull();
+    const group = screen.getByRole("radiogroup", { name: "静音时长" });
+    expect(within(group).getByRole("radio", { name: "关闭" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
+  });
+
+  test("静音中剩余时间随时间推进刷新，到期自动回到已恢复", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 20, 12, 0, 0));
+    try {
+      setMuteUntil(Date.now() + 2 * 3_600_000 + 30 * 60_000);
+      renderPanel(createBridges().bridges);
+      expect(
+        document.querySelector('[data-probe="alert-mute-status"]')?.textContent
+      ).toContain("还剩 2 小时 30 分");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(
+        document.querySelector('[data-probe="alert-mute-status"]')?.textContent
+      ).toContain("还剩 2 小时 29 分");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(149 * 60_000);
+      });
+      expect(screen.getByText("静音已结束，提醒已恢复。")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

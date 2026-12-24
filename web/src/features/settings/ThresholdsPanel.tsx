@@ -91,6 +91,17 @@ import {
   useAlertThreshold
 } from "../usage/alertSettings";
 import {
+  MUTE_DURATION_OPTIONS,
+  activeMuteOption,
+  isMuted,
+  muteFor,
+  setAlertRule,
+  setMuteUntil,
+  useAlertRules,
+  type AlertRuleKey,
+  type MuteDurationValue
+} from "../usage/alertRules";
+import {
   formatOfficialPercentage,
   freshnessOf,
   officialWindowReadings,
@@ -918,13 +929,66 @@ function OfficialLimitsSection({ official }: { official: OfficialLimitsState }) 
 }
 
 /**
- * 「越线提醒」小节（Issue #436）。
+ * 提醒规则开关（Issue #537）：checkbox 与项目既有开关风格一致。
+ * 可访问名锁在可见标题上（aria-labelledby），说明文字不混进名字。
+ */
+function AlertRuleToggle({
+  ruleKey,
+  label,
+  hint,
+  probe
+}: {
+  ruleKey: AlertRuleKey;
+  label: string;
+  hint: string;
+  probe: string;
+}) {
+  const rules = useAlertRules();
+  const titleId = useId();
+  return (
+    <label className={`${styles.field} ${styles.fieldCheck}`}>
+      <span className={styles.label} id={titleId}>
+        {label}
+      </span>
+      <span className={styles.control}>
+        <input
+          type="checkbox"
+          aria-labelledby={titleId}
+          data-probe={probe}
+          checked={rules[ruleKey]}
+          onChange={(event) => setAlertRule(ruleKey, event.target.checked)}
+        />
+      </span>
+      <span className={styles.hint}>{hint}</span>
+    </label>
+  );
+}
+
+function formatMuteClock(ts: number): string {
+  const date = new Date(ts);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** 剩余时长按分钟向上取整，避免 59 分 59 秒被显示成 0 小时 59 分后跳变。 */
+function formatMuteRemaining(remainingMs: number): string {
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours} 小时 ${minutes} 分`;
+}
+
+/**
+ * 「越线提醒」小节（Issue #436；Issue #537 新增提醒规则与静音）。
  *
  * 三档固定阈值，默认 80 保持托盘 Issue #150 的既有行为。它决定「什么时候
  * 告诉使用者」，不改变任何数字口径；窗口重置后 key 变化，会自然再提醒一次。
  *
  * 没有分母时如实说明：未选计划、未填周预算、也没有官方读数 → 百分比无从
  * 谈起，提醒永远不会触发。与其让用户以为开关坏了，不如把原因写在这里。
+ *
+ * 静音选中态语义：未静音选中「关闭」；静音中按**剩余时长**归入最近一档
+ * （> 4 小时 → 24 小时，> 1 小时 → 4 小时，否则 1 小时），到期自动回到「关闭」。
+ * 这样时间流逝后高亮仍反映「当前还剩多少」，不会一直停在用户最初点的那档。
  */
 function LimitAlertSection({
   official,
@@ -934,11 +998,47 @@ function LimitAlertSection({
   plan: PlanSelection;
 }) {
   const threshold = useAlertThreshold();
+  const rules = useAlertRules();
+  const [, setClockTick] = useState(0);
   const now = Date.now();
   const items = ALERT_THRESHOLD_OPTIONS.map((value) => ({
     value: String(value),
     label: `${value}%`
   }));
+  const muteItems = MUTE_DURATION_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.label
+  }));
+
+  // 静音中每 30 秒刷新一次剩余时间；到期后停止计时并显示「已恢复」。
+  useEffect(() => {
+    if (rules.mutedUntil === null || rules.mutedUntil <= Date.now()) return undefined;
+    const timer = window.setInterval(() => {
+      setClockTick((value) => value + 1);
+      if (rules.mutedUntil !== null && Date.now() >= rules.mutedUntil) {
+        window.clearInterval(timer);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [rules.mutedUntil]);
+
+  const muted = isMuted(rules, now);
+  const activeMute = activeMuteOption(rules, now);
+  const muteStatus =
+    muted && rules.mutedUntil !== null
+      ? `静音中 · 还剩 ${formatMuteRemaining(rules.mutedUntil - now)}（至 ${formatMuteClock(rules.mutedUntil)}）`
+      : rules.mutedUntil !== null
+        ? "静音已结束，提醒已恢复。"
+        : "未静音";
+
+  function changeMute(value: MuteDurationValue) {
+    const option = MUTE_DURATION_OPTIONS.find((item) => item.value === value);
+    if (option === undefined || option.ms === null) {
+      setMuteUntil(null);
+      return;
+    }
+    muteFor(option.ms);
+  }
 
   const officialHasPercent =
     official.status === "ok" &&
@@ -959,9 +1059,9 @@ function LimitAlertSection({
     <>
       <h4 className={styles.sectionTitle}>越线提醒</h4>
       <p className={styles.note}>
-        用量达到所选比例时提醒一次：应用在前台用应用内提示，切到后台用系统通知。
-        接入官方读数后，任何页面都会提醒；未接入时在「用量总览」页随读数刷新提醒。
-        应用运行时生效，窗口重置后会再提醒一次（不装后台常驻进程）。
+        用量达到所选比例时提醒一次：应用在前台用应用内提示，切到后台用系统通知
+        （可在下方关闭）。接入官方读数后，任何页面都会提醒；未接入时在「用量总览」
+        页随读数刷新提醒。应用运行时生效，窗口重置后会再提醒一次（不装后台常驻进程）。
       </p>
       <div className={styles.preferenceControl} data-probe="limit-alert-threshold">
         <SegmentedControl
@@ -975,7 +1075,7 @@ function LimitAlertSection({
       </div>
       <span className={styles.hint}>默认 80%；只提醒 5 小时窗口与滚动 7 天两层。</span>
       <span className={styles.hint}>
-        首次后台提醒会请求系统通知权限；拒绝后需在系统设置的「通知」中手动开启。
+        开启后台系统通知时，首次后台提醒会请求权限；拒绝后需在系统设置的「通知」中手动开启。
       </span>
       {hasDenominator ? null : (
         <p className={styles.hint}>
@@ -983,6 +1083,53 @@ function LimitAlertSection({
           写入官方读数。
         </p>
       )}
+      <h5 className={styles.subSectionTitle}>提醒规则与静音</h5>
+      <div className={styles.grid} data-probe="alert-rules">
+        <AlertRuleToggle
+          ruleKey="limit"
+          label="越线提醒"
+          probe="alert-rule-limit"
+          hint="官方读数与本地估算达到阈值时提醒；关闭只停提醒，不改阈值、读数与托盘标记。"
+        />
+        <AlertRuleToggle
+          ruleKey="anomaly"
+          label="异常日提醒"
+          probe="alert-rule-anomaly"
+          hint="用量页发现陡升日时提醒一次；关闭后不评估、不投递，也不留档。"
+        />
+        <AlertRuleToggle
+          ruleKey="systemNotification"
+          label="后台系统通知"
+          probe="alert-rule-system"
+          hint="关闭后切到后台也只用应用内提示，不请求系统通知权限。"
+        />
+        <div className={styles.field}>
+          <span className={styles.label}>静音</span>
+          <div className={styles.preferenceControl} data-probe="alert-mute-duration">
+            <SegmentedControl
+              role="radiogroup"
+              ariaLabel="静音时长"
+              variant="equal"
+              items={muteItems}
+              value={activeMute}
+              onChange={changeMute}
+            />
+          </div>
+          <div className={styles.muteRow}>
+            <p className={styles.muteStatus} data-probe="alert-mute-status">
+              {muteStatus}
+            </p>
+            {muted ? (
+              <Button type="button" onClick={() => setMuteUntil(null)}>
+                取消静音
+              </Button>
+            ) : null}
+          </div>
+          <span className={styles.hint}>
+            静音期间提醒仍会进入提醒中心，只是不弹应用内提示与系统通知；到期自动恢复。
+          </span>
+        </div>
+      </div>
     </>
   );
 }
