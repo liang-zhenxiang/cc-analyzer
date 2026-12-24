@@ -52,6 +52,10 @@ export type WriteMonthlyReportResult =
   | { ok: true; key: string }
   | { ok: false; error: string };
 
+export type ReadMonthlyReportResult =
+  | { ok: true; markdown: string }
+  | { ok: false; error: string };
+
 export type MonthlyReportAutoOutcome =
   | "disabled"
   | "empty"
@@ -82,6 +86,17 @@ function fileNameOf(key: string): string {
 }
 
 /**
+ * 由年月构造本地自然月信息（`month` 为 1–12）。`daysInMonth` 取日历分量，
+ * 闰年 2 月等边界不用手写规则。
+ */
+export function monthInfoOf(year: number, month: number): MonthlyMonthInfo {
+  const monthStart = new Date(year, month - 1, 1).getTime();
+  const monthEnd = new Date(year, month, 1).getTime();
+  const daysInMonth = new Date(year, month, 0).getDate();
+  return { year, month, monthStart, monthEnd, daysInMonth, key: keyOf(year, month) };
+}
+
+/**
  * `now` 所在的**上一个本地自然月**。区间左闭右开；1 月回退到上一年 12 月。
  * 一律用本地日历分量构造，不经过 UTC，跨时区与 DST 下边界仍然成立。
  */
@@ -91,10 +106,31 @@ export function previousMonthOf(now: number = Date.now()): MonthlyMonthInfo {
   const currentMonth = current.getMonth() + 1;
   const year = currentMonth === 1 ? currentYear - 1 : currentYear;
   const month = currentMonth === 1 ? 12 : currentMonth - 1;
-  const monthStart = new Date(year, month - 1, 1).getTime();
-  const monthEnd = new Date(year, month, 1).getTime();
-  const daysInMonth = new Date(year, month, 0).getDate();
-  return { year, month, monthStart, monthEnd, daysInMonth, key: keyOf(year, month) };
+  return monthInfoOf(year, month);
+}
+
+/**
+ * 最近 `count` 个**已完成**的本地自然月（Issue #535），从 `previousMonthOf(now)`
+ * 起往前倒序返回（最近月份在前）。跨年由日历分量逐月回退，1 月回退到上一年 12 月。
+ */
+export function recentMonthlyMonths(
+  now: number = Date.now(),
+  count: number = 12
+): MonthlyMonthInfo[] {
+  if (count <= 0) return [];
+  const first = previousMonthOf(now);
+  const months: MonthlyMonthInfo[] = [];
+  let year = first.year;
+  let month = first.month;
+  for (let index = 0; index < count; index += 1) {
+    months.push(monthInfoOf(year, month));
+    month -= 1;
+    if (month === 0) {
+      month = 12;
+      year -= 1;
+    }
+  }
+  return months;
 }
 
 /** `<appDataDir>/reports/monthly/YYYY-MM.md`。 */
@@ -282,6 +318,34 @@ export async function readMonthlyReportStatus(
     return { key: month.key, fileName, exists: true, size, mtimeMs };
   } catch {
     return { key: month.key, fileName, exists: false, size: null, mtimeMs: null };
+  }
+}
+
+/**
+ * 读取某月已归档的 Markdown 报告（Issue #535）。文件不存在 / 读取失败 /
+ * 应用数据目录不可用都返回 `{ ok: false, error }`，不抛异常；错误文案只带
+ * 文件名与可读原因，绝不带本机绝对路径。
+ */
+export async function readMonthlyReportMarkdown(
+  fs: Pick<FsBridge, "appDataDir" | "readText">,
+  month: MonthlyMonthInfo
+): Promise<ReadMonthlyReportResult> {
+  const fileName = fileNameOf(month.key);
+  try {
+    const appDataDir = await fs.appDataDir();
+    if (!appDataDir) {
+      return { ok: false, error: `读取 ${fileName} 失败：应用数据目录不可用。` };
+    }
+    const markdown = await fs.readText(monthlyReportPath(appDataDir, month.key));
+    if (typeof markdown !== "string") {
+      return { ok: false, error: `读取 ${fileName} 失败：文件内容不可读。` };
+    }
+    return { ok: true, markdown };
+  } catch {
+    return {
+      ok: false,
+      error: `读取 ${fileName} 失败：请检查文件是否存在或读取权限。`
+    };
   }
 }
 
