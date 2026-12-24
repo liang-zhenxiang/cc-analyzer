@@ -45,6 +45,42 @@ function assistantLine(id: string, timestamp: string, model = "claude-sonnet-4-5
   });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 一份最小 Codex rollout：session_meta + turn_context + 一条 token_usage_record。 */
+function codexRollout(
+  id: string,
+  cwd: string,
+  timestamp: string,
+  usage: { input: number; output: number; cacheRead?: number; model?: string }
+): string {
+  return [
+    JSON.stringify({
+      type: "session_meta",
+      timestamp,
+      payload: { session_id: id, cwd }
+    }),
+    JSON.stringify({
+      type: "turn_context",
+      timestamp,
+      payload: { model: usage.model ?? "gpt-5-codex", cwd }
+    }),
+    JSON.stringify({
+      type: "token_usage_record",
+      timestamp,
+      payload: {
+        usage: {
+          input_tokens: usage.input,
+          cached_input_tokens: usage.cacheRead ?? 0,
+          cache_write_input_tokens: 0,
+          output_tokens: usage.output,
+          total_tokens: usage.input + usage.output
+        }
+      }
+    })
+  ].join("\n");
+}
+
 function createUsageBridges(
   files: Record<string, string>,
   opts: { failReads?: readonly string[]; mtimes?: Record<string, number> } = {}
@@ -381,11 +417,15 @@ describe("useUsageOverview", () => {
       })
     ].join("\n");
 
-    const bridges = createUsageBridges({
-      [`${PROJECTS_ROOT}/-repo-with-codex/mmm.jsonl`]:
-        userLine("m1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("m2", "2026-05-01T10:00:05.000Z"),
-      [codexPath]: codex
-    });
+    const bridges = createUsageBridges(
+      {
+        [`${PROJECTS_ROOT}/-repo-with-codex/mmm.jsonl`]:
+          userLine("m1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("m2", "2026-05-01T10:00:05.000Z"),
+        [codexPath]: codex
+      },
+      // 近期文件（Issue #539）：落在 90 天窗口内，第一段就发布。
+      { mtimes: { [codexPath]: Date.now() } }
+    );
 
     const { result } = renderUsageHook(bridges);
 
@@ -467,6 +507,8 @@ describe("useUsageOverview", () => {
     const oldPath = `${root}/2026/11/01/rollout-old.jsonl`;
     const midPath = `${root}/2026/11/02/rollout-mid.jsonl`;
     const newPath = `${root}/2026/11/03/rollout-new.jsonl`;
+    // 三个都放在 90 天窗口内（Issue #539），否则会被归入历史、留给后台补全。
+    const now = Date.now();
     const bridges = createUsageBridges(
       {
         [`${PROJECTS_ROOT}/-repo-codex-order/ooo.jsonl`]:
@@ -477,7 +519,13 @@ describe("useUsageOverview", () => {
         [midPath]: rollout("codex-order-mid", "/repo/mid", at("02")),
         [newPath]: rollout("codex-order-new", "/repo/new", at("03"))
       },
-      { mtimes: { [oldPath]: 1_000, [midPath]: 2_000, [newPath]: 3_000 } }
+      {
+        mtimes: {
+          [oldPath]: now - 3_000,
+          [midPath]: now - 2_000,
+          [newPath]: now - 1_000
+        }
+      }
     );
 
     const { result } = renderUsageHook(bridges);
@@ -515,11 +563,13 @@ describe("useUsageOverview", () => {
     const files: Record<string, string> = {};
     const mtimes: Record<string, number> = {};
     // 目录名与 mtime 同向递增，排序结果是 09 → 01；第一批是 09..02。
+    // 全部落在 90 天窗口内（Issue #539），这样它们都属于第一段的近期文件。
+    const base = Date.now() - 10_000;
     for (let day = 1; day <= 9; day += 1) {
       const dd = String(day).padStart(2, "0");
       const path = `${root}/2026/12/${dd}/rollout-${dd}.jsonl`;
       files[path] = rollout(`codex-batch-${dd}`, `/repo/codex-${dd}`, dd);
-      mtimes[path] = day * 1_000;
+      mtimes[path] = base + day * 1_000;
     }
     const oldestPath = `${root}/2026/12/01/rollout-01.jsonl`;
 
@@ -576,10 +626,13 @@ describe("useUsageOverview", () => {
       })
     ].join("\n");
 
-    const bridges = createUsageBridges({
-      [codexPath]: codex,
-      [unreadablePath]: codex
-    });
+    const bridges = createUsageBridges(
+      {
+        [codexPath]: codex,
+        [unreadablePath]: codex
+      },
+      { mtimes: { [codexPath]: Date.now(), [unreadablePath]: Date.now() } }
+    );
     bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
       if (path === unreadablePath) throw new Error("文件被占用");
       return codex;
@@ -633,11 +686,14 @@ describe("useUsageOverview", () => {
       })
     ].join("\n");
 
-    const bridges = createUsageBridges({
-      [`${PROJECTS_ROOT}/-repo-prefilter/nnn.jsonl`]:
-        userLine("n1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("n2", "2026-05-01T10:00:05.000Z"),
-      [codexPath]: codex
-    });
+    const bridges = createUsageBridges(
+      {
+        [`${PROJECTS_ROOT}/-repo-prefilter/nnn.jsonl`]:
+          userLine("n1", "2026-05-01T10:00:00.000Z") + "\n" + assistantLine("n2", "2026-05-01T10:00:05.000Z"),
+        [codexPath]: codex
+      },
+      { mtimes: { [codexPath]: Date.now() } }
+    );
     const readCodexTokenLines = vi.fn(async () => codex);
     bridges.fs.readCodexTokenLines = readCodexTokenLines;
     // 整文件读取若被调用就让它失败：证明 Codex 分支确实走了预筛命令。
@@ -758,7 +814,12 @@ describe("useUsageOverview", () => {
       [codexPath]: codex
     };
 
-    const firstBridges = createUsageBridges(files);
+    // 两次挂载共用同一个 mtime：磁盘缓存按 mtime + size 校验，跨挂载的毫秒差
+    // 会让第二次变成未命中。
+    const codexMtime = Date.now();
+    const firstBridges = createUsageBridges(files, {
+      mtimes: { [codexPath]: codexMtime }
+    });
     const firstCodexReads = vi.fn(async (path: string) => files[path]);
     firstBridges.fs.readCodexTokenLines = firstCodexReads;
     const first = renderUsageHook(firstBridges);
@@ -785,7 +846,9 @@ describe("useUsageOverview", () => {
     first.unmount();
     sharedSessionParseCache.clear();
 
-    const secondBridges = createUsageBridges(files);
+    const secondBridges = createUsageBridges(files, {
+      mtimes: { [codexPath]: codexMtime }
+    });
     const secondCodexReads = vi.fn(async (path: string) => files[path]);
     secondBridges.fs.readCodexTokenLines = secondCodexReads;
     const second = renderUsageHook(secondBridges);
@@ -825,7 +888,9 @@ describe("useUsageOverview", () => {
       ].join("\n")
     };
 
-    const firstBridges = createUsageBridges(files);
+    const firstBridges = createUsageBridges(files, {
+      mtimes: { [codexPath]: Date.now() }
+    });
     firstBridges.fs.readCodexTokenLines = vi.fn(async (path: string) => files[path]);
     const first = renderUsageHook(firstBridges);
     await waitFor(() => expect(first.result.current.scanning).toBe(false));
@@ -836,7 +901,9 @@ describe("useUsageOverview", () => {
     // 文件变了（size 不同），缓存条目必须失效。
     files[codexPath] += "\n";
 
-    const secondBridges = createUsageBridges(files);
+    const secondBridges = createUsageBridges(files, {
+      mtimes: { [codexPath]: Date.now() }
+    });
     const secondCodexReads = vi.fn(async (path: string) => files[path]);
     secondBridges.fs.readCodexTokenLines = secondCodexReads;
     const second = renderUsageHook(secondBridges);
@@ -869,7 +936,9 @@ describe("useUsageOverview", () => {
       ].join("\n")
     };
 
-    const bridges = createUsageBridges(files);
+    const bridges = createUsageBridges(files, {
+      mtimes: { [codexPath]: Date.now() }
+    });
     const codexReads = vi.fn(async (path: string) => files[path]);
     bridges.fs.readCodexTokenLines = codexReads;
     const { result } = renderUsageHook(bridges);
@@ -1216,5 +1285,459 @@ describe("useUsageOverview", () => {
     expect(started).toHaveLength(6);
     expect(result.current.inputs).toHaveLength(4);
     expect(result.current.aggregate.messages).toBe(8);
+  });
+
+  it("publishes recent Codex files first and backfills >90-day history without double counting", async () => {
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [recentPath]: codexRollout(
+        "codex-recent",
+        "/repo/recent",
+        new Date(now - DAY_MS).toISOString(),
+        { input: 1_000, output: 10 }
+      ),
+      [historyPath]: codexRollout(
+        "codex-history",
+        "/repo/history",
+        new Date(now - 120 * DAY_MS).toISOString(),
+        { input: 2_000, output: 20 }
+      )
+    };
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    let historyParked = false;
+    const bridges = createUsageBridges(files, {
+      mtimes: { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS }
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === historyPath && !historyParked) {
+        historyParked = true;
+        await historyGate;
+      }
+      return files[path]!;
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    // 历史读取被挂起：第一段已落定，近期数据已发布，补全提示在场。
+    expect(result.current.scannedAt).not.toBeNull();
+    expect(result.current.codexBackfill).toEqual({ done: 0, total: 1 });
+    expect(result.current.progress).toEqual({ done: 1, total: 1 });
+    expect(result.current.inputs).toHaveLength(1);
+    expect(result.current.inputs[0]?.projectLabel).toBe("recent");
+    expect(result.current.aggregate.totals).toEqual({
+      input: 1_000,
+      output: 10,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    expect(result.current.aggregate.sessionCount).toBe(1);
+    expect(result.current.healthStats.codex).toMatchObject({
+      files: 2,
+      inspectedFiles: 1,
+      cacheHits: 0,
+      unreadableFiles: 0
+    });
+
+    await act(async () => {
+      releaseHistory();
+    });
+    await waitFor(() => expect(result.current.codexBackfill).toBeNull());
+    expect(result.current.progress).toEqual({ done: 1, total: 1 });
+    expect(result.current.inputs.map((input) => input.projectLabel)).toEqual([
+      "recent",
+      "history"
+    ]);
+    // 每批只并入一次：聚合是两段之和，不是重复计数。
+    expect(result.current.aggregate.totals).toEqual({
+      input: 3_000,
+      output: 30,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    expect(result.current.aggregate.sessionCount).toBe(2);
+    expect(result.current.healthStats.codex).toMatchObject({
+      files: 2,
+      inspectedFiles: 2,
+      cacheHits: 0,
+      unreadableFiles: 0
+    });
+    expect(result.current.skipped).toBe(0);
+  });
+
+  it("counts unreadable history files without overturning published recent data", async () => {
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent-fail.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history-fail.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [recentPath]: codexRollout(
+        "codex-recent-fail",
+        "/repo/recent-fail",
+        new Date(now - DAY_MS).toISOString(),
+        { input: 1_000, output: 10 }
+      ),
+      [historyPath]: codexRollout(
+        "codex-history-fail",
+        "/repo/history-fail",
+        new Date(now - 120 * DAY_MS).toISOString(),
+        { input: 2_000, output: 20 }
+      )
+    };
+    const bridges = createUsageBridges(files, {
+      mtimes: { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS }
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === historyPath) throw new Error("历史文件被占用");
+      return files[path]!;
+    });
+
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.skipped).toBe(1));
+    await waitFor(() => expect(result.current.codexBackfill).toBeNull());
+    // 已发布的近期数据保持原样；历史失败只记数。
+    expect(result.current.inputs).toHaveLength(1);
+    expect(result.current.inputs[0]?.projectLabel).toBe("recent-fail");
+    expect(result.current.aggregate.totals.input).toBe(1_000);
+    expect(result.current.aggregate.sessionCount).toBe(1);
+    expect(result.current.healthStats.codex).toMatchObject({
+      files: 2,
+      inspectedFiles: 1,
+      unreadableFiles: 1
+    });
+  });
+
+  async function prepareHydrateAndHistoryGates() {
+    const claudePath = `${PROJECTS_ROOT}/-repo-codex-hydrate/claude.jsonl`;
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent-hydrate.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history-hydrate.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [claudePath]:
+        userLine("h1", "2026-05-01T10:00:00.000Z") +
+        "\n" +
+        assistantLine("h2", "2026-05-01T10:00:05.000Z")
+    };
+
+    // 第一趟只暖 Claude 投影缓存；解析缓存随后清掉，让第二段的 hydrate 必须读盘。
+    const warm = renderUsageHook(createUsageBridges(files));
+    await waitFor(() => expect(warm.result.current.scanning).toBe(false));
+    await waitFor(() => expect(warm.result.current.hydrating).toBeNull());
+    warm.unmount();
+    await waitFor(() =>
+      expect(files[`/app-data/${CLAUDE_PROJECTION_CACHE_FILE}`]).toBeDefined()
+    );
+    sharedSessionParseCache.clear();
+
+    files[recentPath] = codexRollout(
+      "codex-recent-hydrate",
+      "/repo/recent-hydrate",
+      new Date(now - DAY_MS).toISOString(),
+      { input: 1_000, output: 10 }
+    );
+    files[historyPath] = codexRollout(
+      "codex-history-hydrate",
+      "/repo/history-hydrate",
+      new Date(now - 120 * DAY_MS).toISOString(),
+      { input: 2_000, output: 20 }
+    );
+
+    const bridges = createUsageBridges(files, {
+      mtimes: { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS }
+    });
+    let releaseClaude!: () => void;
+    const claudeGate = new Promise<void>((resolve) => {
+      releaseClaude = resolve;
+    });
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    let claudeParked = false;
+    let historyParked = false;
+    const originalReadText = bridges.fs.readText;
+    bridges.fs.readText = vi.fn(async (path: string) => {
+      if (path === claudePath && !claudeParked) {
+        claudeParked = true;
+        await claudeGate;
+      }
+      return originalReadText(path);
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === historyPath && !historyParked) {
+        historyParked = true;
+        await historyGate;
+      }
+      return files[path]!;
+    });
+
+    return { bridges, releaseClaude, releaseHistory, claudePath };
+  }
+
+  it("keeps Codex items when hydrate replaces Claude inputs first", async () => {
+    const { bridges, releaseClaude, releaseHistory, claudePath } =
+      await prepareHydrateAndHistoryGates();
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.hydrating).not.toBeNull());
+    await waitFor(() => expect(result.current.codexBackfill).not.toBeNull());
+    const claudeInput = () =>
+      result.current.inputs.find((input) => input.session?.path === claudePath);
+    // 第一段：Claude 投影（正文为空）+ 近期 Codex。
+    expect(result.current.inputs).toHaveLength(2);
+    expect(claudeInput()?.records[0]?.text).toBe("");
+
+    // Claude 先回填完成：替换按 path 进行，Codex 项必须留下。
+    await act(async () => {
+      releaseClaude();
+    });
+    await waitFor(() => expect(result.current.hydrating).toBeNull());
+    expect(claudeInput()?.records[0]?.text).toBe("hi");
+    expect(result.current.inputs.filter((input) => input.source === "codex")).toHaveLength(1);
+
+    // 历史随后追加：Claude 的替换结果仍在，数字不重复。
+    await act(async () => {
+      releaseHistory();
+    });
+    await waitFor(() => expect(result.current.codexBackfill).toBeNull());
+    expect(claudeInput()?.records[0]?.text).toBe("hi");
+    expect(result.current.inputs).toHaveLength(3);
+    expect(
+      result.current.inputs
+        .filter((input) => input.source === "codex")
+        .map((input) => input.projectLabel)
+    ).toEqual(["recent-hydrate", "history-hydrate"]);
+    expect(result.current.aggregate.messages).toBe(4);
+    expect(result.current.aggregate.sessionCount).toBe(3);
+    expect(result.current.aggregate.totals).toEqual({
+      input: 4_000,
+      output: 230,
+      cacheCreation: 3_000,
+      cacheRead: 40_000
+    });
+  });
+
+  it("keeps history Codex items when history finishes before hydrate", async () => {
+    const { bridges, releaseClaude, releaseHistory, claudePath } =
+      await prepareHydrateAndHistoryGates();
+    const { result } = renderUsageHook(bridges);
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.hydrating).not.toBeNull());
+    await waitFor(() => expect(result.current.codexBackfill).not.toBeNull());
+    const claudeInput = () =>
+      result.current.inputs.find((input) => input.session?.path === claudePath);
+
+    // 历史先追加：Claude 仍停在投影，历史 Codex 已经在 inputs 里。
+    await act(async () => {
+      releaseHistory();
+    });
+    await waitFor(() => expect(result.current.codexBackfill).toBeNull());
+    expect(result.current.inputs).toHaveLength(3);
+    expect(claudeInput()?.records[0]?.text).toBe("");
+    expect(result.current.aggregate.messages).toBe(4);
+    expect(result.current.aggregate.totals.input).toBe(4_000);
+
+    // Claude 后回填完成：按 path 替换，不能丢掉先到的历史 Codex 项。
+    await act(async () => {
+      releaseClaude();
+    });
+    await waitFor(() => expect(result.current.hydrating).toBeNull());
+    expect(claudeInput()?.records[0]?.text).toBe("hi");
+    expect(result.current.inputs).toHaveLength(3);
+    expect(result.current.inputs.filter((input) => input.source === "codex")).toHaveLength(2);
+    expect(result.current.aggregate.messages).toBe(4);
+    expect(result.current.aggregate.totals).toEqual({
+      input: 4_000,
+      output: 230,
+      cacheCreation: 3_000,
+      cacheRead: 40_000
+    });
+  });
+
+  it("drops a superseded backfill when a new scan starts", async () => {
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent-race.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history-race.jsonl`;
+    const extraPath = `${PROJECTS_ROOT}/-repo-backfill-race/extra.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [recentPath]: codexRollout(
+        "codex-recent-race",
+        "/repo/recent-race",
+        new Date(now - DAY_MS).toISOString(),
+        { input: 1_000, output: 10 }
+      ),
+      [historyPath]: codexRollout(
+        "codex-history-race",
+        "/repo/history-race",
+        new Date(now - 120 * DAY_MS).toISOString(),
+        { input: 2_000, output: 20 }
+      )
+    };
+    let releaseFirstHistory!: () => void;
+    const firstHistoryGate = new Promise<void>((resolve) => {
+      releaseFirstHistory = resolve;
+    });
+    let historyReads = 0;
+    const bridges = createUsageBridges(files, {
+      mtimes: { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS }
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === historyPath) {
+        historyReads += 1;
+        // 只挂住旧扫描的第一次历史读取；重扫的那次立即完成。
+        if (historyReads === 1) await firstHistoryGate;
+      }
+      return files[path]!;
+    });
+
+    const { result } = renderUsageHook(bridges);
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.codexBackfill).toEqual({ done: 0, total: 1 }));
+
+    files[extraPath] =
+      userLine("x1", "2026-05-01T11:00:00.000Z") +
+      "\n" +
+      assistantLine("x2", "2026-05-01T11:00:05.000Z");
+    const importHandler = vi.mocked(bridges.events.onSessionImport).mock.calls[0]?.[0];
+    expect(importHandler).toBeTypeOf("function");
+    await act(async () => {
+      await importHandler?.(extraPath);
+    });
+
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.inputs).toHaveLength(3));
+    await waitFor(() => expect(result.current.codexBackfill).toBeNull());
+    // 新扫描：Claude 1 + 近期 Codex 1；历史由新一轮补全。
+    expect(result.current.progress).toEqual({ done: 2, total: 2 });
+    expect(result.current.aggregate.totals.input).toBe(4_000);
+    expect(result.current.aggregate.messages).toBe(4);
+    expect(result.current.aggregate.sessionCount).toBe(3);
+
+    // 旧扫描的在途历史读取放行后：不得再并入，也不重复计数。
+    await act(async () => {
+      releaseFirstHistory();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(result.current.inputs).toHaveLength(3);
+    expect(result.current.aggregate.totals.input).toBe(4_000);
+    expect(result.current.aggregate.messages).toBe(4);
+    expect(result.current.codexBackfill).toBeNull();
+    expect(result.current.skipped).toBe(0);
+  });
+
+  it("stops backfilling on unmount and does not persist partially parsed history", async () => {
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent-unmount.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history-unmount.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [recentPath]: codexRollout(
+        "codex-recent-unmount",
+        "/repo/recent-unmount",
+        new Date(now - DAY_MS).toISOString(),
+        { input: 1_000, output: 10 }
+      ),
+      [historyPath]: codexRollout(
+        "codex-history-unmount",
+        "/repo/history-unmount",
+        new Date(now - 120 * DAY_MS).toISOString(),
+        { input: 2_000, output: 20 }
+      )
+    };
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    const bridges = createUsageBridges(files, {
+      mtimes: { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS }
+    });
+    bridges.fs.readCodexTokenLines = vi.fn(async (path: string) => {
+      if (path === historyPath) await historyGate;
+      return files[path]!;
+    });
+
+    const { result, unmount } = renderUsageHook(bridges);
+    await waitFor(() => expect(result.current.scanning).toBe(false));
+    await waitFor(() => expect(result.current.codexBackfill).toEqual({ done: 0, total: 1 }));
+    const codexCachePath = `/app-data/${CODEX_PARSE_CACHE_FILE}`;
+    await waitFor(() => expect(files[codexCachePath]).toBeDefined());
+    // 第一段只落了近期条目；历史仍在闸后。
+    expect(files[codexCachePath]).not.toContain(historyPath);
+
+    unmount();
+    releaseHistory();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 卸载后不写半截缓存：磁盘上仍只有第一段落下的近期条目。
+    expect(files[codexCachePath]).not.toContain(historyPath);
+  });
+
+  it("serves recent and history Codex files from the disk cache on restart", async () => {
+    const root = "/home/tester/.codex/sessions";
+    const recentPath = `${root}/2026/12/20/rollout-recent-cache.jsonl`;
+    const historyPath = `${root}/2026/08/01/rollout-history-cache.jsonl`;
+    const now = Date.now();
+    const files: Record<string, string> = {
+      [recentPath]: codexRollout(
+        "codex-recent-cache",
+        "/repo/recent-cache",
+        new Date(now - DAY_MS).toISOString(),
+        { input: 1_000, output: 10 }
+      ),
+      [historyPath]: codexRollout(
+        "codex-history-cache",
+        "/repo/history-cache",
+        new Date(now - 120 * DAY_MS).toISOString(),
+        { input: 2_000, output: 20 }
+      )
+    };
+    const mtimes = { [recentPath]: now - 1_000, [historyPath]: now - 91 * DAY_MS };
+
+    const firstBridges = createUsageBridges(files, { mtimes });
+    const firstReads = vi.fn(async (path: string) => files[path]!);
+    firstBridges.fs.readCodexTokenLines = firstReads;
+    const first = renderUsageHook(firstBridges);
+    await waitFor(() => expect(first.result.current.scanning).toBe(false));
+    await waitFor(() => expect(first.result.current.inputs).toHaveLength(2));
+    await waitFor(() => expect(first.result.current.codexBackfill).toBeNull());
+    expect(firstReads).toHaveBeenCalledTimes(2);
+    const codexCachePath = `/app-data/${CODEX_PARSE_CACHE_FILE}`;
+    await waitFor(() => {
+      expect(files[codexCachePath]).toContain(recentPath);
+      expect(files[codexCachePath]).toContain(historyPath);
+    });
+    first.unmount();
+
+    const secondBridges = createUsageBridges(files, { mtimes });
+    const secondReads = vi.fn(async (path: string) => files[path]!);
+    secondBridges.fs.readCodexTokenLines = secondReads;
+    const second = renderUsageHook(secondBridges);
+    await waitFor(() => expect(second.result.current.scanning).toBe(false));
+    await waitFor(() => expect(second.result.current.inputs).toHaveLength(2));
+    await waitFor(() => expect(second.result.current.codexBackfill).toBeNull());
+
+    expect(secondReads).not.toHaveBeenCalled();
+    expect(second.result.current.aggregate.totals).toEqual({
+      input: 3_000,
+      output: 30,
+      cacheCreation: 0,
+      cacheRead: 0
+    });
+    expect(second.result.current.healthStats.codex).toMatchObject({
+      files: 2,
+      inspectedFiles: 2,
+      cacheHits: 2
+    });
   });
 });

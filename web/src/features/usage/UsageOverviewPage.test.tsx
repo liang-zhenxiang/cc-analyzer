@@ -173,7 +173,10 @@ function localNoon(daysAgo = 0): number {
   return date.getTime();
 }
 
-function createUsageBridges(files: Record<string, string>): Bridges {
+function createUsageBridges(
+  files: Record<string, string>,
+  opts: { mtimes?: Record<string, number> } = {}
+): Bridges {
   const byDir = new Map<string, string[]>();
   for (const path of Object.keys(files)) {
     const segments = path.split("/");
@@ -218,7 +221,7 @@ function createUsageBridges(files: Record<string, string>): Bridges {
       stat: vi.fn(async (path: string) => ({
         is_file: true,
         size: (files[path] ?? "").length,
-        mtime_ms: 1_700_000_000_000
+        mtime_ms: opts.mtimes?.[path] ?? 1_700_000_000_000
       }))
     },
     dialog: {
@@ -757,7 +760,11 @@ describe("UsageOverviewPage", () => {
         }
       })
     ].join("\n");
-    const bridges = createUsageBridges({ [codexPath]: scripts });
+    const bridges = createUsageBridges(
+      { [codexPath]: scripts },
+      // 近期 Codex 文件（Issue #539）：第一段就发布，不必等后台补全。
+      { mtimes: { [codexPath]: Date.now() } }
+    );
     const baseReadDir = bridges.fs.readDir;
     bridges.fs.readDir = vi.fn(async (path: string) => {
       if (path === PROJECTS_ROOT) throw new Error("ENOENT: no such file or directory");

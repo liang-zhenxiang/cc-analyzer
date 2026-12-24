@@ -1,4 +1,10 @@
-import { test, expect, codexScenario, recentActivityScenario } from "./fixtures";
+import {
+  test,
+  expect,
+  codexScenario,
+  codexProgressiveScenario,
+  recentActivityScenario
+} from "./fixtures";
 
 /**
  * Codex 本地日志接入（Issue #445 第一步）。
@@ -163,5 +169,40 @@ test.describe("数据体检按来源分区（Issue #457）", () => {
       "命中 0 个解析缓存文件",
       { timeout: READY }
     );
+  });
+});
+
+test.describe("Codex 渐进扫描（Issue #539）", () => {
+  test.use({ scenario: codexProgressiveScenario() });
+
+  test("先发布近 90 天，后台补全历史后全量并入", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("tab", { name: DASHBOARD }).click();
+    const dashboard = page.getByLabel(DASHBOARD);
+    const tokensTile = dashboard
+      .locator("div[class*='kpiRow']")
+      .getByText("Tokens 总量", { exact: true })
+      .locator("..");
+    const sessionsTile = dashboard
+      .locator("div[class*='kpiRow']")
+      .getByText("会话数", { exact: true })
+      .locator("..");
+    const backfill = page.locator('[data-probe="usage-codex-backfill"]');
+
+    // 历史读取被桩挂住 5s：第一段不等它，近期 30,800 先出现。
+    await expect(backfill).toBeVisible({ timeout: READY });
+    await expect(backfill).toContainText("正在补全 Codex 历史 0/1");
+    await expect(tokensTile.getByText("30,800", { exact: true })).toBeVisible();
+    await expect(sessionsTile.getByText("1", { exact: true })).toBeVisible();
+    const projects = page.getByRole("img", { name: "按项目分布" });
+    await expect(projects).toContainText("codex-demo");
+    await expect(projects).not.toContainText("codex-history");
+
+    // 补全结束：提示收起，历史并入全量（30,800 + 10,500 = 41,300）。
+    await expect(backfill).toHaveCount(0, { timeout: READY });
+    await expect(tokensTile.getByText("41,300", { exact: true })).toBeVisible();
+    await expect(sessionsTile.getByText("2", { exact: true })).toBeVisible();
+    await expect(projects).toContainText("codex-history");
+    await expect(projects).toContainText("含 Codex 100%");
   });
 });

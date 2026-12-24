@@ -286,6 +286,78 @@ export function codexScenario(overrides: Partial<MockScenario> = {}): MockScenar
 }
 
 /**
+ * Codex 渐进扫描场景（Issue #539）：一份近期 rollout（30,800 token）+ 一份
+ * 「历史」rollout（10,500 token）。
+ *
+ * - 近期文件 mtime = now，落在 90 天窗口内 → 第一段就发布；
+ * - 历史文件 mtime = now − 120 天，且 `read_codex_token_lines` 延迟 5s →
+ *   第一段不必等它，补全提示在场时可稳定断言「只有近期」的读数（WebKit 并行
+ *   跑用例时 2s 窗口不够稳定）；
+ * - 历史文件的内容时间戳刻意放在 2 天前：拆分口径只看文件 mtime，放在近期
+ *   才能让默认 30 天 KPI 对账「补全后全量 = 41,300 token / 2 会话 / 2 项目」。
+ */
+export function codexProgressiveScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const offset = offsetToYesterday(CODEX_FIXTURE_NEWEST_DAY);
+  const recentContent = shiftDays(fixture("codex-rollout.jsonl"), offset);
+  const historyAt = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const historyContent = [
+    JSON.stringify({
+      type: "session_meta",
+      timestamp: historyAt,
+      payload: {
+        session_id: "codex-e2e-history-0002",
+        cwd: "/repo/codex-history",
+        git: { branch: "main" }
+      }
+    }),
+    JSON.stringify({
+      type: "turn_context",
+      timestamp: historyAt,
+      payload: { model: "gpt-5-codex", cwd: "/repo/codex-history" }
+    }),
+    JSON.stringify({
+      type: "token_usage_record",
+      timestamp: historyAt,
+      payload: {
+        usage: {
+          input_tokens: 10_000,
+          cached_input_tokens: 1_000,
+          cache_write_input_tokens: 0,
+          output_tokens: 500,
+          reasoning_output_tokens: 100,
+          total_tokens: 10_500
+        }
+      }
+    })
+  ].join("\n");
+  const recentPath = `${HOME}/.codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-codex-e2e-0001.jsonl`;
+  const historyPath = `${HOME}/.codex/sessions/2026/08/01/rollout-2026-08-01T10-00-00-codex-e2e-0002.jsonl`;
+  const now = Date.now();
+  const base = emptyScenario({ statMtimeMs: now, ...overrides });
+  return {
+    ...base,
+    updater: { currentVersion: APP_VERSION, ...overrides.updater },
+    files: {
+      ...base.files,
+      [recentPath]: recentContent,
+      [historyPath]: historyContent
+    },
+    fileMtimes: {
+      ...base.fileMtimes,
+      [recentPath]: now,
+      [historyPath]: now - 120 * 86_400_000,
+      ...overrides.fileMtimes
+    },
+    codexReadDelays: {
+      [historyPath]: 5_000,
+      ...overrides.codexReadDelays
+    }
+  };
+}
+
+/**
  * 跨来源对比（Issue #463）的共用夹具：两侧都在、且 token 比例可逐字对账。
  *
  * - Codex：`codexScenario()` 的那份 rollout，合计 30,800 token（1 会话 / 1 项目）；
