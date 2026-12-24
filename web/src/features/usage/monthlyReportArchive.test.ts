@@ -8,9 +8,12 @@ import {
   MONTHLY_REPORT_WRITE_ERROR,
   buildMonthlyReportMarkdown,
   ensureMonthlyReportAuto,
+  monthInfoOf,
   previousMonthOf,
   readMonthlyReportAuto,
+  readMonthlyReportMarkdown,
   readMonthlyReportStatus,
+  recentMonthlyMonths,
   setMonthlyReportAuto,
   subscribeMonthlyReportAuto,
   writeMonthlyReport,
@@ -208,6 +211,146 @@ describe("previousMonthOf", () => {
   });
 });
 
+describe("monthInfoOf", () => {
+  it("由年月构造本地自然月信息，key 补零、区间左闭右开", () => {
+    expect(monthInfoOf(2026, 10)).toEqual({
+      year: 2026,
+      month: 10,
+      monthStart: new Date(2026, 9, 1).getTime(),
+      monthEnd: new Date(2026, 10, 1).getTime(),
+      daysInMonth: 31,
+      key: "2026-10"
+    });
+    expect(monthInfoOf(2026, 1).key).toBe("2026-01");
+    expect(monthInfoOf(2026, 1).monthStart).toBe(new Date(2026, 0, 1).getTime());
+    expect(monthInfoOf(2026, 1).monthEnd).toBe(new Date(2026, 1, 1).getTime());
+  });
+
+  it("闰年 2 月按日历分量给出 29 天，平年 28 天", () => {
+    expect(monthInfoOf(2028, 2).daysInMonth).toBe(29);
+    expect(monthInfoOf(2026, 2).daysInMonth).toBe(28);
+  });
+});
+
+describe("recentMonthlyMonths", () => {
+  it("默认返回最近 12 个已完成自然月，最近月份在前", () => {
+    const months = recentMonthlyMonths(at(2026, 11, 15, 12));
+    expect(months).toHaveLength(12);
+    expect(months.map((month) => month.key)).toEqual([
+      "2026-10",
+      "2026-09",
+      "2026-08",
+      "2026-07",
+      "2026-06",
+      "2026-05",
+      "2026-04",
+      "2026-03",
+      "2026-02",
+      "2026-01",
+      "2025-12",
+      "2025-11"
+    ]);
+    expect(months[0]).toEqual(previousMonthOf(at(2026, 11, 15, 12)));
+    // 倒序：每个月的起点都早于前一个。
+    for (let index = 1; index < months.length; index += 1) {
+      expect(months[index]!.monthStart).toBeLessThan(months[index - 1]!.monthStart);
+      expect(months[index]!.monthEnd).toBe(months[index - 1]!.monthStart);
+    }
+  });
+
+  it("1 月正确跨年回退到上一年 12 月，再往前 12 个月", () => {
+    const months = recentMonthlyMonths(new Date(2026, 0, 1, 0, 0, 0).getTime());
+    expect(months).toHaveLength(12);
+    expect(months[0]!.key).toBe("2025-12");
+    expect(months[1]!.key).toBe("2025-11");
+    expect(months[11]!.key).toBe("2025-01");
+  });
+
+  it("尊重 count 参数，count <= 0 返回空数组", () => {
+    expect(recentMonthlyMonths(at(2026, 11, 15, 12), 3).map((month) => month.key)).toEqual([
+      "2026-10",
+      "2026-09",
+      "2026-08"
+    ]);
+    expect(recentMonthlyMonths(at(2026, 11, 15, 12), 0)).toEqual([]);
+    expect(recentMonthlyMonths(at(2026, 11, 15, 12), -2)).toEqual([]);
+  });
+});
+
+describe("readMonthlyReportMarkdown", () => {
+  const APP_DATA = "/Users/tester/secret-app-data";
+  const OCTOBER_PATH = `${APP_DATA}/reports/monthly/2026-10.md`;
+
+  function fsWith(options: {
+    files?: Record<string, string>;
+    appDataDir?: () => Promise<string>;
+    readFails?: Error;
+  }) {
+    const files = options.files ?? {};
+    return {
+      appDataDir: vi.fn(options.appDataDir ?? (async () => APP_DATA)),
+      readText: vi.fn(async (path: string) => {
+        if (options.readFails) throw options.readFails;
+        const content = files[path];
+        if (content === undefined) throw new Error(`ENOENT: ${path}`);
+        return content;
+      })
+    };
+  }
+
+  it("成功读回该月 Markdown，路径为 reports/monthly/YYYY-MM.md", async () => {
+    const fs = fsWith({ files: { [OCTOBER_PATH]: "# 2026 年 10 月月度报告\n" } });
+    await expect(readMonthlyReportMarkdown(fs, OCT)).resolves.toEqual({
+      ok: true,
+      markdown: "# 2026 年 10 月月度报告\n"
+    });
+    expect(fs.readText).toHaveBeenCalledWith(OCTOBER_PATH);
+  });
+
+  it("文件缺失 / 读取失败时返回可读错误，不带绝对路径也不抛异常", async () => {
+    const missing = fsWith({ files: {} });
+    const missingResult = await readMonthlyReportMarkdown(missing, OCT);
+    expect(missingResult.ok).toBe(false);
+    if (!missingResult.ok) {
+      expect(missingResult.error).toContain("2026-10.md");
+      expect(missingResult.error).not.toContain(APP_DATA);
+      expect(missingResult.error).not.toContain("/Users/");
+    }
+
+    const failing = fsWith({ readFails: new Error(`EACCES ${OCTOBER_PATH}`) });
+    const failingResult = await readMonthlyReportMarkdown(failing, OCT);
+    expect(failingResult.ok).toBe(false);
+    if (!failingResult.ok) {
+      expect(failingResult.error).toContain("2026-10.md");
+      expect(failingResult.error).not.toContain(APP_DATA);
+      expect(failingResult.error).not.toContain("/Users/");
+    }
+  });
+
+  it("appDataDir 缺失或失败时返回错误，不带路径", async () => {
+    const emptyDir = fsWith({ appDataDir: async () => "" });
+    const emptyResult = await readMonthlyReportMarkdown(emptyDir, OCT);
+    expect(emptyResult.ok).toBe(false);
+    if (!emptyResult.ok) {
+      expect(emptyResult.error).toContain("2026-10.md");
+      expect(emptyResult.error).not.toContain(APP_DATA);
+    }
+    expect(emptyDir.readText).not.toHaveBeenCalled();
+
+    const brokenDir = fsWith({
+      appDataDir: async () => {
+        throw new Error(`EACCES ${APP_DATA}`);
+      }
+    });
+    const brokenResult = await readMonthlyReportMarkdown(brokenDir, OCT);
+    expect(brokenResult.ok).toBe(false);
+    if (!brokenResult.ok) {
+      expect(brokenResult.error).toContain("2026-10.md");
+      expect(brokenResult.error).not.toContain(APP_DATA);
+    }
+  });
+});
+
 describe("buildMonthlyReportMarkdown", () => {
   it("标题、区间、摘要、章节与页脚齐全，且只统计该自然月", () => {
     const markdown = buildMonthlyReportMarkdown(octoberFixture(), OCT);
@@ -337,13 +480,19 @@ function createFakeFs(options: FakeFsOptions = {}) {
     return { is_file: true, size: content.length, mtime_ms: 1_700_000_000_000 };
   });
   const appDataDir = options.appDataDir ?? vi.fn(async () => "/app-data");
+  const readText = vi.fn(async (path: string) => {
+    const content = files[path];
+    if (content === undefined) throw new Error(`ENOENT: no such file: ${path}`);
+    return content;
+  });
   const fs = {
     appDataDir,
     stat,
+    readText,
     writeText,
     ...(options.noAtomic ? {} : { writeTextAtomic })
   };
-  return { fs, files, writes, stat, writeText, writeTextAtomic, appDataDir };
+  return { fs, files, writes, stat, readText, writeText, writeTextAtomic, appDataDir };
 }
 
 const REPORT_PATH = "/app-data/reports/monthly/2026-10.md";
