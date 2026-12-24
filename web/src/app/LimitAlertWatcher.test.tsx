@@ -4,6 +4,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../api/bridges";
 import type { Bridges, NotifyBridge } from "../api/types";
+import { getAlertInbox, resetAlertInboxForTest } from "../features/usage/alertInbox";
+import { resetAlertRulesForTest, setAlertRule } from "../features/usage/alertRules";
 import { resetLimitAlertDeliveryForTest } from "../features/usage/limitAlertDelivery";
 import { resetAlertThresholdForTest } from "../features/usage/alertSettings";
 import { readAlertedKeys } from "../features/usage/limitAlerts";
@@ -75,7 +77,9 @@ async function flush(): Promise<void> {
 beforeEach(() => {
   localStorage.clear();
   resetAlertThresholdForTest();
+  resetAlertRulesForTest();
   resetLimitAlertDeliveryForTest();
+  resetAlertInboxForTest();
   setVisibility("visible");
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
@@ -84,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   setVisibility("visible");
+  resetAlertRulesForTest();
 });
 
 describe("LimitAlertWatcher", () => {
@@ -143,5 +148,30 @@ describe("LimitAlertWatcher", () => {
 
     expect(screen.getByText("5 小时窗口已用 85%（官方读数）")).toBeInTheDocument();
     expect(notify.send).not.toHaveBeenCalled();
+  });
+
+  it("关闭越线提醒：不评估、不投递、不 mark、不留档；重新打开后按当前窗口评估", async () => {
+    setAlertRule("limit", false);
+    const notify = createNotify();
+    setVisibility("hidden");
+    const resetsAt = Math.floor(NOW / 1000) + 3_600;
+    const bridges = createBridges(() => snapshotJson(resetsAt), notify);
+
+    render(<LimitAlertWatcher />, { wrapper: wrapperFor(bridges) });
+    await flush();
+
+    expect(notify.send).not.toHaveBeenCalled();
+    expect(screen.queryByText("5 小时窗口已用 85%（官方读数）")).toBeNull();
+    expect(readAlertedKeys().size).toBe(0);
+    expect(getAlertInbox().alerts).toHaveLength(0);
+
+    await act(async () => {
+      setAlertRule("limit", true);
+    });
+    await flush();
+
+    expect(notify.send).toHaveBeenCalledTimes(1);
+    expect([...readAlertedKeys()]).toEqual([`official:five_hour:${resetsAt}`]);
+    expect(getAlertInbox().alerts).toHaveLength(1);
   });
 });

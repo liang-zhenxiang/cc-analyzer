@@ -14,9 +14,16 @@ import {
   __reloadAlertInboxForTest
 } from "./alertInbox";
 import {
+  muteFor,
+  resetAlertRulesForTest,
+  setAlertRule,
+  setMuteUntil
+} from "./alertRules";
+import {
   resetLimitAlertDeliveryForTest,
   useLimitAlertDelivery
 } from "./limitAlertDelivery";
+import { readAlertedKeys } from "./limitAlerts";
 import { useAnomalyAlerts } from "./useAnomalyAlerts";
 
 /**
@@ -75,6 +82,7 @@ function anomaly(date: string, z = 4.8): AnomalyDay {
 
 beforeEach(() => {
   localStorage.clear();
+  resetAlertRulesForTest();
   resetLimitAlertDeliveryForTest();
   resetAlertInboxForTest();
   setVisibility("visible");
@@ -82,6 +90,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setVisibility("visible");
+  resetAlertRulesForTest();
   vi.restoreAllMocks();
 });
 
@@ -170,6 +179,105 @@ describe("限额提醒入库", () => {
 
     expect(getAlertInbox().alerts).toHaveLength(1);
     expect(getAlertInbox().alerts[0].read).toBe(true);
+  });
+});
+
+describe("提醒规则与静音（Issue #537）", () => {
+  it("静音中：仍入库并 mark，但跳过 toast 与系统通知", () => {
+    muteFor(60_000);
+    setVisibility("hidden");
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const { result } = renderHook(() => useLimitAlertDelivery(), {
+      wrapper: wrapperFor(bridges)
+    });
+
+    act(() => result.current([OFFICIAL_ALERT], NOW));
+
+    expect(screen.queryByText("5 小时窗口已用 85%（官方读数）")).toBeNull();
+    expect(notify.ensurePermission).not.toHaveBeenCalled();
+    expect(notify.send).not.toHaveBeenCalled();
+    expect(getAlertInbox().alerts).toHaveLength(1);
+    expect(getAlertInbox().alerts[0]).toMatchObject({
+      id: "limit-official:official:five_hour:1800000000",
+      message: "5 小时窗口已用 85%（官方读数）"
+    });
+    // 静音不丢档、不重复：去重 key 照常落盘。
+    expect(readAlertedKeys().has(OFFICIAL_ALERT.windowKey)).toBe(true);
+  });
+
+  it("取消静音后下一次投递恢复正常", async () => {
+    muteFor(60_000);
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const { result } = renderHook(() => useLimitAlertDelivery(), {
+      wrapper: wrapperFor(bridges)
+    });
+
+    act(() => result.current([OFFICIAL_ALERT], NOW));
+    expect(screen.queryByText("5 小时窗口已用 85%（官方读数）")).toBeNull();
+
+    act(() => {
+      setMuteUntil(null);
+    });
+    act(() => result.current([LOCAL_ALERT], NOW + 1_000));
+
+    expect(await screen.findByText("5 小时窗口已用 91%（本地估算）")).toBeInTheDocument();
+    expect(getAlertInbox().alerts).toHaveLength(2);
+    expect(readAlertedKeys().has(LOCAL_ALERT.windowKey)).toBe(true);
+  });
+
+  it("关闭后台系统通知：后台投递走应用内 toast，不请求权限也不发系统通知", async () => {
+    setAlertRule("systemNotification", false);
+    setVisibility("hidden");
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const { result } = renderHook(() => useLimitAlertDelivery(), {
+      wrapper: wrapperFor(bridges)
+    });
+
+    act(() => result.current([OFFICIAL_ALERT], NOW));
+
+    expect(await screen.findByText("5 小时窗口已用 85%（官方读数）")).toBeInTheDocument();
+    expect(notify.ensurePermission).not.toHaveBeenCalled();
+    expect(notify.send).not.toHaveBeenCalled();
+    expect(getAlertInbox().alerts).toHaveLength(1);
+    expect(readAlertedKeys().has(OFFICIAL_ALERT.windowKey)).toBe(true);
+  });
+
+  it("规则在投递时即时生效，无需重挂载", async () => {
+    setVisibility("hidden");
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const { result } = renderHook(() => useLimitAlertDelivery(), {
+      wrapper: wrapperFor(bridges)
+    });
+
+    act(() => {
+      setAlertRule("systemNotification", false);
+    });
+    act(() => result.current([OFFICIAL_ALERT], NOW));
+
+    expect(await screen.findByText("5 小时窗口已用 85%（官方读数）")).toBeInTheDocument();
+    expect(notify.send).not.toHaveBeenCalled();
+  });
+
+  it("静音优先于系统通知开关：两者同时关闭也不弹提示", () => {
+    setAlertRule("systemNotification", false);
+    muteFor(60_000);
+    setVisibility("hidden");
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+    const { result } = renderHook(() => useLimitAlertDelivery(), {
+      wrapper: wrapperFor(bridges)
+    });
+
+    act(() => result.current([OFFICIAL_ALERT], NOW));
+
+    expect(screen.queryByText("5 小时窗口已用 85%（官方读数）")).toBeNull();
+    expect(notify.ensurePermission).not.toHaveBeenCalled();
+    expect(notify.send).not.toHaveBeenCalled();
+    expect(getAlertInbox().alerts).toHaveLength(1);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   unreadCount,
   type InboxAlert
 } from "./alertInbox";
+import { resetAlertRulesForTest, setMuteUntil } from "./alertRules";
 import { AlertInboxButton } from "./AlertInboxButton";
 
 const NOW = new Date(2026, 11, 16, 10, 30, 0).getTime();
@@ -49,6 +50,8 @@ const bell = () => screen.getByRole("button", { name: /提醒中心/ });
 
 beforeEach(() => {
   resetAlertInboxForTest();
+  resetAlertRulesForTest();
+  localStorage.clear();
 });
 
 describe("AlertInboxButton", () => {
@@ -183,5 +186,30 @@ describe("AlertInboxButton", () => {
 
     await user.click(document.body);
     expect(screen.queryByRole("dialog", { name: "提醒中心" })).not.toBeInTheDocument();
+  });
+
+  it("静音中：标题旁显示「静音中」，铃铛可访问名不变", async () => {
+    const user = userEvent.setup();
+    setMuteUntil(Date.now() + 60_000);
+    render(<Harness />);
+
+    // 铃铛可访问名保持既有契约，不把静音状态混进去。
+    expect(bell()).toHaveAccessibleName("提醒中心");
+    await user.click(bell());
+
+    const panel = screen.getByRole("dialog", { name: "提醒中心" });
+    const badge = panel.querySelector<HTMLElement>('[data-probe="alert-inbox-muted"]');
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveTextContent("静音中");
+    expect(badge?.getAttribute("title")).toMatch(/静音至/);
+  });
+
+  it("未静音或静音已到期时不显示「静音中」", async () => {
+    const user = userEvent.setup();
+    setMuteUntil(Date.now() - 60_000);
+    render(<Harness />);
+
+    await user.click(bell());
+    expect(document.querySelector('[data-probe="alert-inbox-muted"]')).toBeNull();
   });
 });

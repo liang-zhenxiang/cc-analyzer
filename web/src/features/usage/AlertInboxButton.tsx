@@ -11,6 +11,7 @@ import {
   type InboxAlert,
   type InboxAlertKind
 } from "./alertInbox";
+import { isMuted, useAlertRules } from "./alertRules";
 import styles from "./AlertInboxButton.module.css";
 
 /**
@@ -25,6 +26,8 @@ import styles from "./AlertInboxButton.module.css";
  * - 打开面板不自动全读；点一条才标记已读并跳转。
  * - Esc 关闭并把焦点还给铃铛；点击面板外部关闭。
  * - 「清空」需要二次确认（按钮就地变成「确认清空」）。
+ * - 静音中（Issue #537）在标题旁显示小字「静音中」，让使用者知道为什么没弹提示；
+ *   不改变铃铛的可访问名与既有探针。
  */
 
 const KIND_LABELS: Record<InboxAlertKind, string> = {
@@ -47,8 +50,10 @@ export function AlertInboxButton({
   onOpenDay: (dayStart: number) => void;
 }) {
   const inbox = useAlertInbox();
+  const rules = useAlertRules();
   const unread = unreadCount(inbox);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [, setMuteTick] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -57,6 +62,18 @@ export function AlertInboxButton({
   useEffect(() => {
     if (!open) setConfirmClear(false);
   }, [open]);
+
+  // 面板开着跨过静音到期时刻时刷新一次，避免「静音中」残留到下次交互。
+  useEffect(() => {
+    if (!open || rules.mutedUntil === null) return undefined;
+    const remaining = rules.mutedUntil - Date.now();
+    if (remaining <= 0) return undefined;
+    const timer = window.setTimeout(
+      () => setMuteTick((value) => value + 1),
+      Math.min(remaining, 2_147_483_647)
+    );
+    return () => window.clearTimeout(timer);
+  }, [open, rules.mutedUntil]);
 
   // 打开后把焦点放进面板（面板本身，不是第一条按钮）：屏幕阅读器先读标题
   // 与未读计数，键盘用户再按 Tab 进入列表。WKWebView 不显式聚焦会掉到 body。
@@ -105,6 +122,7 @@ export function AlertInboxButton({
   };
 
   const label = unread > 0 ? `提醒中心，${unread} 条未读` : "提醒中心";
+  const muted = isMuted(rules);
 
   return (
     <div className={styles.root} ref={rootRef}>
@@ -133,9 +151,20 @@ export function AlertInboxButton({
         >
           <div className={styles.header}>
             <h2>提醒中心</h2>
-            <span className={styles.count} aria-live="polite">
-              {unread > 0 ? `${unread} 条未读` : "全部已读"}
-            </span>
+            <div className={styles.headerMeta}>
+              {muted && rules.mutedUntil !== null ? (
+                <span
+                  className={styles.muted}
+                  data-probe="alert-inbox-muted"
+                  title={`静音至 ${formatDateTime(rules.mutedUntil)}`}
+                >
+                  静音中
+                </span>
+              ) : null}
+              <span className={styles.count} aria-live="polite">
+                {unread > 0 ? `${unread} 条未读` : "全部已读"}
+              </span>
+            </div>
           </div>
 
           <div className={styles.actions}>

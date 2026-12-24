@@ -1,4 +1,4 @@
-import { renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
@@ -6,6 +6,8 @@ import type { Bridges, NotifyBridge } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { BillingReadouts } from "./billingReadouts";
 import type { OfficialLimitsState } from "./useOfficialLimits";
+import { getAlertInbox, resetAlertInboxForTest } from "./alertInbox";
+import { resetAlertRulesForTest, setAlertRule } from "./alertRules";
 import { readAlertedKeys } from "./limitAlerts";
 import { resetLimitAlertDeliveryForTest } from "./limitAlertDelivery";
 import { useLimitAlerts } from "./useLimitAlerts";
@@ -118,12 +120,15 @@ type HookProps = {
 
 beforeEach(() => {
   localStorage.clear();
+  resetAlertRulesForTest();
   resetLimitAlertDeliveryForTest();
+  resetAlertInboxForTest();
   setVisibility("visible");
 });
 
 afterEach(() => {
   setVisibility("visible");
+  resetAlertRulesForTest();
 });
 
 describe("useLimitAlerts（页面级本地兜底）", () => {
@@ -265,5 +270,30 @@ describe("useLimitAlerts（页面级本地兜底）", () => {
     await waitFor(() => expect(notify.send).not.toHaveBeenCalled());
     expect(screen.queryByText(/已用/)).toBeNull();
     expect(readAlertedKeys().size).toBe(0);
+  });
+
+  it("关闭越线提醒：不评估、不投递、不 mark、不留档；重新打开后按当前读数评估", async () => {
+    setAlertRule("limit", false);
+    const notify = createNotify();
+    const bridges = { notify } as unknown as Bridges;
+
+    renderHook(() => useLimitAlerts({
+      official: { status: "absent" },
+      readouts: localReadouts()
+    }), { wrapper: wrapperFor(bridges) });
+
+    await waitFor(() => expect(notify.ensurePermission).not.toHaveBeenCalled());
+    expect(screen.queryByText("5 小时窗口已用 85%（本地估算）")).toBeNull();
+    expect(notify.send).not.toHaveBeenCalled();
+    expect(readAlertedKeys().size).toBe(0);
+    expect(getAlertInbox().alerts).toHaveLength(0);
+
+    await act(async () => {
+      setAlertRule("limit", true);
+    });
+
+    expect(await screen.findByText("5 小时窗口已用 85%（本地估算）")).toBeInTheDocument();
+    expect(readAlertedKeys().size).toBe(1);
+    expect(getAlertInbox().alerts).toHaveLength(1);
   });
 });

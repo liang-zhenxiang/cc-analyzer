@@ -66,6 +66,26 @@
   line-height: var(--lh-base);
 }
 
+.headerMeta {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: var(--sp-15);
+}
+
+/* 静音状态小字：与列表里的 kind 徽标同一套中性底，不抢未读计数。 */
+.muted {
+  flex: none;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
 .count {
   flex: none;
   color: var(--text-tertiary);
