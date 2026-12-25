@@ -72,6 +72,34 @@ export function normalizeSessionTags(raw: readonly unknown[]): string[] {
   return tags;
 }
 
+/**
+ * 编辑器里「添加一枚 / 一批标签」的即时校验（Issue #514 / #541）：
+ * 与存储口径一致（trim、去空、去重、单个 ≤ 24 字、最多 10 个），
+ * 但不静默丢弃——把第一条超限原因作为可读中文返回，供表单就地报错。
+ */
+export function addSessionTagValues(
+  base: readonly string[],
+  rawValues: readonly string[]
+): { tags: string[]; error: string | null } {
+  const tags = [...base];
+  let error: string | null = null;
+  for (const raw of rawValues) {
+    const tag = raw.trim();
+    if (tag === "") continue;
+    if (tag.length > SESSION_TAG_MAX_LENGTH) {
+      error = `标签不能超过 ${SESSION_TAG_MAX_LENGTH} 字`;
+      continue;
+    }
+    if (tags.includes(tag)) continue;
+    if (tags.length >= SESSION_TAG_MAX_COUNT) {
+      error = `最多添加 ${SESSION_TAG_MAX_COUNT} 个标签`;
+      break;
+    }
+    tags.push(tag);
+  }
+  return { tags, error };
+}
+
 export type SessionNoteValidation =
   | { ok: true; note: string; tags: string[] }
   | { ok: false; errors: string[] };
@@ -271,6 +299,26 @@ export function allSessionTags(
     }
   }
   return [...tags].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * 行内指示的标签截断（Issue #514 / #541）：最多两枚；超过两枚时只保留
+ * 第一枚与准确余数（如「一 +3」），不把标题挤到只剩一两个字。
+ */
+export function compactSessionTags(tags: readonly string[]): {
+  visible: string[];
+  hiddenCount: number;
+} {
+  const visible = tags.length > 2 ? tags.slice(0, 1) : [...tags];
+  return { visible, hiddenCount: tags.length - visible.length };
+}
+
+/** 行内备注指示的完整文案（title）：标签全部列出，备注全文换行附后。 */
+export function sessionNoteHintTitle(note: SessionNote): string {
+  const parts: string[] = [];
+  if (note.tags.length > 0) parts.push(`标签：${note.tags.join("、")}`);
+  if (note.note !== "") parts.push(`备注：${note.note}`);
+  return parts.join("\n");
 }
 
 /** React 订阅入口：列表与编辑区共用同一份内存状态。 */

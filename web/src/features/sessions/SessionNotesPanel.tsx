@@ -11,6 +11,7 @@ import {
   SESSION_NOTE_MAX_LENGTH,
   SESSION_TAG_MAX_COUNT,
   SESSION_TAG_MAX_LENGTH,
+  addSessionTagValues,
   clearSessionNote,
   setSessionNote,
   useSessionNote,
@@ -26,29 +27,6 @@ import styles from "./SessionNotesPanel.module.css";
  * 打开时展示当前备注 / 标签，点「编辑」展开输入区（沿用存储层的校验与键盘操作）。
  * Esc / 点击外部 / 关闭按钮收起，焦点由父级还给头部触发按钮。
  */
-
-function addTagValues(
-  base: readonly string[],
-  rawValues: readonly string[]
-): { tags: string[]; error: string | null } {
-  const tags = [...base];
-  let error: string | null = null;
-  for (const raw of rawValues) {
-    const tag = raw.trim();
-    if (tag === "") continue;
-    if (tag.length > SESSION_TAG_MAX_LENGTH) {
-      error = `标签不能超过 ${SESSION_TAG_MAX_LENGTH} 字`;
-      continue;
-    }
-    if (tags.includes(tag)) continue;
-    if (tags.length >= SESSION_TAG_MAX_COUNT) {
-      error = `最多添加 ${SESSION_TAG_MAX_COUNT} 个标签`;
-      break;
-    }
-    tags.push(tag);
-  }
-  return { tags, error };
-}
 
 export function SessionNotesPanel({
   path,
@@ -148,7 +126,7 @@ export function SessionNotesPanel({
     // 逗号（半角 / 全角）即提交：把逗号前的内容转成 chip，保留末尾未输完的一段。
     const parts = value.split(/[,，]/);
     const trailing = parts.pop() ?? "";
-    const result = addTagValues(tags, parts);
+    const result = addSessionTagValues(tags, parts);
     setTags(result.tags);
     setTagInput(trailing);
     setError(result.error);
@@ -157,7 +135,7 @@ export function SessionNotesPanel({
   function commitTagInput() {
     const raw = tagInput.trim();
     if (raw === "") return true;
-    const result = addTagValues(tags, [raw]);
+    const result = addSessionTagValues(tags, [raw]);
     if (result.error) {
       setError(result.error);
       return false;
@@ -190,7 +168,7 @@ export function SessionNotesPanel({
   function handleSave(event?: FormEvent) {
     event?.preventDefault();
     const pending = tagInput.trim();
-    const merged = addTagValues(tags, pending === "" ? [] : [pending]);
+    const merged = addSessionTagValues(tags, pending === "" ? [] : [pending]);
     if (merged.error) {
       setError(merged.error);
       return;

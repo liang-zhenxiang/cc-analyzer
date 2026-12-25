@@ -12,7 +12,13 @@ import { SessionQueryBar } from "./SessionQueryBar";
 import { matchesSessionFacts, type SessionQuery } from "../usage/sessionQuery";
 import { sortSessions, type SessionSortKey } from "./sessionSort";
 import { PinButton } from "./PinButton";
-import { allSessionTags, useSessionNotes, type SessionNote } from "./sessionNotes";
+import {
+  allSessionTags,
+  compactSessionTags,
+  sessionNoteHintTitle,
+  useSessionNotes,
+  type SessionNote
+} from "./sessionNotes";
 import {
   PINNED_STORAGE_KEY,
   parsePinnedPaths,
@@ -679,14 +685,6 @@ function previewDistinctFromTitle(session: SessionMeta) {
   return preview;
 }
 
-/** 行内备注指示的完整文案（title）：标签全部列出，备注全文换行附后。 */
-function noteHintTitle(note: SessionNote): string {
-  const parts: string[] = [];
-  if (note.tags.length > 0) parts.push(`标签：${note.tags.join("、")}`);
-  if (note.note !== "") parts.push(`备注：${note.note}`);
-  return parts.join("\n");
-}
-
 function SessionButton({
   session,
   selected,
@@ -719,8 +717,9 @@ function SessionButton({
   const preview = previewDistinctFromTitle(session);
   // 行内最多两枚标签；超过两枚时只留第一枚 + 准确余数（如「回归 +3」），
   // 不把标题挤到只剩一两个字，也不必把第二枚 chip 截成「导出…」。
-  const visibleTags = note && note.tags.length > 2 ? note.tags.slice(0, 1) : (note?.tags ?? []);
-  const hiddenTagCount = note ? note.tags.length - visibleTags.length : 0;
+  const { visible: visibleTags, hiddenCount: hiddenTagCount } = compactSessionTags(
+    note?.tags ?? []
+  );
   return (
     /* 行的本体是 `role="button"` 的 <div>，不是 <button>——因为出血点徽章是一个**真的
        <button>**，而按钮不能嵌按钮（React 会报 validateDOMNesting，HTML 里也是非法结构）。
@@ -780,7 +779,7 @@ function SessionButton({
           <span
             className={styles.noteHint}
             data-probe="session-note-hint"
-            title={noteHintTitle(note)}
+            title={sessionNoteHintTitle(note)}
           >
             {note.note !== "" ? (
               <span className={styles.noteMark} role="img" aria-label="有备注" title="有备注">
