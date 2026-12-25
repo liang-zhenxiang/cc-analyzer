@@ -1,4 +1,12 @@
-import { useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent
+} from "react";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
@@ -12,6 +20,21 @@ import {
   formatShortStamp,
   formatTokenCount
 } from "../../lib/format";
+import {
+  SESSION_NOTE_MAX_LENGTH,
+  SESSION_TAG_MAX_COUNT,
+  SESSION_TAG_MAX_LENGTH,
+  addSessionTagValues,
+  allSessionTags,
+  clearSessionNote,
+  compactSessionTags,
+  sessionNoteHintTitle,
+  setSessionNote,
+  useSessionNote,
+  useSessionNotes,
+  validateSessionNoteInput,
+  type SessionNote
+} from "../sessions/sessionNotes";
 import {
   CODEX_SESSIONS_LIMIT,
   CODEX_SESSION_WINDOW_DAYS,
@@ -31,7 +54,8 @@ import styles from "./CodexSessionsPanel.module.css";
  * WKWebView 在 `createPDF` 时不绘制 fixed 元素，截图与归档都会缺一块。
  *
  * 只读：没有打开会话分析、没有导出、没有消息正文——Codex 的解析阶段就只
- * 保留用量记录，这一点必须写在详情里，而不是让用户自己猜。
+ * 保留用量记录，这一点必须写在详情里，而不是让用户自己猜。Issue #541 起
+ * 可为会话写本机备注与标签（复用 `sessionNotes.ts`，不写回日志）。
  */
 
 const TIMELINE_WIDTH = 720;
@@ -249,6 +273,358 @@ function DayTable({ summary }: { summary: CodexSessionSummary }) {
   );
 }
 
+/**
+ * 行内备注指示（Issue #541）：与 Claude 会话列表同款——最多两枚标签
+ * （超过两枚时只留首枚 + 准确余数 `+N`）与「有备注」小标记，完整内容进
+ * `title`。高度取 --lh-xs，内联在项目名旁，不新增行高、不显示路径。
+ */
+function NoteHint({ note }: { note: SessionNote }) {
+  const { visible, hiddenCount } = compactSessionTags(note.tags);
+  return (
+    <span
+      className={styles.noteHint}
+      data-probe="codex-session-note-hint"
+      title={sessionNoteHintTitle(note)}
+    >
+      {note.note !== "" ? (
+        <span className={styles.noteMark} role="img" aria-label="有备注" title="有备注">
+          <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path
+              d="M8.4 1.6 10.4 3.6 4.2 9.8 1.8 10.2 2.2 7.8 8.4 1.6Z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.2"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      ) : null}
+      {visible.map((tag) => (
+        <span key={tag} className={styles.noteTag}>
+          {tag}
+        </span>
+      ))}
+      {hiddenCount > 0 ? (
+        <span className={styles.noteMore}>{`+${hiddenCount}`}</span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Codex 会话的备注与标签编辑区（Issue #541）。
+ *
+ * 复用 `sessionNotes.ts` 的同一份存储（`cca-session-notes-v1`）、上限与
+ * 校验函数，与 Claude 侧表单行为一致；内联在展开详情里，不套浮层。
+ * `path` 只作订阅 / 存储键，绝不进入 DOM。
+ */
+function CodexSessionNotes({ path }: { path: string }) {
+  const stored = useSessionNote(path);
+  const [editing, setEditing] = useState(false);
+  const [note, setNote] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const wasEditingRef = useRef(false);
+
+  const storedNote = stored?.note ?? "";
+  const storedTags = stored?.tags ?? [];
+  const hasContent = storedNote !== "" || storedTags.length > 0;
+  const noteLength = note.trim().length;
+
+  // 切换会话时丢弃草稿（详情通常也会卸载，这里兜底）。
+  useEffect(() => {
+    setEditing(false);
+    setNote("");
+    setTags([]);
+    setTagInput("");
+    setError(null);
+  }, [path]);
+
+  useEffect(() => {
+    if (editing) {
+      wasEditingRef.current = true;
+      noteRef.current?.focus();
+      return;
+    }
+    if (wasEditingRef.current) {
+      wasEditingRef.current = false;
+      toggleRef.current?.focus();
+    }
+  }, [editing]);
+
+  function startEdit() {
+    setNote(storedNote);
+    setTags([...storedTags]);
+    setTagInput("");
+    setError(null);
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    setError(null);
+    setEditing(false);
+  }
+
+  function handleTagChange(value: string) {
+    if (!/[,，]/.test(value)) {
+      setTagInput(value);
+      return;
+    }
+    // 逗号（半角 / 全角）即提交：把逗号前的内容转成 chip，保留末尾未输完的一段。
+    const parts = value.split(/[,，]/);
+    const trailing = parts.pop() ?? "";
+    const result = addSessionTagValues(tags, parts);
+    setTags(result.tags);
+    setTagInput(trailing);
+    setError(result.error);
+  }
+
+  function commitTagInput() {
+    const raw = tagInput.trim();
+    if (raw === "") return;
+    const result = addSessionTagValues(tags, [raw]);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    setTags(result.tags);
+    setTagInput("");
+    setError(null);
+  }
+
+  function removeTag(tag: string) {
+    setTags((current) => current.filter((item) => item !== tag));
+    setError(null);
+  }
+
+  function handleTagKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") {
+      // 回车只添加标签，不提交整张表单。
+      event.preventDefault();
+      commitTagInput();
+      return;
+    }
+    if (event.key === "Backspace" && tagInput === "" && tags.length > 0) {
+      event.preventDefault();
+      setTags((current) => current.slice(0, -1));
+      setError(null);
+    }
+  }
+
+  function handleSave(event?: FormEvent) {
+    event?.preventDefault();
+    const pending = tagInput.trim();
+    const merged = addSessionTagValues(tags, pending === "" ? [] : [pending]);
+    if (merged.error) {
+      setError(merged.error);
+      return;
+    }
+    const validated = validateSessionNoteInput({ note, tags: merged.tags });
+    if (!validated.ok) {
+      setError(validated.errors.join("；"));
+      return;
+    }
+    if (validated.note === "" && validated.tags.length === 0) {
+      clearSessionNote(path);
+    } else {
+      setSessionNote(path, { note: validated.note, tags: validated.tags });
+    }
+    setTags(merged.tags);
+    setTagInput("");
+    setError(null);
+    setEditing(false);
+  }
+
+  function handleClear() {
+    clearSessionNote(path);
+    setNote("");
+    setTags([]);
+    setTagInput("");
+    setError(null);
+    setEditing(false);
+    // 展示态里「清除」按钮会随内容一起消失：焦点还给「添加备注与标签」。
+    // 编辑态由 editing 副作用在表单卸载后还焦点。
+    if (!editing) toggleRef.current?.focus();
+  }
+
+  function handleFormKeyDown(event: ReactKeyboardEvent<HTMLFormElement>) {
+    if (event.key !== "Escape") return;
+    // Esc 只取消编辑，不收起详情；焦点由 editing 副作用还给触发按钮。
+    event.preventDefault();
+    event.stopPropagation();
+    cancelEdit();
+  }
+
+  return (
+    <section
+      className={styles.notes}
+      aria-label="备注与标签"
+      data-probe="codex-session-notes"
+    >
+      <h3 className={styles.sectionTitle}>备注与标签</h3>
+      {!editing ? (
+        <>
+          {hasContent ? (
+            <div className={styles.notesView}>
+              {storedTags.length > 0 ? (
+                <div className={styles.notesTags} title={storedTags.join("、")}>
+                  {storedTags.map((tag) => (
+                    <span key={tag} className={styles.notesTag}>
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {storedNote !== "" ? (
+                <p
+                  className={styles.notesText}
+                  data-probe="codex-session-notes-preview"
+                >
+                  {storedNote}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <p className={styles.notesEmpty}>暂无备注与标签</p>
+          )}
+          <div className={styles.notesActions}>
+            <Button
+              ref={toggleRef}
+              type="button"
+              variant="secondary"
+              className={styles.notesAction}
+              data-probe="codex-session-notes-toggle"
+              title="编辑本会话的备注与标签"
+              onClick={startEdit}
+            >
+              {hasContent ? "编辑" : "添加备注与标签"}
+            </Button>
+            {hasContent ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className={styles.notesAction}
+                data-probe="codex-session-notes-clear"
+                title="清除本会话的备注与标签"
+                onClick={handleClear}
+              >
+                清除
+              </Button>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <form
+          className={styles.notesEditor}
+          aria-label="编辑备注与标签"
+          data-probe="codex-session-notes-editor"
+          onSubmit={handleSave}
+          onKeyDown={handleFormKeyDown}
+        >
+          <label className={styles.notesField}>
+            <span className={styles.notesLabel}>备注</span>
+            <textarea
+              ref={noteRef}
+              className={styles.noteInput}
+              aria-label="备注"
+              data-probe="codex-session-note-input"
+              value={note}
+              rows={3}
+              placeholder={`写点备注…（最多 ${SESSION_NOTE_MAX_LENGTH} 字）`}
+              onChange={(event) => setNote(event.target.value)}
+            />
+          </label>
+          <span
+            className={noteLength > SESSION_NOTE_MAX_LENGTH ? styles.counterOver : styles.counter}
+            data-probe="codex-session-notes-counter"
+          >
+            {noteLength}/{SESSION_NOTE_MAX_LENGTH}
+          </span>
+          <div className={styles.notesField}>
+            <span className={styles.notesLabel}>标签</span>
+            <div className={styles.tagEditor}>
+              {tags.map((tag) => (
+                <span key={tag} className={styles.chip}>
+                  <span>{tag}</span>
+                  <button
+                    type="button"
+                    className={styles.chipRemove}
+                    aria-label={`移除标签 ${tag}`}
+                    title={`移除标签 ${tag}`}
+                    onClick={() => removeTag(tag)}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <input
+                className={styles.tagInput}
+                aria-label="添加标签"
+                data-probe="codex-session-tag-input"
+                value={tagInput}
+                placeholder={
+                  tags.length >= SESSION_TAG_MAX_COUNT
+                    ? `最多 ${SESSION_TAG_MAX_COUNT} 个标签`
+                    : "回车或逗号添加标签…"
+                }
+                onChange={(event) => handleTagChange(event.target.value)}
+                onKeyDown={handleTagKeyDown}
+              />
+            </div>
+            <span className={styles.notesHint}>
+              {`单个标签 ≤ ${SESSION_TAG_MAX_LENGTH} 字，最多 ${SESSION_TAG_MAX_COUNT} 个（${tags.length}/${SESSION_TAG_MAX_COUNT}）`}
+            </span>
+          </div>
+          {error ? (
+            <div
+              className={styles.notesError}
+              role="alert"
+              data-probe="codex-session-notes-error"
+            >
+              {error}
+            </div>
+          ) : null}
+          <div className={styles.notesActions}>
+            <Button
+              type="button"
+              variant="primary"
+              className={styles.notesAction}
+              data-probe="codex-session-notes-save"
+              onClick={() => handleSave()}
+            >
+              保存
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              className={styles.notesAction}
+              data-probe="codex-session-notes-cancel"
+              onClick={cancelEdit}
+            >
+              取消
+            </Button>
+            {hasContent ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className={styles.notesAction}
+                data-probe="codex-session-notes-clear-editor"
+                title="清除本会话的备注与标签"
+                onClick={handleClear}
+              >
+                清除
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function SessionDetail({
   id,
   summary
@@ -301,6 +677,8 @@ function SessionDetail({
       <p className={styles.privacy} data-probe="codex-session-privacy">
         Codex 日志在解析阶段只保留用量记录，没有消息正文可看；这里只读展示会话元数据、逐次调用的 token 时间线、模型切换与按天汇总。
       </p>
+
+      <CodexSessionNotes path={summary.path} />
 
       <section className={styles.section} aria-label="四类 token 合计">
         <h3 className={styles.sectionTitle}>四类 token 合计</h3>
@@ -371,11 +749,53 @@ export function CodexSessionsPanel({
 }) {
   const { sessions, scanning, done, total, error, retry } = useCodexSessions({ now });
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const { notes: notesByPath } = useSessionNotes();
+  // 标签筛选只在本次打开内有效（与 Claude 会话列表同款）；无可用标签时控件不渲染。
+  const [tagFilter, setTagFilter] = useState("");
+
+  // 当前窗口内会话出现过的标签（只统计列表内的路径，残留标签不进下拉）。
+  const availableTags = useMemo(
+    () => allSessionTags(notesByPath, sessions.map((summary) => summary.path)),
+    [notesByPath, sessions]
+  );
+
+  // 重新扫描（sessions 更新）后选中的标签可能已不存在：回退到「全部标签」。
+  // 备注编辑导致的标签消失不回退——保留选中并给出如实空态，让用户能看清
+  // 「为什么这个会话不见了」再点「清除筛选」。
+  const lastSessionsRef = useRef(sessions);
+  useEffect(() => {
+    if (lastSessionsRef.current === sessions) return;
+    lastSessionsRef.current = sessions;
+    if (tagFilter !== "" && !availableTags.includes(tagFilter)) setTagFilter("");
+  }, [sessions, availableTags, tagFilter]);
+
+  // 选中的标签若因备注编辑已不在当前标签里，仍保留为选项，避免下拉显示成空值。
+  const tagOptions = useMemo(
+    () =>
+      tagFilter !== "" && !availableTags.includes(tagFilter)
+        ? [...availableTags, tagFilter]
+        : availableTags,
+    [availableTags, tagFilter]
+  );
+
+  const filteredSessions = useMemo(() => {
+    if (tagFilter === "") return sessions;
+    return sessions.filter(
+      (summary) => notesByPath[summary.path]?.tags.includes(tagFilter) ?? false
+    );
+  }, [sessions, notesByPath, tagFilter]);
+
+  // 筛选只影响展示：被筛掉的已展开会话收起，清空筛选后不会自己又弹开。
+  useEffect(() => {
+    if (openPath === null) return;
+    if (filteredSessions.some((summary) => summary.path === openPath)) return;
+    setOpenPath(null);
+  }, [filteredSessions, openPath]);
 
   // 重新扫描后已展开的路径可能消失：直接按「不存在就不展开」渲染，
   // 不额外写 state 去跟随数据变化。
   const openSummary =
-    sessions.find((summary) => summary.path === openPath) ?? null;
+    filteredSessions.find((summary) => summary.path === openPath) ?? null;
 
   const handleRowKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -419,6 +839,29 @@ export function CodexSessionsPanel({
             每条 Codex rollout 一行，按最近一次调用倒序；所有读数只包含窗口内的调用。Codex 日志只保留用量记录，没有消息正文。
           </p>
 
+          {availableTags.length > 0 ? (
+            <div className={styles.tagFilter} data-probe="codex-tag-filter">
+              <label className={styles.tagFilterLabel} htmlFor="codex-tag-filter-select">
+                标签
+              </label>
+              <select
+                id="codex-tag-filter-select"
+                className={styles.tagFilterSelect}
+                aria-label="按标签筛选 Codex 会话"
+                data-probe="codex-tag-filter-select"
+                value={tagFilter}
+                onChange={(event) => setTagFilter(event.target.value)}
+              >
+                <option value="">全部标签</option>
+                {tagOptions.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           {error ? (
             <ErrorState
               title="没能读取 Codex 会话"
@@ -447,10 +890,24 @@ export function CodexSessionsPanel({
             />
           ) : null}
 
-          {sessions.length > 0 ? (
+          {!error && !scanning && sessions.length > 0 && filteredSessions.length === 0 ? (
+            <EmptyState
+              title="没有带该标签的 Codex 会话"
+              description={`当前窗口里没有带「${tagFilter}」标签的 Codex 会话。`}
+              action={
+                <Button type="button" variant="secondary" onClick={() => setTagFilter("")}>
+                  清除筛选
+                </Button>
+              }
+            />
+          ) : null}
+
+          {filteredSessions.length > 0 ? (
             <ul className={styles.list} data-probe="codex-sessions-list">
-              {sessions.map((summary, index) => {
+              {filteredSessions.map((summary, index) => {
                 const open = openSummary?.path === summary.path;
+                const note = notesByPath[summary.path];
+                const showNote = note !== undefined && (note.tags.length > 0 || note.note !== "");
                 // id 只用序号：rollout 路径不进入 DOM（隐私边界，哪怕是属性）。
                 const detailId = `codex-session-detail-${index}`;
                 const label = rowLabelOf(summary);
@@ -472,7 +929,10 @@ export function CodexSessionsPanel({
                       onKeyDown={(event) => handleRowKeyDown(event, summary)}
                     >
                       <span className={styles.rowProject}>
-                        {summary.projectLabel}
+                        <span className={styles.rowProjectName}>
+                          {summary.projectLabel}
+                        </span>
+                        {showNote ? <NoteHint note={note} /> : null}
                       </span>
                       <span className={styles.rowDetails}>
                         <span
@@ -508,7 +968,7 @@ export function CodexSessionsPanel({
           ) : null}
 
           <p className={styles.footnote}>
-            只读视图：不提供打开会话分析、导出或任何写操作；cwd 只显示末段。扫描按文件修改时间收窄到窗口内，读不动的单个 rollout 会被跳过。
+            只读视图：不提供打开会话分析或导出，也不写回 Codex 日志；备注与标签只存在本机 localStorage。cwd 只显示末段。扫描按文件修改时间收窄到窗口内，读不动的单个 rollout 会被跳过。
           </p>
         </div>
       </Panel>

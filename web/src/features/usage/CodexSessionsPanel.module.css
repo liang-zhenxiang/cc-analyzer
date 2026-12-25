@@ -98,16 +98,81 @@
   border-bottom-left-radius: 0;
 }
 
-/* 项目名收窄到省略号；完整名在可访问名与 title 里。 */
+/* 项目名收窄到省略号；完整名在可访问名与 title 里。
+   项目名与行内备注指示并排：指示不新增 grid 行，也不撑高行。 */
 .rowProject {
+  display: flex;
   overflow: hidden;
   min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
   color: var(--text);
   font-size: var(--fs-base);
   line-height: var(--lh-base);
   font-weight: 600;
+}
+
+.rowProjectName {
+  overflow: hidden;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 行内备注 / 标签指示（Issue #541）：与 Claude 会话列表同款——最多两枚标签
+   （超过时保留首枚 + 准确余数 +N）与「有备注」小标记，高度取 --lh-xs。
+   指示最多占项目列 68%，完整内容在 title，不显示路径。 */
+.noteHint {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 68%;
+  align-items: center;
+  gap: var(--sp-05);
+  overflow: hidden;
+}
+
+.noteTag,
+.noteMore {
+  display: inline-block;
+  flex: none;
+  min-width: 0;
+  height: var(--lh-xs);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: calc(var(--lh-xs) - 2px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.noteTag {
+  max-width: 5em;
+}
+
+.noteMore {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.noteMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--text-tertiary);
+}
+
+.noteMark svg {
+  width: 100%;
+  height: 100%;
 }
 
 .rowDetails {
@@ -325,6 +390,261 @@
   line-height: var(--lh-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 按标签筛选（Issue #541）：只在窗口内会话出现过标签时渲染。
+   native select 自带键盘与读屏语义，风格与 Claude 会话列表的标签下拉一致。 */
+.tagFilter {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.tagFilterLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.tagFilterSelect {
+  height: var(--control-h);
+  min-width: 0;
+  max-width: 200px;
+  flex: 0 1 auto;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  text-overflow: ellipsis;
+}
+
+.tagFilterSelect:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 备注与标签编辑区（Issue #541）：内联在展开详情里，不套浮层。
+   输入面用 --bg-subtle（详情底是 --bg-inset），与上方隐私说明同一套台阶。 */
+.notes {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+.notesView {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.notesTags {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.notesTag {
+  display: inline-flex;
+  align-items: center;
+  height: var(--lh-xs);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.notesText {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notesEmpty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.notesActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.notesAction {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.notesEditor {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.notesField {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-05);
+}
+
+.notesLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.noteInput {
+  width: 100%;
+  min-width: 0;
+  min-height: calc(var(--control-h) * 3);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  resize: vertical;
+}
+
+.noteInput::placeholder {
+  color: var(--text-tertiary);
+}
+
+.noteInput:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.counter {
+  align-self: flex-end;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-xs);
+}
+
+.counterOver {
+  align-self: flex-end;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--lh-xs);
+}
+
+.tagEditor {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+}
+
+.tagEditor:focus-within {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-05);
+  height: var(--lh-xs);
+  padding: 0 var(--sp-05) 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chipRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chipRemove:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.chipRemove:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: calc(-1 * var(--focus-ring-inset));
+}
+
+.tagInput {
+  min-width: 80px;
+  flex: 1 1 120px;
+  height: var(--control-h-sm);
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.tagInput::placeholder {
+  color: var(--text-tertiary);
+}
+
+.tagInput:focus-visible {
+  outline: none;
+}
+
+.notesHint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.notesError {
+  color: var(--danger);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }
 
 /* 90 天窗口里可能跨年：日期带年，表格宽了在容器内部横向滚动。 */
