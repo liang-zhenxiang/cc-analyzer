@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionList } from "./SessionList";
 import type { SessionMeta } from "./metadataCache";
@@ -1367,4 +1367,294 @@ test("行内指示：最多 2 枚标签 + +N 与「有备注」标记，完整�
 test("没有备注与标签时行内不渲染任何指示", () => {
   renderList();
   expect(document.querySelector('[data-probe="session-note-hint"]')).toBeNull();
+});
+
+/* ---------- Issue #547：会话列表键盘导航 ---------- */
+
+function focusElement(element: HTMLElement) {
+  act(() => element.focus());
+}
+
+test("↑↓ 在会话间移动焦点并在边界钳住，不改变选中会话", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  renderList(onSelect);
+
+  // 时间线默认按最近时间降序：project-b（mtime 200）在 project-a（100）之前。
+  const first = screen.getByRole("button", { name: /project-b/ });
+  const second = screen.getByRole("button", { name: /project-a/ });
+  focusElement(first);
+
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+  await user.keyboard("{ArrowUp}");
+  expect(first).toHaveFocus();
+  await user.keyboard("{ArrowUp}");
+  expect(first).toHaveFocus();
+
+  // 移动焦点不是打开会话，也不改选中态。
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(first).toHaveAttribute("aria-current", "false");
+  expect(second).toHaveAttribute("aria-current", "false");
+});
+
+test("Home / End 跳到第一个 / 最后一个会话", async () => {
+  const user = userEvent.setup();
+  renderList();
+  const first = screen.getByRole("button", { name: /project-b/ });
+  const second = screen.getByRole("button", { name: /project-a/ });
+  focusElement(first);
+
+  await user.keyboard("{End}");
+  expect(second).toHaveFocus();
+  await user.keyboard("{Home}");
+  expect(first).toHaveFocus();
+});
+
+test("Enter 打开当前焦点会话", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  renderList(onSelect);
+  const first = screen.getByRole("button", { name: /project-b/ });
+  const second = screen.getByRole("button", { name: /project-a/ });
+  focusElement(first);
+
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+  expect(onSelect).not.toHaveBeenCalled();
+
+  await user.keyboard("{Enter}");
+  expect(onSelect).toHaveBeenCalledTimes(1);
+  expect(onSelect).toHaveBeenCalledWith(sessions[0]);
+});
+
+test("Esc 清空搜索并回到搜索框；搜索为空时只聚焦搜索框", async () => {
+  const user = userEvent.setup();
+  renderList();
+  const search = screen.getByRole("textbox", { name: "搜索会话" });
+
+  await user.type(search, "project-a");
+  expect(screen.queryByRole("button", { name: /project-b/ })).toBeNull();
+  focusElement(screen.getByRole("button", { name: /project-a/ }));
+
+  // 行上 Esc：有搜索词 → 清空并把焦点还给搜索框。
+  await user.keyboard("{Escape}");
+  expect(search).toHaveValue("");
+  expect(search).toHaveFocus();
+  expect(screen.getByRole("button", { name: /project-b/ })).toBeInTheDocument();
+
+  // 行上 Esc（搜索为空）：只把焦点移到搜索框，搜索仍为空。
+  focusElement(screen.getByRole("button", { name: /project-b/ }));
+  await user.keyboard("{Escape}");
+  expect(search).toHaveFocus();
+  expect(search).toHaveValue("");
+
+  // 搜索框内空搜索 Esc：不处理，焦点留在搜索框，留给全局 Esc。
+  await user.keyboard("{Escape}");
+  expect(search).toHaveFocus();
+});
+
+test("列表与搜索框里处理 Esc 时阻止事件继续冒泡，空搜索 Esc 不拦全局", async () => {
+  const user = userEvent.setup();
+  const windowKeys = vi.fn();
+  window.addEventListener("keydown", windowKeys);
+  try {
+    renderList();
+    const search = screen.getByRole("textbox", { name: "搜索会话" });
+    await user.type(search, "project-a");
+    focusElement(screen.getByRole("button", { name: /project-a/ }));
+
+    windowKeys.mockClear();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(windowKeys).not.toHaveBeenCalled();
+
+    await user.type(search, "project-a");
+    windowKeys.mockClear();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(windowKeys).not.toHaveBeenCalled();
+
+    // 空搜索再按 Esc：不拦，事件继续冒泡到 window（AppShell 用它退出大屏）。
+    await user.keyboard("{Escape}");
+    expect(windowKeys).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("keydown", windowKeys);
+  }
+});
+
+test("搜索框内 ↓ 进入首个会话、↑ 进入末个会话，保持搜索词不变", async () => {
+  const user = userEvent.setup();
+  const first = renderList();
+  const search = screen.getByRole("textbox", { name: "搜索会话" });
+  await user.type(search, "project");
+  expect(search).toHaveValue("project");
+
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("button", { name: /project-b/ })).toHaveFocus();
+  expect(search).toHaveValue("project");
+  first.unmount();
+
+  renderList();
+  const searchAgain = screen.getByRole("textbox", { name: "搜索会话" });
+  await user.type(searchAgain, "project");
+  await user.keyboard("{ArrowUp}");
+  expect(screen.getByRole("button", { name: /project-a/ })).toHaveFocus();
+  expect(searchAgain).toHaveValue("project");
+});
+
+test("搜索框内 ↓/↑ 从当前焦点会话继续移动并钳住；列表为空时不处理", async () => {
+  const user = userEvent.setup();
+  renderList();
+  const search = screen.getByRole("textbox", { name: "搜索会话" });
+  const first = screen.getByRole("button", { name: /project-b/ });
+  const second = screen.getByRole("button", { name: /project-a/ });
+
+  // 先在列表里聚焦第一个会话，再回到搜索框：↓ 继续到下一个。
+  focusElement(first);
+  focusElement(search);
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+
+  // 已在最后一个：↓ 钳在最后一个（焦点进入列表）。
+  focusElement(search);
+  await user.keyboard("{ArrowDown}");
+  expect(second).toHaveFocus();
+
+  // 已在第二个：↑ 回到上一个。
+  focusElement(search);
+  await user.keyboard("{ArrowUp}");
+  expect(first).toHaveFocus();
+
+  // 已在第一个：↑ 钳在第一个。
+  focusElement(search);
+  await user.keyboard("{ArrowUp}");
+  expect(first).toHaveFocus();
+
+  // 筛选到空列表：↑↓ 不处理，焦点留在搜索框。
+  focusElement(search);
+  await user.type(search, "no-such-session");
+  expect(screen.queryByRole("button", { name: /project-/ })).toBeNull();
+  await user.keyboard("{ArrowDown}");
+  expect(search).toHaveFocus();
+  await user.keyboard("{ArrowUp}");
+  expect(search).toHaveFocus();
+});
+
+test("重新筛选后焦点会话消失时清掉焦点记录，不落到不存在的行", async () => {
+  const user = userEvent.setup();
+  renderList();
+  const search = screen.getByRole("textbox", { name: "搜索会话" });
+  const first = screen.getByRole("button", { name: /project-b/ });
+  const second = screen.getByRole("button", { name: /project-a/ });
+
+  focusElement(second);
+  expect(second).toHaveFocus();
+
+  // 只剩 project-b：焦点会话 project-a 被滤掉，记录清空，焦点在搜索框。
+  focusElement(search);
+  await user.type(search, "project-b");
+  expect(screen.queryByRole("button", { name: /project-a/ })).toBeNull();
+  expect(search).toHaveFocus();
+  expect(document.activeElement).not.toBe(second);
+
+  // 清空搜索后两个都回来：↓ 应从第一个开始，而不是从已消失的 project-a 继续。
+  await user.clear(search);
+  await user.keyboard("{ArrowDown}");
+  expect(first).toHaveFocus();
+});
+
+test("不抢输入框与下拉框的按键：搜索框正常输入，排序下拉上 ↓ 不移动会话焦点", async () => {
+  const user = userEvent.setup();
+  renderList();
+  const search = screen.getByRole("textbox", { name: "搜索会话" });
+
+  await user.type(search, "a/b 123");
+  expect(search).toHaveValue("a/b 123");
+  expect(search).toHaveFocus();
+
+  // Shift+↓ 是输入框里的选区操作，不接管。
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+  expect(search).toHaveFocus();
+
+  await user.clear(search);
+  const sort = screen.getByRole("combobox", { name: "排序" });
+  focusElement(sort);
+  await user.keyboard("{ArrowDown}");
+  expect(sort).toHaveFocus();
+  expect(screen.getByRole("button", { name: /project-b/ })).not.toHaveFocus();
+});
+
+test("行内出血点徽章与置顶按钮：Enter 触发按钮本身，↑↓ 仍能在会话间移动", async () => {
+  const user = userEvent.setup();
+  const onOpenBleed = vi.fn();
+  const onSelect = vi.fn();
+  const list = [
+    bleedSession("/repo/a.jsonl", "会话 A", 1),
+    bleedSession("/repo/b.jsonl", "会话 B", 2)
+  ];
+  const counts = new Map([
+    ["/repo/a.jsonl", 2],
+    ["/repo/b.jsonl", 1]
+  ]);
+  renderWithBleed(list, counts, onOpenBleed, onSelect);
+
+  // 第一行是会话 B（mtime 更大）。
+  const badges = screen.getAllByRole("button", { name: /打开出血点标签/ });
+  expect(badges).toHaveLength(2);
+  focusElement(badges[0]);
+  await user.keyboard("{Enter}");
+  expect(onOpenBleed).toHaveBeenCalledTimes(1);
+  expect(onOpenBleed.mock.calls[0][0].path).toBe("/repo/b.jsonl");
+  expect(onSelect).not.toHaveBeenCalled();
+
+  // 焦点在行内按钮上时 ↓ 仍移动到下一个会话行。
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("button", { name: /会话 A/ })).toHaveFocus();
+
+  // 图钉按钮：Enter 触发置顶，不打开会话；↑↓ 同样能移动。
+  const pins = screen.getAllByRole("button", { name: "置顶会话" });
+  focusElement(pins[0]);
+  await user.keyboard("{ArrowDown}");
+  expect(screen.getByRole("button", { name: /会话 A/ })).toHaveFocus();
+
+  focusElement(screen.getAllByRole("button", { name: "置顶会话" })[0]);
+  await user.keyboard("{Enter}");
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(screen.getAllByRole("button", { name: "取消置顶" })[0]).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+});
+
+test("虚拟滚动跨屏：End / Home 滚动列表并把焦点放到窗口外的会话行", async () => {
+  const user = userEvent.setup();
+  const { container } = render(
+    <SessionList
+      sessions={manySessions(400)}
+      selected={null}
+      loading={false}
+      error={null}
+      onSelect={() => undefined}
+      onRefresh={() => undefined}
+    />
+  );
+  const scroller = container.querySelector<HTMLElement>(`.${styles.groups}`)!;
+  // 最新在前：会话 399 在首屏，最旧的会话 0 不在初始窗口里。
+  expect(screen.queryByRole("button", { name: /会话 0/ })).toBeNull();
+  focusElement(screen.getByRole("button", { name: /会话 399/ }));
+
+  await user.keyboard("{End}");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /会话 0/ })).toHaveFocus()
+  );
+  expect(scroller.scrollTop).toBeGreaterThan(0);
+
+  await user.keyboard("{Home}");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: /会话 399/ })).toHaveFocus()
+  );
+  expect(scroller.scrollTop).toBe(0);
 });

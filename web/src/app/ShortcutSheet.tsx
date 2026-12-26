@@ -21,7 +21,7 @@ export type ShortcutGroup = {
 
 /**
  * 全部键位**逐条从代码核实**过（2026-10-27，分支 `feat/v033-batch-ten-3`；
- * Issue #527 补入 ⌘1/2/3 切页与 `/` 聚焦搜索框）。
+ * Issue #527 补入 ⌘1/2/3 切页与 `/` 聚焦搜索框；Issue #547 补入会话列表组）。
  *
  * 这张表是唯一来源：界面、单测快照、设计规格 §7.2 都读它。仓库里**没有**
  * `j`/`k` 导航，也没有裸数字键——数字键只以 ⌘1 / ⌘2 / ⌘3 的修饰键组合出现
@@ -59,6 +59,36 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["Enter"], description: "打开当前行", source: "useRowNavigation.ts:32" },
       { keys: ["Space"], description: "展开 / 收起当前行", source: "useRowNavigation.ts:32" },
       { keys: ["Esc"], description: "收起已展开的行", source: "ChangedFilesView.tsx:121" }
+    ]
+  },
+  {
+    title: "会话列表",
+    rows: [
+      {
+        keys: ["↑", "↓"],
+        description: "上一个 / 下一个会话",
+        source: "SessionList.tsx:657"
+      },
+      {
+        keys: ["Home", "End"],
+        description: "第一个 / 最后一个会话",
+        source: "SessionList.tsx:659"
+      },
+      {
+        keys: ["Enter"],
+        description: "打开当前焦点会话",
+        source: "SessionList.tsx:965"
+      },
+      {
+        keys: ["Esc"],
+        description: "清空搜索并聚焦搜索框；搜索为空时只聚焦搜索框（搜索框内空搜索不拦全局 Esc）",
+        source: "SessionList.tsx:642"
+      },
+      {
+        keys: ["↑", "↓"],
+        description: "搜索框内：↓ 进入首个 / 下一个会话，↑ 进入末个 / 上一个会话（两端钳住）",
+        source: "SessionList.tsx:597"
+      }
     ]
   },
   {
