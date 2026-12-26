@@ -1,4 +1,5 @@
-import { test, expect } from "./fixtures";
+import { test, expect, errorScenario } from "./fixtures";
+import { sessionItems } from "./selectors";
 import type { Page } from "@playwright/test";
 
 /**
@@ -13,6 +14,11 @@ import type { Page } from "@playwright/test";
  */
 async function openCommandPalette(page: Page) {
   await page.goto("/");
+  return showCommandPalette(page);
+}
+
+/** 在当前页面唤起命令面板（不重新加载；用于连续开合与执行后复查）。 */
+async function showCommandPalette(page: Page) {
   const dialog = page.getByRole("dialog", { name: "命令面板" });
   await expect(async () => {
     await page.keyboard.press("Meta+K");
@@ -96,6 +102,105 @@ test.describe("命令面板（F9）", () => {
     }));
     expect(list.overflowY).toBe("auto");
     expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+  });
+
+  test("保存的搜索：执行后打开全局搜索并预填 query", async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem(
+        "cca-saved-searches",
+        JSON.stringify([{ name: "构建排查", query: "分析解析器", addedAt: 1 }])
+      );
+    });
+    const dialog = await openCommandPalette(page);
+    await page.keyboard.type("保存的搜索");
+    const option = dialog.getByRole("option").first();
+    await expect(option).toContainText("保存的搜索：构建排查");
+    await expect(option).toContainText("分析解析器");
+
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("dialog", { name: "全局搜索" })).toBeVisible();
+    const input = page.getByLabel("搜索会话记录");
+    await expect(input).toHaveValue("分析解析器");
+    await expect(input).toBeFocused();
+  });
+
+  test("最近会话：打开会话后空输入见「最近」分组第一条，Enter 回到该会话", async ({ page }) => {
+    await page.goto("/");
+    const rows = sessionItems(page);
+    await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+    const title = ((await rows.first().locator("strong").first().textContent()) ?? "").trim();
+    expect(title.length).toBeGreaterThan(0);
+
+    await rows.first().click();
+    await expect(page.getByLabel("会话图状态")).toContainText("会话图已加载", {
+      timeout: 15_000
+    });
+
+    // 先离开分析页，才能证明 Enter 真的切回并重新打开该会话。
+    await page.getByRole("tab", { name: "用量总览" }).click();
+    await expect(page.getByRole("region", { name: "用量总览" })).toBeVisible({ timeout: 15_000 });
+
+    const dialog = await showCommandPalette(page);
+    await expect(dialog.locator('[data-probe="palette-group"][data-group="最近"]')).toBeVisible();
+    const first = dialog.getByRole("option").first();
+    await expect(first).toContainText(title);
+    // 路径不进 DOM：最近会话只展示标题与项目显示名。
+    await expect(dialog).not.toContainText("/Users/");
+    await expect(dialog).not.toContainText(".claude/projects");
+
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("tab", { name: "会话分析", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(page.getByLabel("会话图状态")).toContainText("会话图已加载", {
+      timeout: 15_000
+    });
+  });
+
+  test("执行过的命令下次打开排在最前", async ({ page }) => {
+    const dialog = await openCommandPalette(page);
+    await page.keyboard.type("用量总览");
+    await expect(dialog.getByRole("option").first()).toContainText("用量总览");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("tab", { name: "用量总览" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+
+    const reopened = await showCommandPalette(page);
+    await expect(page.getByLabel("搜索命令")).toHaveValue("");
+    const first = reopened.getByRole("option").first();
+    await expect(first).toContainText("用量总览");
+    await expect(first).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+test.describe("命令面板 · 用量子视图直达", () => {
+  test.use({ scenario: errorScenario() });
+
+  test("⌘K 搜「错误」执行「用量：错误」直接切到错误视图", async ({ page }) => {
+    const dialog = await openCommandPalette(page);
+    await page.keyboard.type("错误");
+    const first = dialog.getByRole("option").first();
+    await expect(first).toContainText("用量：错误");
+    await expect(first).not.toHaveAttribute("aria-disabled", "true");
+
+    await page.keyboard.press("Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("tab", { name: "用量总览" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(page.getByRole("tab", { name: "错误", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(page.getByLabel("跨会话错误分析")).toBeVisible({ timeout: 15_000 });
+    expect(await page.evaluate(() => localStorage.getItem("cca-usage-view"))).toBe("errors");
   });
 });
 

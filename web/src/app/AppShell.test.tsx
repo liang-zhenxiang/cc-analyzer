@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { AppShell } from "./AppShell";
 import { resetKioskForTest } from "./KioskMode";
 import { resetFontScaleForTest } from "../features/settings/fontScale";
+import { RECENT_SESSIONS_STORAGE_KEY } from "../features/sessions/recentSessions";
+import { SAVED_SEARCHES_KEY } from "../features/search/savedSearches";
 import type { Bridges } from "../api/types";
 
 beforeEach(() => {
@@ -707,3 +709,107 @@ test(
   },
   45_000
 );
+
+test(
+  "命令面板「最近」会话：空查询置顶、路径不进 DOM，Enter 切回分析页并打开会话",
+  async () => {
+    const user = userEvent.setup();
+    const sessionPath = "/home/tester/.claude/projects/-repo-demo/session.jsonl";
+    window.localStorage.setItem(
+      RECENT_SESSIONS_STORAGE_KEY,
+      JSON.stringify({
+        entries: [
+          {
+            path: sessionPath,
+            title: "最近打开的会话",
+            projectLabel: "repo-demo",
+            openedAt: Date.now()
+          }
+        ]
+      })
+    );
+    render(<AppShell bridges={bridges} />);
+    await screen.findByRole("complementary", { name: "会话列表" }, { timeout: 30_000 });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = screen.getByRole("dialog", { name: "命令面板" });
+    const options = within(palette).getAllByRole("option");
+    expect(options[0]).toHaveTextContent("最近打开的会话");
+    expect(options[0]).toHaveTextContent("repo-demo");
+    expect(
+      palette.querySelector('[data-probe="palette-group"][data-group="最近"]')
+    ).not.toBeNull();
+    // path 只作打开参数，绝不渲染进 DOM。
+    expect(palette.textContent).not.toContain(sessionPath);
+    expect(palette.textContent).not.toContain(".claude/projects");
+
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog", { name: "命令面板" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "会话分析", selected: true })).toBeInTheDocument();
+    await waitFor(
+      () =>
+        expect(screen.getByRole("status", { name: "会话图状态" })).toHaveTextContent(
+          "会话图已加载"
+        ),
+      { timeout: 15_000 }
+    );
+  },
+  45_000
+);
+
+test(
+  "命令面板「用量：错误」直达错误子视图",
+  async () => {
+    const user = userEvent.setup();
+    render(<AppShell bridges={bridges} />);
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    await user.type(screen.getByLabelText("搜索命令"), "错误");
+    const palette = screen.getByRole("dialog", { name: "命令面板" });
+    const first = within(palette).getAllByRole("option")[0];
+    expect(first).toHaveTextContent("用量：错误");
+    expect(first).not.toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+
+    expect(screen.getByRole("tab", { name: "用量总览", selected: true })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
+    ).toBeInTheDocument();
+    await waitFor(
+      () =>
+        expect(screen.getByRole("tab", { name: "错误" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        ),
+      { timeout: 15_000 }
+    );
+    expect(
+      await screen.findByRole("region", { name: "跨会话错误分析" }, { timeout: 15_000 })
+    ).toBeInTheDocument();
+    expect(localStorage.getItem("cca-usage-view")).toBe("errors");
+  },
+  45_000
+);
+
+test("命令面板「保存的搜索」执行后打开全局搜索并预填 query", async () => {
+  const user = userEvent.setup();
+  window.localStorage.setItem(
+    SAVED_SEARCHES_KEY,
+    JSON.stringify([{ name: "构建排查", query: "构建失败", addedAt: 1 }])
+  );
+  render(<AppShell bridges={bridges} />);
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  await user.type(screen.getByLabelText("搜索命令"), "保存的搜索");
+  const palette = screen.getByRole("dialog", { name: "命令面板" });
+  const first = within(palette).getAllByRole("option")[0];
+  expect(first).toHaveTextContent("保存的搜索：构建排查");
+  expect(first).toHaveTextContent("构建失败");
+  await user.keyboard("{Enter}");
+
+  expect(screen.queryByRole("dialog", { name: "命令面板" })).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "全局搜索" })).toBeInTheDocument();
+  const input = screen.getByLabelText("搜索会话记录");
+  await waitFor(() => expect(input).toHaveValue("构建失败"));
+  expect(input).toHaveFocus();
+});

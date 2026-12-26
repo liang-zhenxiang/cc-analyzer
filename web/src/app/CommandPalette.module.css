@@ -71,12 +71,27 @@
   overflow: auto;
 }
 
+/* 分组小标题：相邻项 group 变化时出现，把「最近 / 搜索 / 视图 / 用量 / 外观 / 动作」
+   分段。不进 option 计数，也不接受高亮——它只是读屏与视觉上的路标。 */
+.groupHeader {
+  padding: var(--sp-2) var(--sp-2) var(--sp-05);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  list-style: none;
+}
+
+.groupHeader:first-child {
+  padding-top: var(--sp-1);
+}
+
 .item {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "title shortcut"
-    "detail group";
+    "detail detail";
   column-gap: var(--sp-3);
   row-gap: var(--sp-05);
   align-items: baseline;
@@ -105,10 +120,15 @@
 
 .title {
   grid-area: title;
+  min-width: 0;
   color: var(--text);
   font-size: var(--fs-base);
   font-weight: 500;
   line-height: var(--lh-base);
+  /* 会话标题 / 保存的搜索名可能很长：单行省略，完整文本留在 title 上。 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .item[aria-selected="true"] .title {
@@ -122,6 +142,7 @@
 
 .detail {
   grid-area: detail;
+  min-width: 0;
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
@@ -129,14 +150,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.group {
-  grid-area: group;
-  justify-self: end;
-  color: var(--text-tertiary);
-  font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
 }
 
 .key {

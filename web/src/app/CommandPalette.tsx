@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent
+} from "react";
 import { Icon } from "../components/Icon";
 import {
   filterCommands,
@@ -7,6 +14,7 @@ import {
   stepHighlight,
   type CommandAction
 } from "./commandRegistry";
+import { loadRecentCommands, recordRecentCommand } from "./commandUsage";
 import styles from "./CommandPalette.module.css";
 
 const LIST_ID = "command-palette-list";
@@ -34,7 +42,14 @@ export function CommandPalette({
   const [highlighted, setHighlighted] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const results = useMemo(() => filterCommands(actions, query), [actions, query]);
+  // 最近使用过的命令只在每次打开时读一次（Issue #549）：执行后关闭面板，
+  // 下次打开自然读到新记录；打开期间不随查询反复读存储。
+  const recentIds = useMemo(() => (open ? loadRecentCommands() : []), [open]);
+
+  const results = useMemo(
+    () => filterCommands(actions, query, recentIds),
+    [actions, query, recentIds]
+  );
 
   // 每次打开都回到「空查询 + 第一条可用命令」：面板是随时要用的过路工具，
   // 记住上一次的查询只会让下一次多按几下退格。
@@ -77,6 +92,8 @@ export function CommandPalette({
 
   const run = (action: CommandAction) => {
     if (!isRunnable(action)) return;
+    // 先记账再关面板：下次打开时这条命令会排到前面（Issue #549）。
+    recordRecentCommand(action.id);
     onClose();
     // 先关面板再执行：动作可能切标签、开另一层浮层，晚一步关会盖住它的标题。
     action.run?.();
@@ -130,33 +147,51 @@ export function CommandPalette({
           <p className={styles.empty}>没有匹配的命令</p>
         ) : (
           <ul className={styles.list} id={LIST_ID} role="listbox" aria-label="命令">
-            {results.map((action, index) => (
-              <li
-                key={action.id}
-                id={optionId(action)}
-                role="option"
-                aria-selected={index === highlighted}
-                aria-disabled={action.disabled ? true : undefined}
-                className={styles.item}
-                data-probe="palette-item"
-                data-command={action.id}
-                // 只移动鼠标不改选择：真正的意图是点击，悬停抢走高亮会让键盘用户失焦。
-                onMouseMove={() => {
-                  if (action.disabled) return;
-                  setHighlighted(index);
-                }}
-                onClick={() => run(action)}
-              >
-                <span className={styles.title}>{action.title}</span>
-                {action.shortcut ? <kbd className={styles.key}>{action.shortcut}</kbd> : null}
-                <span className={styles.detail}>
-                  {action.disabled ? "不可用" : null}
-                  {action.disabled && action.detail ? " · " : null}
-                  {action.detail}
-                </span>
-                <span className={styles.group}>{action.group}</span>
-              </li>
-            ))}
+            {results.map((action, index) => {
+              // 相邻项的 group 变化时插一条分组小标题：空查询按注册分组读，
+              // 有查询时也标出每条结果属于哪一组。标题是 presentation，不参与
+              // option 计数与高亮索引（index 始终是 results 的下标）。
+              const showGroup = index === 0 || results[index - 1].group !== action.group;
+              return (
+                <Fragment key={action.id}>
+                  {showGroup ? (
+                    <li
+                      role="presentation"
+                      className={styles.groupHeader}
+                      data-probe="palette-group"
+                      data-group={action.group}
+                    >
+                      {action.group}
+                    </li>
+                  ) : null}
+                  <li
+                    id={optionId(action)}
+                    role="option"
+                    aria-selected={index === highlighted}
+                    aria-disabled={action.disabled ? true : undefined}
+                    className={styles.item}
+                    data-probe="palette-item"
+                    data-command={action.id}
+                    // 只移动鼠标不改选择：真正的意图是点击，悬停抢走高亮会让键盘用户失焦。
+                    onMouseMove={() => {
+                      if (action.disabled) return;
+                      setHighlighted(index);
+                    }}
+                    onClick={() => run(action)}
+                  >
+                    <span className={styles.title} title={action.title}>
+                      {action.title}
+                    </span>
+                    {action.shortcut ? <kbd className={styles.key}>{action.shortcut}</kbd> : null}
+                    <span className={styles.detail}>
+                      {action.disabled ? "不可用" : null}
+                      {action.disabled && action.detail ? " · " : null}
+                      {action.detail}
+                    </span>
+                  </li>
+                </Fragment>
+              );
+            })}
           </ul>
         )}
 
