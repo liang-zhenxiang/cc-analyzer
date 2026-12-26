@@ -3,6 +3,10 @@ import { ThemeProvider, useTheme } from "./ThemeProvider";
 import { CommandPalette } from "./CommandPalette";
 import { ShortcutSheet } from "./ShortcutSheet";
 import type { CommandAction } from "./commandRegistry";
+import type { UsageView } from "../features/usage/UsageOverviewPage";
+import { loadRecentSessions } from "../features/sessions/recentSessions";
+import { loadSavedSearches, type SavedSearch } from "../features/search/savedSearches";
+import { formatRelativeTime } from "../lib/format";
 import { KioskRoot, getKiosk, setKiosk, useKiosk } from "./KioskMode";
 import { parseContrast, setContrast, useContrast } from "../features/settings/contrast";
 import { NotificationProvider, useNotifications } from "./NotificationProvider";
@@ -119,16 +123,54 @@ function ThemeToggle() {
  * 它必须是**子组件**：主题、对比度、大屏三个 hook 都要求 Provider 在场，
  * 而 Provider 是在 `AppShell` 的 return 里才包上去的。
  *
- * 拿不到的动作（用量档内切档、导出快照、归档仓库）留在表里标 `disabled`：
+ * 拿不到的动作（导出快照、归档仓库）留在表里标 `disabled`：
  * 面板如实说「不可用」，比把不存在的能力藏起来或假造一个入口都诚实。
+ * 用量子视图已可通过命令直达（Issue #549），不再留占位。
  */
+
+/** 用量子视图直达命令的展示文案与别名；Record 保证 8 档一个不漏。 */
+const USAGE_VIEW_COMMANDS: Record<UsageView, { label: string; keywords: string }> = {
+  usage: { label: "用量", keywords: "usage overview dashboard 用量 总览 仪表盘 成本 读数" },
+  compare: { label: "对照", keywords: "compare comparison 对照 对比 比较" },
+  milestones: { label: "里程碑", keywords: "milestones 里程碑 第一次 最大值" },
+  errors: { label: "错误", keywords: "errors error 错误 失败 报错" },
+  annual: { label: "年报", keywords: "annual yearly report 年报 年度 按年" },
+  lab: { label: "实验室", keywords: "lab laboratory 实验室 指纹 热力 流向 擂台" },
+  chronicle: { label: "故事", keywords: "chronicle story 故事 叙事" },
+  memory: { label: "项目", keywords: "memory project 项目 记忆 项目记忆" }
+};
+
+const USAGE_VIEW_ORDER: readonly UsageView[] = [
+  "usage",
+  "compare",
+  "milestones",
+  "errors",
+  "annual",
+  "lab",
+  "chronicle",
+  "memory"
+];
+
+/** 读取保存的搜索：Node / 无 localStorage 环境返回空，坏存储由 loader 兜底。 */
+function loadSavedSearchesSafe(): SavedSearch[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    return loadSavedSearches(localStorage);
+  } catch {
+    return [];
+  }
+}
+
 function CommandPaletteHost({
   open,
   onClose,
   onNavigate,
   onOpenSearch,
   onOpenSettings,
-  onOpenShortcuts
+  onOpenShortcuts,
+  onOpenRecentSession,
+  onOpenUsageView,
+  onOpenSavedSearch
 }: {
   open: boolean;
   onClose: () => void;
@@ -136,6 +178,9 @@ function CommandPaletteHost({
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  onOpenRecentSession: (path: string) => void;
+  onOpenUsageView: (view: UsageView) => void;
+  onOpenSavedSearch: (query: string) => void;
 }) {
   const { theme, setTheme } = useTheme();
   const contrast = useContrast();
@@ -152,7 +197,49 @@ function CommandPaletteHost({
           : "light"
       );
 
+    // 最近会话与保存的搜索只在打开时读一次（Issue #549）：命令面板关闭期间
+    // 它们可能被别处改写，打开这一拍读到最新值即可。
+    const recentSessions = open ? loadRecentSessions() : [];
+    const savedSearches = open ? loadSavedSearchesSafe() : [];
+
+    const recentActions: CommandAction[] = recentSessions.map((entry, index) => {
+      const project = entry.projectLabel || "未知项目";
+      const relative = formatRelativeTime(entry.openedAt);
+      return {
+        // 稳定、DOM-safe 的 id：path 只作为打开参数，绝不进入 DOM。
+        id: `recent-session-${index}`,
+        title: entry.title || "未命名会话",
+        group: "最近",
+        detail: `${project} · ${relative === "-" ? "最近打开" : relative}`,
+        run: () => onOpenRecentSession(entry.path)
+      };
+    });
+
+    const savedSearchActions: CommandAction[] = savedSearches.map((item, index) => ({
+      id: `saved-search-${index}`,
+      title: `保存的搜索：${item.name}`,
+      group: "搜索",
+      // detail 不参与匹配，query 必须进 keywords 才能被搜到。
+      keywords: `${item.query} saved search 保存的搜索`,
+      detail: item.query,
+      run: () => onOpenSavedSearch(item.query)
+    }));
+
+    const usageViewActions: CommandAction[] = USAGE_VIEW_ORDER.map((view) => {
+      const meta = USAGE_VIEW_COMMANDS[view];
+      return {
+        id: `usage-view-${view}`,
+        title: `用量：${meta.label}`,
+        group: "用量",
+        keywords: meta.keywords,
+        detail: `切到用量总览的「${meta.label}」视图`,
+        run: () => onOpenUsageView(view)
+      };
+    });
+
     return [
+      ...recentActions,
+      ...savedSearchActions,
       {
         id: "nav-analyzer",
         title: "会话分析",
@@ -197,30 +284,7 @@ function CommandPaletteHost({
         keywords: "settings preferences 偏好",
         run: onOpenSettings
       },
-      {
-        id: "usage-tab-usage",
-        title: "用量：切到用量档",
-        group: "用量",
-        keywords: "usage",
-        disabled: true,
-        detail: "需在「用量总览」内切换"
-      },
-      {
-        id: "usage-tab-milestones",
-        title: "用量：切到里程碑",
-        group: "用量",
-        keywords: "milestones 里程碑",
-        disabled: true,
-        detail: "需在「用量总览」内切换"
-      },
-      {
-        id: "usage-tab-errors",
-        title: "用量：切到错误",
-        group: "用量",
-        keywords: "errors 错误",
-        disabled: true,
-        detail: "需在「用量总览」内切换"
-      },
+      ...usageViewActions,
       {
         id: "theme-light",
         title: "主题：浅色",
@@ -280,7 +344,20 @@ function CommandPaletteHost({
         detail: "需在「用量总览」内导出"
       }
     ];
-  }, [theme, contrast, kiosk, onNavigate, onOpenSearch, onOpenSettings, onOpenShortcuts, setTheme]);
+  }, [
+    theme,
+    contrast,
+    kiosk,
+    open,
+    onNavigate,
+    onOpenSearch,
+    onOpenSettings,
+    onOpenShortcuts,
+    onOpenRecentSession,
+    onOpenUsageView,
+    onOpenSavedSearch,
+    setTheme
+  ]);
 
   return <CommandPalette open={open} actions={actions} onClose={onClose} />;
 }
@@ -357,6 +434,19 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     nonce: number;
   } | null>(null);
   const usageDaySeq = useRef(0);
+  // 命令面板 → 用量子视图直达（Issue #549）：与 dayRequest 同款握手。
+  const [usageViewRequest, setUsageViewRequest] = useState<{
+    view: UsageView;
+    nonce: number;
+  } | null>(null);
+  const usageViewSeq = useRef(0);
+  // 命令面板「保存的搜索」→ 全局搜索预填（Issue #549）：请求 + nonce，搜索
+  // 面板消费后回调收口。
+  const [searchSeed, setSearchSeed] = useState<{
+    query: string;
+    nonce: number;
+  } | null>(null);
+  const searchSeedSeq = useRef(0);
   const [revealRequest, setRevealRequest] = useState<{
     path: string;
     recordId: string | null;
@@ -588,6 +678,24 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     setPaletteOpen(false);
     setSheetOpen(true);
   }, []);
+  const openRecentSessionFromPalette = useCallback((path: string) => {
+    setPaletteOpen(false);
+    setTab("analyzer");
+    // recordId 为 null = 只落到会话本身；nonce 让同一 path 的再次请求也能被消费。
+    setRevealRequest({ path, recordId: null, nonce: Date.now() });
+  }, []);
+  const openUsageViewFromPalette = useCallback((view: UsageView) => {
+    setPaletteOpen(false);
+    setTab("usage");
+    usageViewSeq.current += 1;
+    setUsageViewRequest({ view, nonce: usageViewSeq.current });
+  }, []);
+  const openSavedSearchFromPalette = useCallback((query: string) => {
+    setPaletteOpen(false);
+    setSearchOpen(true);
+    searchSeedSeq.current += 1;
+    setSearchSeed({ query, nonce: searchSeedSeq.current });
+  }, []);
 
   /**
    * 铃铛面板与其他浮层互斥：两层同时开着会互相盖住，而且 Esc 的归属会变模糊。
@@ -603,6 +711,8 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
   }, []);
 
   const closeUsageDayRequest = useCallback(() => setUsageDayRequest(null), []);
+  const closeUsageViewRequest = useCallback(() => setUsageViewRequest(null), []);
+  const closeSearchSeed = useCallback(() => setSearchSeed(null), []);
   const clearSearchFocus = useCallback((nonce: number) => {
     setSearchFocusRequest((current) => (current === nonce ? 0 : current));
   }, []);
@@ -698,6 +808,9 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                           // 「里程碑 → 日历」同一条下钻通道，面板消费后收口。
                           dayRequest={usageDayRequest}
                           onDayRequestHandled={closeUsageDayRequest}
+                          // 命令面板 → 用量子视图直达（Issue #549）。
+                          viewRequest={usageViewRequest}
+                          onViewRequestHandled={closeUsageViewRequest}
                           // 压缩统计 top3 行的握手：切回会话分析并打开该会话
                           // （recordId 为 null = 只落到会话，不定位记录）。
                           onOpenSession={(session) => {
@@ -736,6 +849,8 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                   setTab("analyzer");
                   setRevealRequest({ path, recordId, nonce: Date.now() });
                 }}
+                initialQuery={searchSeed}
+                onInitialQueryHandled={closeSearchSeed}
               />
               {/* 命令面板压在搜索之上：它会开搜索，反过来不会。 */}
               <CommandPaletteHost
@@ -745,6 +860,9 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                 onOpenSearch={openSearchFromPalette}
                 onOpenSettings={openSettingsFromPalette}
                 onOpenShortcuts={openShortcutsFromPalette}
+                onOpenRecentSession={openRecentSessionFromPalette}
+                onOpenUsageView={openUsageViewFromPalette}
+                onOpenSavedSearch={openSavedSearchFromPalette}
               />
               {/* 速查卡压在命令面板之上（130）：在面板里想不起某个键时正是它登场的时候。 */}
               <ShortcutSheet open={sheetOpen} onClose={() => setSheetOpen(false)} />

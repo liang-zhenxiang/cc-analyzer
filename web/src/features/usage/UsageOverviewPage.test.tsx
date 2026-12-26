@@ -9,7 +9,7 @@ import type { Bridges } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { setSubscription } from "../settings/subscription";
-import { UsageOverviewPage } from "./UsageOverviewPage";
+import { UsageOverviewPage, type UsageView } from "./UsageOverviewPage";
 import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 import {
   USAGE_SECTIONS,
@@ -237,7 +237,11 @@ function createUsageBridges(
 
 function renderPage(
   bridges: Bridges,
-  props: { onOpenSession?: (session: SessionMeta) => void } = {}
+  props: {
+    onOpenSession?: (session: SessionMeta) => void;
+    viewRequest?: { view: UsageView; nonce: number } | null;
+    onViewRequestHandled?: () => void;
+  } = {}
 ) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <NotificationProvider>
@@ -1942,4 +1946,75 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
     // 多面板行（这里不锁具体次数，只锁「没有只存在于清单里的空项」）。
     expect([...new Set(ids)].sort()).toEqual([...known].sort());
   });
+
+  it(
+    "viewRequest 直达指定子视图并回调收口；nonce 防重复消费（Issue #549）",
+    async () => {
+      const bridges = createUsageBridges({
+        [`${PROJECTS_ROOT}/-repo-view-request/session.jsonl`]: sessionJsonl(
+          "view-request",
+          "claude-sonnet-4-5-20250929",
+          3_600_000
+        )
+      });
+      const onViewRequestHandled = vi.fn();
+      const request = { view: "errors" as const, nonce: 1 };
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <NotificationProvider>
+          <BridgesProvider bridges={bridges}>{children}</BridgesProvider>
+        </NotificationProvider>
+      );
+      const { rerender } = render(
+        <UsageOverviewPage
+          viewRequest={request}
+          onViewRequestHandled={onViewRequestHandled}
+        />,
+        { wrapper }
+      );
+
+      await screen.findByRole("region", { name: "用量总览" });
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "错误" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        )
+      );
+      expect(await screen.findByRole("region", { name: "跨会话错误分析" })).toBeInTheDocument();
+      expect(onViewRequestHandled).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem("cca-usage-view")).toBe("errors");
+
+      // 用户切回用量档后，同一个 nonce 再次到达不应把视图拽回错误。
+      await userEvent.click(screen.getByRole("tab", { name: "用量" }));
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "用量" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        )
+      );
+      rerender(
+        <UsageOverviewPage
+          viewRequest={{ ...request }}
+          onViewRequestHandled={onViewRequestHandled}
+        />
+      );
+      expect(screen.getByRole("tab", { name: "用量" })).toHaveAttribute("aria-selected", "true");
+      expect(onViewRequestHandled).toHaveBeenCalledTimes(1);
+
+      // 新 nonce 的请求照常切档。
+      rerender(
+        <UsageOverviewPage
+          viewRequest={{ view: "milestones", nonce: 2 }}
+          onViewRequestHandled={onViewRequestHandled}
+        />
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "里程碑" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        )
+      );
+      expect(onViewRequestHandled).toHaveBeenCalledTimes(2);
+    },
+    15_000
+  );
 });

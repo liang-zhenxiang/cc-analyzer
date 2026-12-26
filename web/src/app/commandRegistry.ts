@@ -2,15 +2,15 @@
  * 命令面板的纯逻辑层：动作表 + 模糊匹配打分 + 键盘导航索引。
  *
  * 这里没有 React、没有 `Date.now()`、没有 I/O——三件事都能被单测直接钉住：
- * ① 查询怎么打分（子序列 + 连续命中 + 词首命中）；② 空查询保留注册顺序；
- * ③ 移动高亮时跳过不可用项、并且绕回两端。
+ * ① 查询怎么打分（子序列 + 连续命中 + 词首命中）；② 空查询保留注册顺序
+ * （最近使用过的命令可前置）；③ 移动高亮时跳过不可用项、并且绕回两端。
  *
- * 动作本身是**既有能力的入口**，不新造功能：拿不到的（用量档内切档、导出快照、
- * 归档仓库）留在表里标 `disabled`，面板如实显示「不可用」——把看不见的能力
- * 假装成看得见的入口，比少一条命令更糟。
+ * 动作本身是**既有能力的入口**，不新造功能：拿不到的（导出快照、归档仓库）
+ * 留在表里标 `disabled`，面板如实显示「不可用」——把看不见的能力假装成看得见
+ * 的入口，比少一条命令更糟。
  */
 
-export type CommandGroup = "视图" | "用量" | "外观" | "动作";
+export type CommandGroup = "最近" | "搜索" | "视图" | "用量" | "外观" | "动作";
 
 export type CommandAction = {
   /** 稳定 id：既是 `data-probe` 锚点前缀，也是 `aria-activedescendant` 的来源。 */
@@ -35,6 +35,14 @@ const WORD_START_BONUS = 6;
 /** 命中位置越靠后扣得越多，但设上限：长标题不该被位置罚到 0 分。 */
 const START_PENALTY = 1;
 const START_PENALTY_CAP = 40;
+/**
+ * 最近使用过的命令在非空查询下的小幅加分（Issue #549）。
+ *
+ * 取 10 而不是 20：完全前缀命中与词中间命中的分差是 17（`PREFIX_BONUS 12 +
+ * CONSECUTIVE_BONUS 8` 对 `START_PENALTY` 2+3），加分必须小于这个差，才能让
+ * 「最近用过」只做同档内的优先，而不把明显更贴切的标题前缀命中挤下去。
+ */
+const RECENT_COMMAND_BONUS = 10;
 
 const WORD_SEPARATOR = /[\s·：:，,、/]/u;
 
@@ -87,19 +95,43 @@ export function scoreCommand(query: string, action: CommandAction): number | nul
 }
 
 /**
- * 过滤 + 排序。同分按注册顺序（稳定），所以空查询就是原样一张表——
- * 注册顺序已经把命令按用途分好组了，不需要再加一层分组标题。
+ * 过滤 + 排序。同分按注册顺序（稳定）。
+ *
+ * `recentIds` 可选（Issue #549）：空查询时把最近使用过的命令按最近顺序提到
+ * 最前，其余保持注册顺序；非空查询时给这些命令加 `RECENT_COMMAND_BONUS`，
+ * 不改变同分时的注册顺序。未知 id 直接忽略——存储可能来自旧版本。
  */
 export function filterCommands(
   actions: readonly CommandAction[],
-  query: string
+  query: string,
+  recentIds: readonly string[] = []
 ): CommandAction[] {
-  if (normalizeQuery(query).length === 0) return [...actions];
+  if (normalizeQuery(query).length === 0) {
+    if (recentIds.length === 0) return [...actions];
+    const byId = new Map(actions.map((action) => [action.id, action]));
+    const promoted = new Set<string>();
+    const front: CommandAction[] = [];
+    for (const id of recentIds) {
+      if (promoted.has(id)) continue;
+      const action = byId.get(id);
+      if (action === undefined) continue;
+      promoted.add(id);
+      front.push(action);
+    }
+    if (front.length === 0) return [...actions];
+    return [...front, ...actions.filter((action) => !promoted.has(action.id))];
+  }
 
+  const recent = new Set(recentIds);
   const scored: { action: CommandAction; order: number; score: number }[] = [];
   actions.forEach((action, order) => {
     const score = scoreCommand(query, action);
-    if (score !== null) scored.push({ action, order, score });
+    if (score === null) return;
+    scored.push({
+      action,
+      order,
+      score: score + (recent.has(action.id) ? RECENT_COMMAND_BONUS : 0)
+    });
   });
   scored.sort((left, right) => right.score - left.score || left.order - right.order);
   return scored.map((entry) => entry.action);

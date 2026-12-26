@@ -109,6 +109,70 @@ describe("filterCommands", () => {
     const ids = filterCommands(registry, "归档").map((item) => item.id);
     expect(ids).toEqual(["nav-archive"]);
   });
+
+  test("无 recentIds（或空数组）时行为与旧版逐字一致", () => {
+    expect(filterCommands(registry, "").map((item) => item.id)).toEqual(
+      registry.map((item) => item.id)
+    );
+    expect(filterCommands(registry, "", []).map((item) => item.id)).toEqual(
+      registry.map((item) => item.id)
+    );
+    expect(filterCommands(registry, "主题", []).map((item) => item.id)).toEqual(
+      filterCommands(registry, "主题").map((item) => item.id)
+    );
+  });
+
+  test("空查询把最近使用的命令按最近顺序提到最前，其余保持注册顺序", () => {
+    const ids = filterCommands(registry, "", ["theme-dark", "nav-monitor"]).map(
+      (item) => item.id
+    );
+    expect(ids.slice(0, 2)).toEqual(["theme-dark", "nav-monitor"]);
+    expect(ids.slice(2)).toEqual(
+      registry
+        .map((item) => item.id)
+        .filter((id) => id !== "theme-dark" && id !== "nav-monitor")
+    );
+  });
+
+  test("空查询的 recentIds 忽略未知 id、重复 id 与重复路径", () => {
+    const ids = filterCommands(registry, "", ["ghost", "theme-light", "theme-light", "ghost"]).map(
+      (item) => item.id
+    );
+    expect(ids[0]).toBe("theme-light");
+    expect(ids).toHaveLength(registry.length);
+    expect(filterCommands(registry, "", ["ghost"]).map((item) => item.id)).toEqual(
+      registry.map((item) => item.id)
+    );
+  });
+
+  test("非空查询：同分时最近使用过的命令排前，其余同分仍按注册顺序", () => {
+    // 两条都是「主题」前缀命中（同分 120）：不传 recent 时注册顺序是浅色在前。
+    expect(filterCommands(registry, "主题").map((item) => item.id).slice(0, 2)).toEqual([
+      "theme-light",
+      "theme-dark"
+    ]);
+    expect(
+      filterCommands(registry, "主题", ["theme-dark"]).map((item) => item.id).slice(0, 2)
+    ).toEqual(["theme-dark", "theme-light"]);
+    // 两条都在 recent 里 → 同样加分、仍然同分 → 回到注册顺序。
+    expect(
+      filterCommands(registry, "主题", ["theme-dark", "theme-light"])
+        .map((item) => item.id)
+        .slice(0, 2)
+    ).toEqual(["theme-light", "theme-dark"]);
+  });
+
+  test("非空查询：最近加分不压过明显更强的前缀命中", () => {
+    // 「用量总览」是完全前缀命中（120）；「导出用量快照」是词中间命中（103 + 10）。
+    const ids = filterCommands(registry, "用量", ["export-usage"]).map((item) => item.id);
+    expect(ids[0]).toBe("nav-usage");
+    expect(ids).toContain("export-usage");
+  });
+
+  test("非空查询的 recentIds 忽略未知 id", () => {
+    const ids = filterCommands(registry, "主题", ["ghost", "theme-dark"]).map((item) => item.id);
+    expect(ids.slice(0, 2)).toEqual(["theme-dark", "theme-light"]);
+  });
 });
 
 describe("键盘导航索引", () => {

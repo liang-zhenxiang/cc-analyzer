@@ -1168,3 +1168,144 @@ describe("备注与标签来源（Issue #523）", () => {
     expect(sourceOfRow(remaining[0])).toBe("note");
   });
 });
+
+describe("命令面板 → 保存的搜索预填（Issue #549）", () => {
+  beforeEach(() => {
+    sharedSearchIndex.clear();
+    window.localStorage.clear();
+  });
+
+  it("initialQuery 预填查询并立即搜索，消费后回调收口", async () => {
+    const bridges = createBridges(SOURCE_FILES);
+    const onClose = vi.fn();
+    const onReveal = vi.fn();
+    const onInitialQueryHandled = vi.fn();
+    const seed = { query: "关键词", nonce: 1 };
+
+    const { rerender } = render(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette open={false} onClose={onClose} onReveal={onReveal} />
+      </BridgesProvider>
+    );
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open
+          onClose={onClose}
+          onReveal={onReveal}
+          initialQuery={seed}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+
+    expect(inputOf()).toHaveValue("关键词");
+    expect(inputOf()).toHaveFocus();
+    expect(onInitialQueryHandled).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  });
+
+  it("同一 nonce 不会反复覆盖用户输入；关闭后再普通打开仍清空查询", async () => {
+    const bridges = createBridges(SOURCE_FILES);
+    const onClose = vi.fn();
+    const onReveal = vi.fn();
+    const onInitialQueryHandled = vi.fn();
+    const seed = { query: "关键词", nonce: 7 };
+
+    const { rerender } = render(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open
+          onClose={onClose}
+          onReveal={onReveal}
+          initialQuery={seed}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(inputOf()).toHaveValue("关键词");
+    expect(onInitialQueryHandled).toHaveBeenCalledTimes(1);
+
+    // 用户继续编辑后，父层带着同一个 seed 重渲染：不得把输入拽回旧值。
+    await userEvent.type(inputOf(), " 追加");
+    expect(inputOf()).toHaveValue("关键词 追加");
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open
+          onClose={onClose}
+          onReveal={onReveal}
+          initialQuery={{ ...seed }}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(inputOf()).toHaveValue("关键词 追加");
+    expect(onInitialQueryHandled).toHaveBeenCalledTimes(1);
+
+    // 关闭后普通打开（无 seed）：回到空查询，而不是残留上一次输入。
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette open={false} onClose={onClose} onReveal={onReveal} />
+      </BridgesProvider>
+    );
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette open onClose={onClose} onReveal={onReveal} />
+      </BridgesProvider>
+    );
+    expect(inputOf()).toHaveValue("");
+  });
+
+  it("新 nonce 的 seed 再次打开时应用新的查询", async () => {
+    const bridges = createBridges(SOURCE_FILES);
+    const onInitialQueryHandled = vi.fn();
+    const { rerender } = render(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open={false}
+          onClose={vi.fn()}
+          onReveal={vi.fn()}
+          initialQuery={{ query: "关键词", nonce: 1 }}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open
+          onClose={vi.fn()}
+          onReveal={vi.fn()}
+          initialQuery={{ query: "关键词", nonce: 1 }}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(inputOf()).toHaveValue("关键词");
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open={false}
+          onClose={vi.fn()}
+          onReveal={vi.fn()}
+          initialQuery={null}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open
+          onClose={vi.fn()}
+          onReveal={vi.fn()}
+          initialQuery={{ query: "parser", nonce: 2 }}
+          onInitialQueryHandled={onInitialQueryHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(inputOf()).toHaveValue("parser");
+    expect(onInitialQueryHandled).toHaveBeenCalledTimes(2);
+  });
+});

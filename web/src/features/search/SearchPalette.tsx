@@ -80,11 +80,20 @@ function compareText(a: string, b: string): number {
 export function SearchPalette({
   open,
   onClose,
-  onReveal
+  onReveal,
+  initialQuery = null,
+  onInitialQueryHandled
 }: {
   open: boolean;
   onClose: () => void;
   onReveal: (sessionPath: string, recordId: string | null) => void;
+  /**
+   * 命令面板「保存的搜索」的预填请求（Issue #549）：nonce 标识一次新请求，
+   * 打开时在常规重置之后应用，避免被「打开即清空」的 effect 盖掉。
+   */
+  initialQuery?: { query: string; nonce: number } | null;
+  /** 请求已消费的信号（AppShell 据此把 `initialQuery` 置回 null）。 */
+  onInitialQueryHandled?: () => void;
 }) {
   const [query, setQuery] = useState("");
   // I7 保存的搜索：列表只在打开时读一次（存储是缓存，坏了按空列表渲染）。
@@ -106,6 +115,8 @@ export function SearchPalette({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // 已消费过的 seed nonce：父层若没及时清请求，同一请求不会反复覆盖用户输入。
+  const consumedSeedRef = useRef<number | null>(null);
   const { indexed, total: sessionTotal, entries, notesRevision } = useSearchIndex();
 
   useEffect(() => {
@@ -128,6 +139,18 @@ export function SearchPalette({
       inputRef.current?.focus();
     }
   }, [open]);
+
+  // seed 应用必须排在重置 effect 之后（同一 commit 内按声明顺序执行）：
+  // 重置先把 query 清空，这里再把预填查询写回去；非 seed 打开仍回到空查询。
+  useEffect(() => {
+    if (!open || !initialQuery) return;
+    if (consumedSeedRef.current === initialQuery.nonce) return;
+    consumedSeedRef.current = initialQuery.nonce;
+    setQuery(initialQuery.query);
+    setActiveIndex(0);
+    inputRef.current?.focus();
+    onInitialQueryHandled?.();
+  }, [open, initialQuery, onInitialQueryHandled]);
 
   /** 固定档 / 自定义区间的半开边界；`全部时间` 不带上下界。 */
   const rangeBounds = useMemo(() => {

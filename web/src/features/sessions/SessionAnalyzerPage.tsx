@@ -53,6 +53,7 @@ import {
   type ReportMode
 } from "./report";
 import { sessionTitle, type SessionMeta } from "./metadataCache";
+import { recordRecentSession } from "./recentSessions";
 import { buildBleedReport } from "./bleedModel";
 import type { ParsedSession, ParsedSessionGraph, SessionRecord } from "./types";
 import styles from "./SessionAnalyzerPage.module.css";
@@ -445,6 +446,15 @@ export function SessionAnalyzerPage({
    */
   const openSession = useCallback(async (session: SessionMeta, targetView?: AnalyzerView) => {
     const requestId = ++sessionRequestRef.current;
+    // 最近打开的会话（Issue #549）：点击 / 键盘 / reveal 都汇到这一处。
+    // 项目名用与列表一致的显示口径（formatProjectPath），不写编码目录名；
+    // path 只作本机存储与打开参数，不进 DOM。
+    recordRecentSession({
+      path: session.path,
+      title: sessionTitle(session),
+      projectLabel: formatProjectPath(session.projectLabel, session.cwd),
+      openedAt: Date.now()
+    });
     setSelectedSession(session);
     setSelectedRecord(null);
     setGraph(null);

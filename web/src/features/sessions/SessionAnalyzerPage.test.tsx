@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionAnalyzerPage } from "./SessionAnalyzerPage";
 import { resetSessionNotesForTest } from "./sessionNotes";
+import { RECENT_SESSIONS_STORAGE_KEY } from "./recentSessions";
 import { enable, resetArchiveTask, runNow } from "../archive/archiveTask";
 import { BridgesProvider } from "../../api/bridges";
 import { NotificationProvider } from "../../app/NotificationProvider";
@@ -1108,4 +1109,28 @@ test("备注与标签：头部按钮打开面板，保存后计数更新，Esc �
   await waitFor(() => expect(counted).toHaveFocus());
 
   resetSessionNotesForTest();
+});
+
+test("打开会话时记录最近会话：项目名用列表同款显示口径，不存原始编码目录", async () => {
+  const user = userEvent.setup();
+  window.localStorage.clear();
+  renderPage(createBridges());
+
+  await user.click(await screen.findByRole("button", { name: /project-a/ }));
+
+  await waitFor(() =>
+    expect(window.localStorage.getItem(RECENT_SESSIONS_STORAGE_KEY)).not.toBeNull()
+  );
+  const stored = JSON.parse(
+    window.localStorage.getItem(RECENT_SESSIONS_STORAGE_KEY) ?? "{}"
+  ) as { entries?: Array<Record<string, unknown>> };
+  expect(stored.entries).toHaveLength(1);
+  expect(stored.entries?.[0]).toMatchObject({
+    path: "/home/tester/.claude/projects/project-a/session.jsonl",
+    title: "project-a",
+    // cwd 是 /repo，列表显示末段 repo，而不是原始目录名 project-a。
+    projectLabel: "repo"
+  });
+  expect(typeof stored.entries?.[0].openedAt).toBe("number");
+  window.localStorage.clear();
 });

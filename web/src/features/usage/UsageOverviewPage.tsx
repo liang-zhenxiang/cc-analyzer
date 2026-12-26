@@ -199,7 +199,7 @@ type UsageRange = (typeof RANGE_OPTIONS)[number];
  * 零新增 I/O）。
  */
 const VIEW_KEY = "cca-usage-view";
-type UsageView =
+export type UsageView =
   | "usage"
   | "compare"
   | "milestones"
@@ -380,7 +380,9 @@ export function UsageOverviewPage({
   onOpenSession,
   onRevealRecord,
   dayRequest,
-  onDayRequestHandled
+  onDayRequestHandled,
+  viewRequest,
+  onViewRequestHandled
 }: {
   /** 压缩统计 top3 行的「打开会话」回调；缺省（单测）时行不可点。 */
   onOpenSession?: (session: SessionMeta) => void;
@@ -393,6 +395,13 @@ export function UsageOverviewPage({
   dayRequest?: { dayStart: number; nonce: number } | null;
   /** 请求已消费的信号（AppShell 据此把 `dayRequest` 置回 null）。 */
   onDayRequestHandled?: () => void;
+  /**
+   * 命令面板直达某个用量子视图（Issue #549）：与 `dayRequest` 同款握手，
+   * 页面挂载后才消费（懒加载），`nonce` 防同一请求重复消费。
+   */
+  viewRequest?: { view: UsageView; nonce: number } | null;
+  /** 请求已消费的信号（AppShell 据此把 `viewRequest` 置回 null）。 */
+  onViewRequestHandled?: () => void;
 } = {}) {
   const {
     inputs,
@@ -464,6 +473,17 @@ export function UsageOverviewPage({
     setDayDrill({ dayStart: dayRequest.dayStart, nonce: dayDrillSeq.current });
     onDayRequestHandled?.();
   }, [dayRequest, onDayRequestHandled]);
+  // 命令面板 → 用量子视图直达（Issue #549）：与 dayRequest 同一套「请求 + nonce +
+  // 消费后回调收口」握手。nonce 已消费就忽略，避免父层没清请求时反复把用户
+  // 从刚切走的档位拽回来。
+  const consumedViewRequestRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!viewRequest) return;
+    if (consumedViewRequestRef.current === viewRequest.nonce) return;
+    consumedViewRequestRef.current = viewRequest.nonce;
+    setView(viewRequest.view);
+    onViewRequestHandled?.();
+  }, [viewRequest, onViewRequestHandled]);
   // 报告落款要写版本号；取不到就留空（宁可少一行信息，也不写一个假版本）。
   const [appVersion, setAppVersion] = useState("");
   const bridges = useBridges();
