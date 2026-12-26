@@ -145,6 +145,37 @@ test("设置里开大屏模式：根容器带上 data-kiosk，Esc 退出", async
   expect(document.documentElement.dataset.kiosk).toBeUndefined();
 });
 
+test(
+  "搜索框内 Esc 先清空搜索、不退出大屏；搜索为空时再按 Esc 才退出大屏",
+  async () => {
+    const user = userEvent.setup();
+    render(<AppShell bridges={bridges} />);
+    const search = await screen.findByRole(
+      "textbox",
+      { name: "搜索会话" },
+      { timeout: 30_000 }
+    );
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(screen.getByRole("checkbox", { name: "启用大屏模式" }));
+    const root = document.querySelector('[data-probe="kiosk-root"]');
+    expect(root).toHaveAttribute("data-kiosk", "on");
+
+    act(() => search.focus());
+    await user.type(search, "deploy");
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(search).toHaveFocus();
+    // 第一次 Esc 被搜索框消费，不连带退出大屏。
+    expect(root).toHaveAttribute("data-kiosk", "on");
+
+    // 搜索已空：Esc 不被拦截，回到全局行为退出大屏。
+    await user.keyboard("{Escape}");
+    expect(root).not.toHaveAttribute("data-kiosk");
+  },
+  30_000
+);
+
 test("switches analyzer and monitor tabs", async () => {
   const user = userEvent.setup();
   render(<AppShell bridges={bridges} />);

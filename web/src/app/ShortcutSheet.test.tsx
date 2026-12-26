@@ -69,7 +69,7 @@ describe("ShortcutSheet", () => {
 
   test("键位表里没有实现不了的东西：无 j/k、无裸数字键，每条都有代码出处", () => {
     const all = SHORTCUT_GROUPS.flatMap((group) => group.rows);
-    expect(all.length).toBe(28);
+    expect(all.length).toBe(33);
     for (const row of all) {
       expect(row.keys.length).toBeGreaterThan(0);
       expect(row.description.length).toBeGreaterThan(0);
@@ -99,6 +99,22 @@ describe("ShortcutSheet", () => {
     const focusSearch = global.rows.find((row) => row.keys.includes("/"));
     expect(focusSearch).toBeDefined();
     expect(focusSearch?.description).toContain("会话搜索框");
+  });
+
+  test("会话列表组列出行导航与搜索框内 ↑↓ 的边界", () => {
+    const group = SHORTCUT_GROUPS.find((item) => item.title === "会话列表");
+    expect(group).toBeDefined();
+    expect(group!.rows).toHaveLength(5);
+    for (const row of group!.rows) {
+      expect(row.source).toMatch(/^SessionList\.tsx:\d+$/u);
+    }
+    const descriptions = group!.rows.map((row) => row.description).join("\n");
+    expect(descriptions).toContain("上一个 / 下一个会话");
+    expect(descriptions).toContain("第一个 / 最后一个会话");
+    expect(descriptions).toContain("打开当前焦点会话");
+    expect(descriptions).toContain("清空搜索并聚焦搜索框");
+    expect(descriptions).toContain("搜索框内");
+    expect(descriptions).toContain("两端钳住");
   });
 
   test("分组标题与行都可读（dl/dt/dd 语义）", () => {

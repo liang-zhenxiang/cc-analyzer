@@ -1,4 +1,5 @@
 import { test, expect } from "./fixtures";
+import { sessionItems } from "./selectors";
 
 /**
  * 键盘快捷键（Issue #527）的端到端闭环：
@@ -115,5 +116,57 @@ test.describe("键盘快捷键（Issue #527）", () => {
       );
       await expect(sessionSearch(page)).toBeFocused({ timeout: 1_000 });
     }).toPass({ timeout: 15_000 });
+  });
+});
+
+test.describe("会话列表键盘导航（Issue #547）", () => {
+  test("搜索框 ↓ 进入列表，↑↓ / Home / End 移动，Enter 打开，Esc 清空搜索", async ({
+    page
+  }) => {
+    await page.goto("/");
+    const input = sessionSearch(page);
+    await expect(input).toBeVisible({ timeout: 30_000 });
+    const rows = sessionItems(page);
+    await expect(rows).toHaveCount(8);
+
+    // `/` 聚焦搜索框，输入一个能匹配全部夹具会话的词（所有 cwd 都在 /repo 下）。
+    await expect(async () => {
+      await page.keyboard.press("/");
+      await expect(input).toBeFocused({ timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
+    await page.keyboard.type("repo");
+    await expect(input).toHaveValue("repo");
+    await expect(rows).toHaveCount(8);
+
+    // ↓ 从搜索框进入第一个会话行：只移焦点，不选中。
+    await page.keyboard.press("ArrowDown");
+    const firstRow = rows.nth(0);
+    await expect(firstRow).toBeFocused();
+    await expect(firstRow).toHaveAttribute("aria-current", "false");
+
+    // ↓ 移到第二行，Enter 打开它。
+    await page.keyboard.press("ArrowDown");
+    const secondRow = rows.nth(1);
+    await expect(secondRow).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(secondRow).toHaveAttribute("aria-current", "true");
+    await expect(page.getByLabel("会话图状态")).toContainText("会话图已加载", {
+      timeout: 15_000
+    });
+
+    // 行上 Esc：搜索词非空 → 清空搜索并把焦点还给搜索框。
+    await page.keyboard.press("Escape");
+    await expect(input).toHaveValue("");
+    await expect(input).toBeFocused();
+
+    // 再 ↓ 进入列表，Home / End 到首尾（两端钳住）。
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(2)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(rows.nth(7)).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(rows.nth(7)).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(rows.nth(0)).toBeFocused();
   });
 });

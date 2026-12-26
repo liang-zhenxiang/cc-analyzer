@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type UIEvent
+} from "react";
 import { Button, IconButton } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
@@ -51,6 +60,8 @@ const GROUP_ROW_HEIGHT = 32;
    带状态行（补全标题中/失败）时再 +18：预览始终渲染，状态行不能顶掉它。 */
 const SESSION_ROW_HEIGHT = 72;
 const SESSION_ROW_HEIGHT_WITH_STATUS = 90;
+/** 目标行不在虚拟窗口内时，等 React 渲染它再聚焦的 rAF 重试上限（约 200ms）。 */
+const MAX_FOCUS_RETRIES = 12;
 
 /** 生效条件数（与 SessionQueryBar 的徽标同口径：一个条件算一项）。 */
 function activeConditions(query: SessionQuery): number {
@@ -260,7 +271,11 @@ export function SessionList({
   const [pinned, setPinned] = useState<Set<string>>(readStoredPinned);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(480);
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  // 键盘导航跳到窗口外的行时，等目标行渲染出来再 focus()（Issue #547）。
+  const pendingFocusRef = useRef<{ index: number; path: string } | null>(null);
+  const focusRetryRef = useRef<number | null>(null);
   const { logWindowRows } = useThresholds();
   // 行高按界面字号缩放；CSS 侧同乘 --font-scale，两边必须逐档一致。
   const fontScale = useFontScale();
@@ -487,20 +502,216 @@ export function SessionList({
   );
   const visibleRows = virtualize ? rows.slice(window.start, window.end) : rows;
 
+  // 键盘导航的会话集合：按页面实际顺序（置顶组在前、跳过分组头），
+  // 折叠 / 筛选 / 搜索 / 标签 / 排序已全部体现在 rows 里。
+  const sessionRows = useMemo(
+    () =>
+      rows.flatMap((row, rowIndex) =>
+        row.kind === "session" ? [{ key: row.key, rowIndex }] : []
+      ),
+    [rows]
+  );
+  const sessionIndexByPath = useMemo(
+    () => new Map(sessionRows.map((row, index) => [row.key, index])),
+    [sessionRows]
+  );
+
+  const cancelPendingFocus = useCallback(() => {
+    pendingFocusRef.current = null;
+    if (focusRetryRef.current !== null) {
+      globalThis.cancelAnimationFrame(focusRetryRef.current);
+      focusRetryRef.current = null;
+    }
+  }, []);
+
+  const tryFocusSession = useCallback((index: number): boolean => {
+    const element = containerRef.current?.querySelector<HTMLElement>(
+      `[data-session-index="${index}"]`
+    );
+    if (!element) return false;
+    element.focus();
+    element.scrollIntoView({ block: "nearest" });
+    return true;
+  }, []);
+
+  function scrollSessionIntoWindow(rowIndex: number) {
+    const container = containerRef.current;
+    if (!container) return;
+    const top = offsets[rowIndex] ?? 0;
+    const bottom = offsets[rowIndex + 1] ?? top;
+    const height = container.clientHeight || viewportHeight;
+    if (height !== viewportHeight) setViewportHeight(height);
+    const currentTop = container.scrollTop;
+    let nextTop = currentTop;
+    if (top < currentTop) {
+      // 顶部有 sticky 分组头：向上翻时给它留出高度，目标行才不会被压住。
+      nextTop = Math.max(0, top - groupRowHeight);
+    } else if (bottom > currentTop + height) {
+      nextTop = bottom - height;
+    }
+    const maxTop = Math.max(0, (offsets[offsets.length - 1] ?? 0) - height);
+    nextTop = Math.max(0, Math.min(nextTop, maxTop));
+    container.scrollTop = nextTop;
+    setScrollTop(nextTop);
+  }
+
+  function startFocusRetry(index: number, path: string) {
+    pendingFocusRef.current = { index, path };
+    if (focusRetryRef.current !== null) {
+      globalThis.cancelAnimationFrame(focusRetryRef.current);
+      focusRetryRef.current = null;
+    }
+    let remaining = MAX_FOCUS_RETRIES;
+    const attempt = () => {
+      focusRetryRef.current = null;
+      const pending = pendingFocusRef.current;
+      if (!pending || pending.index !== index || pending.path !== path) return;
+      if (tryFocusSession(index)) {
+        pendingFocusRef.current = null;
+        return;
+      }
+      remaining -= 1;
+      if (remaining <= 0) {
+        pendingFocusRef.current = null;
+        return;
+      }
+      focusRetryRef.current = globalThis.requestAnimationFrame(attempt);
+    };
+    focusRetryRef.current = globalThis.requestAnimationFrame(attempt);
+  }
+
+  function moveFocusTo(index: number) {
+    const target = sessionRows[index];
+    if (!target) return;
+    cancelPendingFocus();
+    setFocusedPath(target.key);
+    if (tryFocusSession(index)) return;
+    // 目标行不在当前虚拟窗口里：先滚过去，等 React 渲染后再聚焦。
+    startFocusRetry(index, target.key);
+    scrollSessionIntoWindow(target.rowIndex);
+  }
+
+  function onSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (event.shiftKey || sessionRows.length === 0) return;
+      event.preventDefault();
+      const currentIndex =
+        focusedPath === null ? -1 : (sessionIndexByPath.get(focusedPath) ?? -1);
+      // ↓：无焦点会话时进第一个，否则下一个；↑：无焦点会话时进最后一个，否则上一个。
+      // 两端钳住不循环，搜索词保持不变。
+      let targetIndex: number;
+      if (event.key === "ArrowDown") {
+        targetIndex =
+          currentIndex >= 0 ? Math.min(currentIndex + 1, sessionRows.length - 1) : 0;
+      } else {
+        targetIndex =
+          currentIndex >= 0 ? Math.max(currentIndex - 1, 0) : sessionRows.length - 1;
+      }
+      moveFocusTo(targetIndex);
+      return;
+    }
+    if (event.key === "Escape") {
+      // 空搜索不拦全局 Esc（大屏退出仍归 AppShell）；有搜索词时先清空。
+      if (search === "") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancelPendingFocus();
+      setSearch("");
+      searchInputRef.current?.focus();
+    }
+  }
+
+  function onGroupsFocus(event: ReactFocusEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const rowElement = target.closest<HTMLElement>("[data-session-index]");
+    if (!rowElement) return;
+    const index = Number(rowElement.dataset.sessionIndex);
+    const row = sessionRows[index];
+    if (row) setFocusedPath(row.key);
+  }
+
+  function onGroupsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest("input, textarea, select, [contenteditable='true']")) return;
+    if (event.key === "Escape") {
+      // 列表里处理了 Esc 就到此为止：不让 AppShell 同一次按键又退出大屏。
+      event.preventDefault();
+      event.stopPropagation();
+      cancelPendingFocus();
+      if (search !== "") setSearch("");
+      searchInputRef.current?.focus();
+      return;
+    }
+    const rowElement = target.closest<HTMLElement>("[data-session-index]");
+    if (!rowElement) return;
+    if (event.shiftKey) return;
+    const currentIndex = Number(rowElement.dataset.sessionIndex);
+    if (!Number.isInteger(currentIndex) || currentIndex < 0 || sessionRows.length === 0) return;
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = Math.min(currentIndex + 1, sessionRows.length - 1);
+    else if (event.key === "ArrowUp") next = Math.max(currentIndex - 1, 0);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = sessionRows.length - 1;
+    // Enter / Space 留给行本体与行内真按钮；这里只接管 ↑↓ / Home / End。
+    if (next === null) return;
+    event.preventDefault();
+    if (next !== currentIndex) moveFocusTo(next);
+  }
+
+  function onSidebarBlur(event: ReactFocusEvent<HTMLElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setFocusedPath(null);
+  }
+
   const onScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget;
     setScrollTop(element.scrollTop);
     setViewportHeight(element.clientHeight || 480);
   }, []);
 
+  // 目标行渲染出来后立即聚焦（窗口滚动触发的 re-render 走这里）。
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    if (tryFocusSession(pending.index)) {
+      pendingFocusRef.current = null;
+      if (focusRetryRef.current !== null) {
+        globalThis.cancelAnimationFrame(focusRetryRef.current);
+        focusRetryRef.current = null;
+      }
+    }
+  });
+
+  // 行集合变了（筛选 / 搜索 / 排序 / 折叠 / 置顶）：作废指向旧列表的待聚焦目标。
+  useEffect(() => {
+    cancelPendingFocus();
+  }, [rows, cancelPendingFocus]);
+
+  // 重新筛选后焦点会话若消失，清掉记录，不把焦点落到不存在的行上。
+  useEffect(() => {
+    if (focusedPath !== null && !sessionIndexByPath.has(focusedPath)) {
+      setFocusedPath(null);
+    }
+  }, [focusedPath, sessionIndexByPath]);
+
+  useEffect(() => () => cancelPendingFocus(), [cancelPendingFocus]);
+
   // A new view or search means a new list; keep the scroll position honest.
   useEffect(() => {
+    cancelPendingFocus();
     setScrollTop(0);
     if (containerRef.current) containerRef.current.scrollTop = 0;
-  }, [search, view, tagFilter]);
+  }, [search, view, tagFilter, cancelPendingFocus]);
 
   return (
-    <aside className={styles.sidebar} aria-label="会话列表">
+    <aside className={styles.sidebar} aria-label="会话列表" onBlur={onSidebarBlur}>
       <div className={styles.toolbar}>
         <span className={styles.search}>
           <Icon name="search" size={14} className={styles.searchIcon} />
@@ -511,7 +722,12 @@ export function SessionList({
             value={search}
             aria-label="搜索会话"
             placeholder="搜会话 ID 或目录…"
-            onChange={(event) => setSearch(event.target.value)}
+            onFocus={cancelPendingFocus}
+            onChange={(event) => {
+              cancelPendingFocus();
+              setSearch(event.target.value);
+            }}
+            onKeyDown={onSearchKeyDown}
           />
         </span>
         <IconButton label="刷新会话列表" onClick={onRefresh}>
@@ -626,7 +842,13 @@ export function SessionList({
         )
       ) : null}
 
-      <div className={styles.groups} ref={containerRef} onScroll={onScroll}>
+      <div
+        className={styles.groups}
+        ref={containerRef}
+        onScroll={onScroll}
+        onKeyDown={onGroupsKeyDown}
+        onFocus={onGroupsFocus}
+      >
         {virtualize ? <div style={{ height: window.padTop }} aria-hidden="true" /> : null}
         {visibleRows.map((row) =>
           row.kind === "group" ? (
@@ -649,6 +871,7 @@ export function SessionList({
             >
               <SessionButton
                 session={row.session}
+                index={sessionIndexByPath.get(row.key) ?? -1}
                 selected={selected?.path === row.session.path}
                 bleedCount={bleedCounts?.get(row.session.path)}
                 pinned={pinned.has(row.session.path)}
@@ -687,6 +910,7 @@ function previewDistinctFromTitle(session: SessionMeta) {
 
 function SessionButton({
   session,
+  index,
   selected,
   bleedCount,
   pinned,
@@ -696,6 +920,8 @@ function SessionButton({
   onOpenBleed
 }: {
   session: SessionMeta;
+  /** 在可导航会话行中的位置（跳过分组头；供列表键盘导航定位，Issue #547）。 */
+  index: number;
   selected: boolean;
   /** 压缩次数；`undefined` 表示尚未算出或读取失败，两者都不渲染徽章。 */
   bleedCount: number | undefined;
@@ -729,6 +955,7 @@ function SessionButton({
     <div
       role="button"
       tabIndex={0}
+      data-session-index={index}
       aria-current={selected}
       title={session.cwd ?? session.path}
       className={styles.sessionButton}
