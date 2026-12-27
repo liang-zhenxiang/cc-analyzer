@@ -16,7 +16,8 @@ const EXTRA_PATH =
 
 /**
  * Issue #541 的标签筛选需要两个会话才能证明「只剩该会话」。
- * 在 `crossSourceScenario` 上再放一份 Codex rollout（项目 codex-extra）；
+ * 在 `crossSourceScenario` 上再放一份 Codex rollout（项目 codex-extra，
+ * 模型 gpt-5——与主会话的 gpt-5-codex 区分开，Issue #553 的模型筛选才有意义）；
  * `statMtimeMs = Date.now()` 让两份都落在 90 天窗口内。
  */
 function codexNotesScenario() {
@@ -35,7 +36,7 @@ function codexNotesScenario() {
     JSON.stringify({
       type: "turn_context",
       timestamp: at,
-      payload: { model: "gpt-5-codex", effort: "medium", cwd: "/repo/codex-extra" }
+      payload: { model: "gpt-5", effort: "medium", cwd: "/repo/codex-extra" }
     }),
     JSON.stringify({
       type: "token_usage_record",
@@ -225,5 +226,194 @@ test.describe("Codex 会话备注与标签（Issue #541）", () => {
     expect(await page.evaluate((key) => window.localStorage.getItem(key) !== null, NOTE_KEY)).toBe(
       true
     );
+  });
+});
+
+/** 给 codex-extra 会话预置备注与标签（在应用启动前写入同一份本机存储）。 */
+async function seedExtraNote(page: import("@playwright/test").Page) {
+  await page.addInitScript(
+    ({ path, noteKey }) => {
+      window.localStorage.setItem(
+        noteKey,
+        JSON.stringify({
+          notes: {
+            [path]: { note: "排查导出字段", tags: ["回归", "重要"], updatedAt: 1 }
+          }
+        })
+      );
+    },
+    { path: EXTRA_PATH, noteKey: NOTE_KEY }
+  );
+}
+
+test.describe("Codex 会话搜索与多维筛选（Issue #553）", () => {
+  test.use({ scenario: codexNotesScenario() });
+
+  test("搜索 / 项目 / 模型 / 标签取交集 → 计数 → 空态 → 清除筛选", async ({ page }) => {
+    await seedExtraNote(page);
+    await openUsage(page);
+    const cross = page.locator('[data-probe="cross-source-panel"]');
+    await expect(cross).toBeVisible({ timeout: READY });
+    await cross.locator('[data-probe="codex-sessions-entry"]').click();
+
+    const panel = page.locator('[data-probe="codex-sessions-panel"]');
+    await expect(panel).toBeVisible();
+    const rows = panel.locator('[data-probe="codex-session-row"]');
+    await expect(rows).toHaveCount(2, { timeout: READY });
+    const count = panel.locator('[data-probe="codex-session-count"]');
+    await expect(count).toHaveText("2 个会话");
+
+    const search = panel.getByRole("textbox", { name: "搜索 Codex 会话" });
+    await expect(search).toHaveAttribute("data-probe", "codex-session-search");
+    const projectSelect = panel.getByRole("combobox", { name: "按项目筛选 Codex 会话" });
+    const modelSelect = panel.getByRole("combobox", { name: "按模型筛选 Codex 会话" });
+    const tagSelect = panel.getByRole("combobox", { name: "按标签筛选 Codex 会话" });
+    await expect(projectSelect).toHaveAttribute("data-probe", "codex-project-filter");
+    await expect(modelSelect).toHaveAttribute("data-probe", "codex-model-filter");
+    await expect(projectSelect.locator("option")).toHaveText([
+      "全部项目",
+      "codex-demo",
+      "codex-extra"
+    ]);
+    await expect(modelSelect.locator("option")).toHaveText([
+      "全部模型",
+      "gpt-5",
+      "gpt-5-codex"
+    ]);
+    await expect(tagSelect.locator("option")).toHaveText(["全部标签", "回归", "重要"]);
+
+    // 搜索：备注 / 标签 / 模型 / 项目 / 会话 ID 都命中；大小写不敏感。
+    await search.fill("导出");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-extra");
+    await expect(count).toHaveText("1 / 2 个会话");
+    await search.fill("回归");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-extra");
+    await search.fill("GPT-5-CODEX");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-demo");
+    await search.fill("0002");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-extra");
+    await search.fill("codex-demo");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-demo");
+
+    // 路径不进匹配面：搜路径片段得到如实空态与计数。
+    await search.fill("/Users/");
+    await expect(rows).toHaveCount(0);
+    await expect(count).toHaveText("0 / 2 个会话");
+    await expect(panel.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+    await expect(panel.locator('[data-probe="codex-clear-filters"]')).toBeVisible();
+
+    // 清除筛选：清空搜索 + 项目 + 模型 + 标签，恢复两行。
+    await panel.locator('[data-probe="codex-clear-filters"]').click();
+    await expect(rows).toHaveCount(2);
+    await expect(count).toHaveText("2 个会话");
+    await expect(search).toHaveValue("");
+    await expect(projectSelect).toHaveValue("");
+    await expect(modelSelect).toHaveValue("");
+    await expect(tagSelect).toHaveValue("");
+
+    // 交集：标签 + 项目 + 模型同时生效，再加搜索落到空态。
+    await tagSelect.selectOption("回归");
+    await projectSelect.selectOption("codex-extra");
+    await modelSelect.selectOption("gpt-5");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("codex-extra");
+    await expect(count).toHaveText("1 / 2 个会话");
+    await search.fill("demo");
+    await expect(rows).toHaveCount(0);
+    await expect(count).toHaveText("0 / 2 个会话");
+    await expect(panel.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+    await expect(panel).toContainText("搜索「demo」");
+    await expect(panel).toContainText("项目「codex-extra」");
+    await expect(panel).toContainText("模型「gpt-5」");
+    await expect(panel).toContainText("标签「回归」");
+
+    // 隐私：任何筛选状态下列表与空态都不显示路径。
+    const html = await panel.evaluate((element) => element.innerHTML);
+    expect(html).not.toContain("/Users/");
+    expect(html).not.toContain(".jsonl");
+
+    await panel.locator('[data-probe="codex-clear-filters"]').click();
+    await expect(rows).toHaveCount(2);
+    await expect(count).toHaveText("2 个会话");
+  });
+
+  test("筛选后展开的会话收起，清除筛选不自动重新展开", async ({ page }) => {
+    await openUsage(page);
+    const cross = page.locator('[data-probe="cross-source-panel"]');
+    await expect(cross).toBeVisible({ timeout: READY });
+    await cross.locator('[data-probe="codex-sessions-entry"]').click();
+
+    const panel = page.locator('[data-probe="codex-sessions-panel"]');
+    const rows = panel.locator('[data-probe="codex-session-row"]');
+    await expect(rows).toHaveCount(2, { timeout: READY });
+
+    const demoRow = rows.filter({ hasText: "codex-demo" });
+    await demoRow.click();
+    await expect(panel.locator('[data-probe="codex-session-detail"]')).toBeVisible();
+
+    const search = panel.getByRole("textbox", { name: "搜索 Codex 会话" });
+    await search.fill("codex-extra");
+    await expect(rows).toHaveCount(1);
+    await expect(panel.locator('[data-probe="codex-session-detail"]')).toHaveCount(0);
+
+    await search.fill("no-such-session");
+    await expect(panel.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+    await panel.locator('[data-probe="codex-clear-filters"]').click();
+    await expect(rows).toHaveCount(2);
+    await expect(rows.filter({ hasText: "codex-demo" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(panel.locator('[data-probe="codex-session-detail"]')).toHaveCount(0);
+  });
+
+  test("960px + 130% 字号：筛选控制条折行且不横向溢出", async ({ page }) => {
+    await seedExtraNote(page);
+    await page.addInitScript(() => {
+      window.localStorage.setItem("cca-font-scale", "1.3");
+    });
+    await page.setViewportSize({ width: 960, height: 900 });
+    await openUsage(page);
+    const cross = page.locator('[data-probe="cross-source-panel"]');
+    await expect(cross).toBeVisible({ timeout: READY });
+    await cross.locator('[data-probe="codex-sessions-entry"]').click();
+
+    const panel = page.locator('[data-probe="codex-sessions-panel"]');
+    await expect(panel.locator('[data-probe="codex-session-row"]')).toHaveCount(2, {
+      timeout: READY
+    });
+    const filters = panel.locator('[data-probe="codex-filters"]');
+    await expect(filters).toBeVisible();
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+
+    const panelBox = await panel.boundingBox();
+    const filtersBox = await filters.boundingBox();
+    expect(panelBox).not.toBeNull();
+    expect(filtersBox).not.toBeNull();
+    expect(filtersBox!.x + filtersBox!.width).toBeLessThanOrEqual(
+      panelBox!.x + panelBox!.width + 1
+    );
+
+    for (const control of [
+      panel.getByRole("textbox", { name: "搜索 Codex 会话" }),
+      panel.getByRole("combobox", { name: "按项目筛选 Codex 会话" }),
+      panel.getByRole("combobox", { name: "按模型筛选 Codex 会话" }),
+      panel.getByRole("combobox", { name: "按标签筛选 Codex 会话" })
+    ]) {
+      const box = await control.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(960);
+    }
   });
 });

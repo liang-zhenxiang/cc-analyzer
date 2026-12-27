@@ -12,6 +12,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { Panel } from "../../components/Panel";
 import { Skeleton } from "../../components/Skeleton";
+import { TextInput } from "../../components/TextInput";
 import {
   formatClock,
   formatDuration,
@@ -39,6 +40,9 @@ import {
   CODEX_SESSIONS_LIMIT,
   CODEX_SESSION_WINDOW_DAYS,
   CODEX_TIMELINE_MAX_EVENTS,
+  codexSessionModels,
+  codexSessionProjects,
+  filterCodexSessions,
   type CodexSessionSummary,
   type CodexSessionTotals
 } from "./codexSessions";
@@ -90,6 +94,22 @@ function rowLabelOf(summary: CodexSessionSummary): string {
     `模型 ${modelsText(summary.models)}，${summary.calls} 次调用，` +
     `合计 ${formatTokenCount(summary.totals.total)} token`
   );
+}
+
+/** 当前筛选条件的中文摘要（空态描述用）：只列用户选的条件，不含路径。 */
+function filterSummaryOf(filter: {
+  query: string;
+  project: string;
+  model: string;
+  tag: string;
+}): string {
+  const parts: string[] = [];
+  const query = filter.query.trim();
+  if (query !== "") parts.push(`搜索「${query}」`);
+  if (filter.project !== "") parts.push(`项目「${filter.project}」`);
+  if (filter.model !== "") parts.push(`模型「${filter.model}」`);
+  if (filter.tag !== "") parts.push(`标签「${filter.tag}」`);
+  return parts.join("、");
 }
 
 /**
@@ -750,16 +770,21 @@ export function CodexSessionsPanel({
   const { sessions, scanning, done, total, error, retry } = useCodexSessions({ now });
   const [openPath, setOpenPath] = useState<string | null>(null);
   const { notes: notesByPath } = useSessionNotes();
-  // 标签筛选只在本次打开内有效（与 Claude 会话列表同款）；无可用标签时控件不渲染。
+  // 筛选只在本次打开内有效（与 Claude 会话列表同款）；标签无可用项时控件不渲染。
+  const [query, setQuery] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
+  const [modelFilter, setModelFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
 
-  // 当前窗口内会话出现过的标签（只统计列表内的路径，残留标签不进下拉）。
+  // 当前窗口内会话出现过的项目 / 模型 / 标签（只统计列表内路径，残留项不进下拉）。
+  const availableProjects = useMemo(() => codexSessionProjects(sessions), [sessions]);
+  const availableModels = useMemo(() => codexSessionModels(sessions), [sessions]);
   const availableTags = useMemo(
     () => allSessionTags(notesByPath, sessions.map((summary) => summary.path)),
     [notesByPath, sessions]
   );
 
-  // 重新扫描（sessions 更新）后选中的标签可能已不存在：回退到「全部标签」。
+  // 重新扫描（sessions 更新）后选中的项目 / 模型 / 标签可能已不存在：回退到「全部」。
   // 备注编辑导致的标签消失不回退——保留选中并给出如实空态，让用户能看清
   // 「为什么这个会话不见了」再点「清除筛选」。
   const lastSessionsRef = useRef(sessions);
@@ -767,7 +792,21 @@ export function CodexSessionsPanel({
     if (lastSessionsRef.current === sessions) return;
     lastSessionsRef.current = sessions;
     if (tagFilter !== "" && !availableTags.includes(tagFilter)) setTagFilter("");
-  }, [sessions, availableTags, tagFilter]);
+    if (projectFilter !== "" && !availableProjects.includes(projectFilter)) {
+      setProjectFilter("");
+    }
+    if (modelFilter !== "" && !availableModels.includes(modelFilter)) {
+      setModelFilter("");
+    }
+  }, [
+    sessions,
+    availableTags,
+    availableProjects,
+    availableModels,
+    tagFilter,
+    projectFilter,
+    modelFilter
+  ]);
 
   // 选中的标签若因备注编辑已不在当前标签里，仍保留为选项，避免下拉显示成空值。
   const tagOptions = useMemo(
@@ -778,12 +817,35 @@ export function CodexSessionsPanel({
     [availableTags, tagFilter]
   );
 
-  const filteredSessions = useMemo(() => {
-    if (tagFilter === "") return sessions;
-    return sessions.filter(
-      (summary) => notesByPath[summary.path]?.tags.includes(tagFilter) ?? false
-    );
-  }, [sessions, notesByPath, tagFilter]);
+  const filteredSessions = useMemo(
+    () =>
+      filterCodexSessions(sessions, notesByPath, {
+        query,
+        project: projectFilter,
+        model: modelFilter,
+        tag: tagFilter
+      }),
+    [sessions, notesByPath, query, projectFilter, modelFilter, tagFilter]
+  );
+
+  const activeFilterSummary = useMemo(
+    () =>
+      filterSummaryOf({
+        query,
+        project: projectFilter,
+        model: modelFilter,
+        tag: tagFilter
+      }),
+    [query, projectFilter, modelFilter, tagFilter]
+  );
+  const hasActiveFilter = activeFilterSummary !== "";
+
+  function clearFilters() {
+    setQuery("");
+    setProjectFilter("");
+    setModelFilter("");
+    setTagFilter("");
+  }
 
   // 筛选只影响展示：被筛掉的已展开会话收起，清空筛选后不会自己又弹开。
   useEffect(() => {
@@ -839,26 +901,99 @@ export function CodexSessionsPanel({
             每条 Codex rollout 一行，按最近一次调用倒序；所有读数只包含窗口内的调用。Codex 日志只保留用量记录，没有消息正文。
           </p>
 
-          {availableTags.length > 0 ? (
-            <div className={styles.tagFilter} data-probe="codex-tag-filter">
-              <label className={styles.tagFilterLabel} htmlFor="codex-tag-filter-select">
-                标签
-              </label>
-              <select
-                id="codex-tag-filter-select"
-                className={styles.tagFilterSelect}
-                aria-label="按标签筛选 Codex 会话"
-                data-probe="codex-tag-filter-select"
-                value={tagFilter}
-                onChange={(event) => setTagFilter(event.target.value)}
-              >
-                <option value="">全部标签</option>
-                {tagOptions.map((tag) => (
-                  <option key={tag} value={tag}>
-                    {tag}
-                  </option>
-                ))}
-              </select>
+          {sessions.length > 0 ? (
+            <div className={styles.filters} data-probe="codex-filters">
+              <div className={`${styles.filterField} ${styles.searchField}`}>
+                <label className={styles.filterLabel} htmlFor="codex-session-search-input">
+                  搜索
+                </label>
+                <div className={styles.searchControl}>
+                  <TextInput
+                    id="codex-session-search-input"
+                    className={styles.searchInput}
+                    aria-label="搜索 Codex 会话"
+                    data-probe="codex-session-search"
+                    placeholder="搜项目、模型、会话 ID、备注或标签…"
+                    value={query}
+                    autoComplete="off"
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                  {query !== "" ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className={styles.searchClear}
+                      aria-label="清除搜索"
+                      data-probe="codex-session-search-clear"
+                      onClick={() => setQuery("")}
+                    >
+                      清除
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+              <div className={styles.filterField}>
+                <label className={styles.filterLabel} htmlFor="codex-project-filter-select">
+                  项目
+                </label>
+                <select
+                  id="codex-project-filter-select"
+                  className={styles.filterSelect}
+                  aria-label="按项目筛选 Codex 会话"
+                  data-probe="codex-project-filter"
+                  value={projectFilter}
+                  onChange={(event) => setProjectFilter(event.target.value)}
+                >
+                  <option value="">全部项目</option>
+                  {availableProjects.map((project) => (
+                    <option key={project} value={project}>
+                      {project}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className={styles.filterField}>
+                <label className={styles.filterLabel} htmlFor="codex-model-filter-select">
+                  模型
+                </label>
+                <select
+                  id="codex-model-filter-select"
+                  className={styles.filterSelect}
+                  aria-label="按模型筛选 Codex 会话"
+                  data-probe="codex-model-filter"
+                  value={modelFilter}
+                  onChange={(event) => setModelFilter(event.target.value)}
+                >
+                  <option value="">全部模型</option>
+                  {availableModels.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {availableTags.length > 0 ? (
+                <div className={styles.filterField} data-probe="codex-tag-filter">
+                  <label className={styles.filterLabel} htmlFor="codex-tag-filter-select">
+                    标签
+                  </label>
+                  <select
+                    id="codex-tag-filter-select"
+                    className={styles.filterSelect}
+                    aria-label="按标签筛选 Codex 会话"
+                    data-probe="codex-tag-filter-select"
+                    value={tagFilter}
+                    onChange={(event) => setTagFilter(event.target.value)}
+                  >
+                    <option value="">全部标签</option>
+                    {tagOptions.map((tag) => (
+                      <option key={tag} value={tag}>
+                        {tag}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -883,6 +1018,14 @@ export function CodexSessionsPanel({
             </div>
           ) : null}
 
+          {!error && sessions.length > 0 ? (
+            <p className={styles.count} data-probe="codex-session-count">
+              {hasActiveFilter
+                ? `${filteredSessions.length} / ${sessions.length} 个会话`
+                : `${sessions.length} 个会话`}
+            </p>
+          ) : null}
+
           {!error && !scanning && sessions.length === 0 ? (
             <EmptyState
               title={`近 ${CODEX_SESSION_WINDOW_DAYS} 天没有 Codex 会话`}
@@ -892,10 +1035,19 @@ export function CodexSessionsPanel({
 
           {!error && !scanning && sessions.length > 0 && filteredSessions.length === 0 ? (
             <EmptyState
-              title="没有带该标签的 Codex 会话"
-              description={`当前窗口里没有带「${tagFilter}」标签的 Codex 会话。`}
+              title="没有符合条件的 Codex 会话"
+              description={
+                hasActiveFilter
+                  ? `当前条件：${activeFilterSummary}。清除筛选后查看全部会话。`
+                  : "当前筛选条件下没有匹配的 Codex 会话。"
+              }
               action={
-                <Button type="button" variant="secondary" onClick={() => setTagFilter("")}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  data-probe="codex-clear-filters"
+                  onClick={clearFilters}
+                >
                   清除筛选
                 </Button>
               }

@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { CodexRollout, CodexTokenEvent } from "../sessions/parseCodexRollout";
+import type { SessionNote } from "../sessions/sessionNotes";
 import {
   buildCodexSessionSummaries,
   CODEX_SESSION_WINDOW_DAYS,
   CODEX_SESSIONS_LIMIT,
+  codexSessionModels,
+  codexSessionProjects,
   codexSessionWindowStart,
-  type CodexSessionSource
+  filterCodexSessions,
+  type CodexSessionSource,
+  type CodexSessionSummary
 } from "./codexSessions";
 
 const NOW = new Date(2026, 11, 13, 12, 0, 0, 0).getTime();
@@ -207,5 +212,129 @@ describe("buildCodexSessionSummaries", () => {
     expect(new Date(windowStart).getHours()).toBe(0);
     expect((NOW - windowStart) / 86_400_000).toBeGreaterThan(88);
     expect((NOW - windowStart) / 86_400_000).toBeLessThan(90);
+  });
+});
+
+describe("filterCodexSessions（Issue #553）", () => {
+  function summary(
+    overrides: Partial<CodexSessionSummary> & { path: string }
+  ): CodexSessionSummary {
+    return {
+      sessionId: "session-1",
+      projectLabel: "codex-demo",
+      cwd: "/repo/codex-demo",
+      startedAt: NOW - 1_000,
+      endedAt: NOW - 1_000,
+      models: ["gpt-5-codex"],
+      calls: 1,
+      totals: { input: 1, output: 0, cacheCreation: 0, cacheRead: 0, total: 1 },
+      days: [],
+      events: [],
+      modelSwitches: [],
+      ...overrides
+    };
+  }
+
+  const alpha = summary({
+    path: "/home/tester/.codex/sessions/2026/12/12/rollout-alpha.jsonl",
+    sessionId: "SESS-ALPHA-01",
+    projectLabel: "codex-demo",
+    cwd: "/secret/workspace/codex-demo",
+    models: ["gpt-5-codex", "gpt-5"]
+  });
+  const beta = summary({
+    path: "/home/tester/.codex/sessions/2026/12/13/rollout-beta.jsonl",
+    sessionId: null,
+    projectLabel: "atlas-web",
+    cwd: "/secret/workspace/atlas-web",
+    models: ["gpt-5"]
+  });
+  const sessions = [alpha, beta];
+  const notes: Record<string, SessionNote> = {
+    [alpha.path]: { note: "排查导出字段", tags: ["回归", "重要"], updatedAt: 1 },
+    [beta.path]: { note: "升级依赖", tags: ["维护"], updatedAt: 1 }
+  };
+
+  it("matches project label, models, session id, note text and tags case-insensitively after trim", () => {
+    const paths = (query: string) =>
+      filterCodexSessions(sessions, notes, { query }).map((item) => item.path);
+
+    expect(paths("  CODEX-DEMO  ")).toEqual([alpha.path]);
+    expect(paths("GPT-5-CODEX")).toEqual([alpha.path]);
+    expect(paths("alpha-01")).toEqual([alpha.path]);
+    expect(paths("导出")).toEqual([alpha.path]);
+    expect(paths("维护")).toEqual([beta.path]);
+    expect(paths("   ")).toEqual([alpha.path, beta.path]);
+  });
+
+  it("never matches rollout path or full cwd", () => {
+    for (const query of ["/home/tester", "rollout-beta", ".jsonl", "secret", "/secret/workspace"]) {
+      expect(filterCodexSessions(sessions, notes, { query })).toEqual([]);
+    }
+  });
+
+  it("intersects query, project, model and tag filters", () => {
+    expect(
+      filterCodexSessions(sessions, notes, {
+        query: "导出",
+        project: "codex-demo",
+        model: "gpt-5",
+        tag: "回归"
+      }).map((item) => item.path)
+    ).toEqual([alpha.path]);
+
+    // 任一维不满足即落空。
+    expect(
+      filterCodexSessions(sessions, notes, {
+        query: "导出",
+        project: "atlas-web",
+        model: "gpt-5",
+        tag: "回归"
+      })
+    ).toEqual([]);
+    expect(filterCodexSessions(sessions, notes, { project: "codex-demo", model: "gpt-5", tag: "维护" })).toEqual([]);
+    expect(filterCodexSessions(sessions, notes, { project: "unknown" })).toEqual([]);
+    expect(filterCodexSessions(sessions, notes, { model: "unknown" })).toEqual([]);
+    expect(filterCodexSessions(sessions, notes, { tag: "unknown" })).toEqual([]);
+  });
+
+  it("matches multi-model sessions by any model and handles null session ids", () => {
+    expect(
+      filterCodexSessions(sessions, notes, { model: "gpt-5" }).map((item) => item.path)
+    ).toEqual([alpha.path, beta.path]);
+    expect(
+      filterCodexSessions(sessions, notes, { model: "gpt-5-codex" }).map((item) => item.path)
+    ).toEqual([alpha.path]);
+    // null 会话 ID 不参与匹配，搜 "null" 不会命中。
+    expect(filterCodexSessions(sessions, notes, { query: "null" })).toEqual([]);
+    expect(
+      filterCodexSessions(sessions, notes, { query: "atlas" }).map((item) => item.path)
+    ).toEqual([beta.path]);
+  });
+
+  it("returns the original array when no filter is active and tolerates missing notes", () => {
+    expect(filterCodexSessions(sessions, notes)).toBe(sessions);
+    expect(filterCodexSessions(sessions, notes, { query: "  " })).toBe(sessions);
+    expect(filterCodexSessions(sessions, {}, { tag: "回归" })).toEqual([]);
+    expect(filterCodexSessions(sessions, {}, { query: "导出" })).toEqual([]);
+  });
+
+  it("derives unique, sorted project and model options", () => {
+    const duplicate = summary({
+      path: "/home/tester/.codex/sessions/rollout-dup.jsonl",
+      projectLabel: "codex-demo",
+      models: ["gpt-5", "gpt-5-mini"]
+    });
+    expect(codexSessionProjects([...sessions, duplicate])).toEqual([
+      "atlas-web",
+      "codex-demo"
+    ]);
+    expect(codexSessionModels([...sessions, duplicate])).toEqual([
+      "gpt-5",
+      "gpt-5-codex",
+      "gpt-5-mini"
+    ]);
+    expect(codexSessionProjects([])).toEqual([]);
+    expect(codexSessionModels([])).toEqual([]);
   });
 });
