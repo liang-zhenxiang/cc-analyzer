@@ -81,6 +81,16 @@ export type UsageSessionInput = {
    */
   projectPath?: string;
   /**
+   * 会话在本机日志里的文件路径（Issue #551）。Claude 输入已有
+   * `session.path`；Codex 输入没有 `SessionMeta`，由扫描器把 rollout 的
+   * 文件路径写进这里。备注与标签（`cca-session-notes-v1`）按同一个路径
+   * 做键，标签中心靠它把 Codex 会话关联回本机备注。
+   *
+   * **只作内部关联键**：不参与任何聚合、不渲染进 DOM、不导出。既有聚合
+   * 忽略它，统计口径与加入前逐位相同。
+   */
+  sessionPath?: string;
+  /**
    * Compact boundaries from this session's log (J1), carried for the
    * compaction panel (J3) — `aggregateSessionInput` itself ignores them; the
    * windowed `compactionStats` reads them separately.

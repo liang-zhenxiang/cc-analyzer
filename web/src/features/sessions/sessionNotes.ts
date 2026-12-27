@@ -277,6 +277,20 @@ export function clearSessionNote(path: string): SessionNotesState {
 }
 
 /**
+ * 批量替换整份备注状态（Issue #551 标签中心）：只写一次 `localStorage`、
+ * 只通知一次订阅者。传入与当前状态相同的引用时是空操作（不写、不通知）。
+ *
+ * 调用方先用纯函数（`renameSessionTag` / `mergeSessionTags` /
+ * `deleteSessionTag`）算出下一份状态，再交给这里提交——这样「改哪些条目」
+ * 与「如何落盘 / 广播」各自只有一处实现。
+ */
+export function applySessionNotes(next: SessionNotesState): SessionNotesState {
+  const currentState = getSessionNotes();
+  if (next === currentState) return currentState;
+  return commit(next);
+}
+
+/**
  * 从备注状态派生全部标签（用于筛选下拉）。默认去重并按代码单元序排序，
  * 跨机器稳定；可选 `paths` 把统计范围收窄到当前会话列表里的路径。
  * 接受 `SessionNotesState` 或裸的 `Record<path, SessionNote>`。
@@ -299,6 +313,170 @@ export function allSessionTags(
     }
   }
   return [...tags].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** 标签批量操作的结果（Issue #551）：新状态、受影响会话数、可读错误。 */
+export type SessionTagChange = {
+  state: SessionNotesState;
+  /** 受影响（含该标签）的会话条目数。 */
+  changed: number;
+  /** 操作被拒绝时的中文原因；出错时 `state` 原样返回。 */
+  error?: string;
+};
+
+/** 纯函数不读时钟：改标签保留条目原来的 `updatedAt`（不伪造一次「刚编辑」）。 */
+function replaceEntryTags(
+  entry: SessionNote,
+  nextTags: string[]
+): SessionNote {
+  return { ...entry, tags: nextTags };
+}
+
+/**
+ * 重命名标签（Issue #551，纯函数）：把所有含 `from` 的会话标签里的 `from`
+ * 原位替换为 `to`，保持标签位置、去重、保留备注与 `updatedAt`。
+ *
+ * 规则：
+ * - `from` 不存在（或为空）→ `changed: 0`、原状态引用、无错误；
+ * - `to` trim 后为空 / 超过 24 字 → 可读中文 `error`，状态不变；
+ * - `to === from` → `changed: 0`、原状态引用；
+ * - `to` 已是另一个已存在的标签 → 报错并提示改用合并（不静默合并）；
+ * - 否则返回新状态（未受影响的条目共享原对象引用）与受影响的会话数。
+ */
+export function renameSessionTag(
+  state: SessionNotesState,
+  from: string,
+  to: string
+): SessionTagChange {
+  const source = typeof from === "string" ? from.trim() : "";
+  if (source === "") return { state, changed: 0 };
+  const existing = new Set(allSessionTags(state));
+  if (!existing.has(source)) return { state, changed: 0 };
+
+  const target = typeof to === "string" ? to.trim() : "";
+  if (target === "") {
+    return { state, changed: 0, error: "标签不能为空" };
+  }
+  if (target.length > SESSION_TAG_MAX_LENGTH) {
+    return { state, changed: 0, error: `标签不能超过 ${SESSION_TAG_MAX_LENGTH} 字` };
+  }
+  if (target === source) return { state, changed: 0 };
+  if (existing.has(target)) {
+    return {
+      state,
+      changed: 0,
+      error: `已有同名标签「${target}」，可改用合并`
+    };
+  }
+
+  let changed = 0;
+  const notes = Object.create(null) as Record<string, SessionNote>;
+  for (const [path, entry] of Object.entries(state.notes)) {
+    if (!entry.tags.includes(source)) {
+      notes[path] = entry;
+      continue;
+    }
+    changed += 1;
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of entry.tags) {
+      const next = tag === source ? target : tag;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      tags.push(next);
+    }
+    notes[path] = replaceEntryTags(entry, tags);
+  }
+  if (changed === 0) return { state, changed: 0 };
+  return { state: { notes }, changed };
+}
+
+/**
+ * 合并标签（Issue #551，纯函数）：把 `from` 合并进 `to`。
+ *
+ * - `to` 可以是已存在的标签，也可以是合法的新名字；合并到新名与重命名等价
+ *   （`from` 不存在的校验与重命名相同）；
+ * - 条目已有 `to` 时保留 `to` 的既有位置并移除 `from`；没有 `to` 时在
+ *   `from` 的位置落位（保持标签顺序）；
+ * - 结果去重，备注与 `updatedAt` 保留；`from` 不存在 / `to === from` →
+ *   `changed: 0` 原状态引用；`to` 为空 / 超 24 字 → 可读中文 `error`。
+ */
+export function mergeSessionTags(
+  state: SessionNotesState,
+  from: string,
+  to: string
+): SessionTagChange {
+  const source = typeof from === "string" ? from.trim() : "";
+  if (source === "") return { state, changed: 0 };
+  const existing = new Set(allSessionTags(state));
+  if (!existing.has(source)) return { state, changed: 0 };
+
+  const target = typeof to === "string" ? to.trim() : "";
+  if (target === "") {
+    return { state, changed: 0, error: "标签不能为空" };
+  }
+  if (target.length > SESSION_TAG_MAX_LENGTH) {
+    return { state, changed: 0, error: `标签不能超过 ${SESSION_TAG_MAX_LENGTH} 字` };
+  }
+  if (target === source) return { state, changed: 0 };
+
+  let changed = 0;
+  const notes = Object.create(null) as Record<string, SessionNote>;
+  for (const [path, entry] of Object.entries(state.notes)) {
+    if (!entry.tags.includes(source)) {
+      notes[path] = entry;
+      continue;
+    }
+    changed += 1;
+    const hasTarget = entry.tags.includes(target);
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of entry.tags) {
+      if (tag === source) {
+        if (hasTarget) continue;
+        if (!seen.has(target)) {
+          seen.add(target);
+          tags.push(target);
+        }
+        continue;
+      }
+      if (seen.has(tag)) continue;
+      seen.add(tag);
+      tags.push(tag);
+    }
+    notes[path] = replaceEntryTags(entry, tags);
+  }
+  if (changed === 0) return { state, changed: 0 };
+  return { state: { notes }, changed };
+}
+
+/**
+ * 删除标签（Issue #551，纯函数）：从所有会话的 tags 里移除该标签，备注保留。
+ * 移除后备注与标签都为空的条目直接删除（与「空备注空标签不落盘」一致）；
+ * 标签不存在 / 为空 → `changed: 0` 原状态引用。
+ */
+export function deleteSessionTag(
+  state: SessionNotesState,
+  tag: string
+): SessionTagChange {
+  const target = typeof tag === "string" ? tag.trim() : "";
+  if (target === "") return { state, changed: 0 };
+
+  let changed = 0;
+  const notes = Object.create(null) as Record<string, SessionNote>;
+  for (const [path, entry] of Object.entries(state.notes)) {
+    if (!entry.tags.includes(target)) {
+      notes[path] = entry;
+      continue;
+    }
+    changed += 1;
+    const tags = entry.tags.filter((value) => value !== target);
+    const note = typeof entry.note === "string" ? entry.note : "";
+    if (note.trim() === "" && tags.length === 0) continue;
+    notes[path] = { ...entry, note, tags };
+  }
+  if (changed === 0) return { state, changed: 0 };
+  return { state: { notes }, changed };
 }
 
 /**

@@ -131,6 +131,7 @@ import { SessionGanttPanel } from "./SessionGanttPanel";
 import { PosterPanel } from "./PosterPanel";
 import { ProjectArenaPanel } from "./ProjectArenaPanel";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
+import { TagCenterPanel } from "./TagCenterPanel";
 import { Skeleton } from "../../components/Skeleton";
 import { LensSlot } from "./LensSlot";
 import { UsageLensEditor, UsageLensTrigger } from "./UsageLensBar";
@@ -2006,6 +2007,20 @@ export function UsageOverviewPage({
             <LensSlot id="project-cards" visible={lensVisible}>
               <div className={styles.compactionRow}>
                 <ProjectCardsPanel inputs={inputs} days={days} />
+              </div>
+            </LensSlot>
+
+            {/* 标签中心（Issue #551）：汇总 Claude 与 Codex 的本机备注标签，
+                支持重命名 / 合并 / 删除与按标签展开会话。整行住在项目卡片之后、
+                指纹与工作习惯之前——它是「跨会话的整理入口」，半宽列放不下标签行
+                与会话行。全历史已扫描输入；会话行不显示路径。 */}
+            <LensSlot id="tag-center" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <TagCenterPanel
+                  inputs={inputs}
+                  onRevealRecord={onRevealRecord}
+                  scanning={scanning}
+                />
               </div>
             </LensSlot>
 

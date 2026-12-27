@@ -39,6 +39,7 @@ export const USAGE_SECTIONS: readonly UsageSection[] = [
   { id: "cost-attribution", name: "成本归因" },
   { id: "distribution-row", name: "每日消耗 · 项目分布" },
   { id: "project-cards", name: "项目卡片" },
+  { id: "tag-center", name: "标签中心" },
   { id: "fingerprint-habits", name: "指纹雷达 · 工作习惯" },
   { id: "usage-calendar", name: "消耗日历" },
   { id: "cost-heatmap", name: "成本热点日历" },

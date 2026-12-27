@@ -30,8 +30,14 @@ export function codexProjectLabel(cwd: string | null): string {
 /**
  * 把一份 rollout 适配成 `UsageSessionInput`。没有任何用量事件时返回 null
  * ——空白会话不该冒充一个「0 token 的项目」进入榜单。
+ *
+ * `sessionPath`（Issue #551）是可选的 rollout 文件路径：只用于把 Codex
+ * 会话关联回按同一路径存的本机备注 / 标签，不参与任何聚合，也不进 DOM。
  */
-export function codexRolloutToUsageInput(rollout: CodexRollout): UsageSessionInput | null {
+export function codexRolloutToUsageInput(
+  rollout: CodexRollout,
+  sessionPath?: string
+): UsageSessionInput | null {
   if (rollout.events.length === 0) return null;
 
   const sessionKey = rollout.sessionId ?? "codex";
@@ -61,6 +67,7 @@ export function codexRolloutToUsageInput(rollout: CodexRollout): UsageSessionInp
     records,
     projectLabel: codexProjectLabel(rollout.cwd),
     ...(rollout.cwd ? { projectPath: rollout.cwd } : {}),
+    ...(sessionPath ? { sessionPath } : {}),
     source: "codex"
   };
 }

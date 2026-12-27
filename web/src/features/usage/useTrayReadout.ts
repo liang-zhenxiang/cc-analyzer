@@ -176,7 +176,7 @@ async function readCodexTrayInputs(
           rollout = await parseCodexRolloutAsync(text);
           cache.set(file.path, file.mtimeMs, file.sizeBytes, rollout);
         }
-        const input = codexRolloutToUsageInput(rollout);
+        const input = codexRolloutToUsageInput(rollout, file.path);
         if (input) inputs.push(input);
       } catch {
         // 单个文件读不动只丢这一份；其余文件与 Claude 侧照常。

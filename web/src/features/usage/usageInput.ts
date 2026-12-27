@@ -49,6 +49,8 @@ export function usageInputFromParsed(
     records: parsed.records,
     projectLabel: session.projectLabel,
     projectPath: session.cwd,
+    // 标签中心按同一路径关联本机备注（Issue #551）；既有聚合不读它。
+    sessionPath: session.path,
     // 压缩面板（J3）逐会话读事件；SessionMeta 让 top3 行能重开会话。
     compactEvents: parsed.compactEvents ?? [],
     // 错误聚合（N1）同趟提取：事件 + 逐日分母，纯函数无 IO；
@@ -104,6 +106,8 @@ export function usageInputFromProjection(
     // 与 `usageInputFromParsed` 同一来源：项目的展示路径取扫描元数据，
     // 而不是记录里的 cwd——两条路径的 `projectPath` 必须逐位相同。
     projectPath: session.cwd,
+    // 与完整解析路径同源：两条路径的会话路径必须逐位相同（Issue #551）。
+    sessionPath: session.path,
     compactEvents: projection.compactEvents,
     errorExtract: extractErrorEvents(projection, session),
     toolCalls: extractToolCalls(projection),

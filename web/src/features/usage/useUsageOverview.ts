@@ -476,7 +476,7 @@ export function useUsageOverview() {
             healthCodex.inspectedFiles += 1;
             healthCodex.cacheHits += 1;
             addCodexRolloutToHealth(healthCodex, item.rollout);
-            const input = codexRolloutToUsageInput(item.rollout);
+            const input = codexRolloutToUsageInput(item.rollout, item.file.path);
             if (input) inputs.push(input);
           } else {
             const rollout = await parseCodexRolloutAsync(item.text);
@@ -484,7 +484,7 @@ export function useUsageOverview() {
             healthCodex.inspectedFiles += 1;
             addCodexRolloutToHealth(healthCodex, rollout);
             codexCache.set(item.file.path, item.file.mtimeMs, item.file.sizeBytes, rollout);
-            const input = codexRolloutToUsageInput(rollout);
+            const input = codexRolloutToUsageInput(rollout, item.file.path);
             if (input) inputs.push(input);
           }
         }
