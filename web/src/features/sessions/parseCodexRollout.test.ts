@@ -392,6 +392,18 @@ describe("codexRolloutToUsageInput", () => {
     expect(input).toBeNull();
   });
 
+  it("可选路径只写入 sessionPath，供标签中心关联本机备注（Issue #551）", () => {
+    const rollout = parseCodexRollout(rolloutText());
+    const path = "/Users/tester/.codex/sessions/2026/12/01/rollout.jsonl";
+    const withPath = codexRolloutToUsageInput(rollout, path);
+    expect(withPath?.sessionPath).toBe(path);
+    expect(withPath?.projectPath).toBe(CWD);
+    // 不传路径时形状与之前一致（不新增 undefined 键）。
+    const withoutPath = codexRolloutToUsageInput(rollout);
+    expect(withoutPath).not.toBeNull();
+    expect("sessionPath" in (withoutPath as object)).toBe(false);
+  });
+
   it("projectLabel 取 cwd 末段；缺 cwd 时退回显式名字", () => {
     expect(codexProjectLabel("/Users/tester/repo/demo")).toBe("demo");
     expect(codexProjectLabel("/Users/tester/repo/demo/")).toBe("demo");

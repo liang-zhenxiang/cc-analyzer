@@ -8,12 +8,16 @@ import {
   __reloadSessionNotesForTest,
   __setSessionNotesForTest,
   allSessionTags,
+  applySessionNotes,
   clearSessionNote,
+  deleteSessionTag,
   getSessionNote,
   getSessionNotes,
   loadSessionNotes,
+  mergeSessionTags,
   normalizeSessionTags,
   parseSessionNotes,
+  renameSessionTag,
   resetSessionNotesForTest,
   setSessionNote,
   subscribeSessionNotes,
@@ -337,5 +341,200 @@ describe("allSessionTags", () => {
     };
     expect(allSessionTags(state, [PATH_A])).toEqual(["在列表"]);
     expect(allSessionTags(state, [])).toEqual([]);
+  });
+});
+
+describe("标签批量操作（Issue #551）", () => {
+  const PATH_C = "/Users/tester/.claude/projects/-repo-c/session-c.jsonl";
+  const PATH_D = "/Users/tester/.claude/projects/-repo-d/session-d.jsonl";
+
+  function baseState(): SessionNotesState {
+    return {
+      notes: {
+        [PATH_A]: { note: "有备注", tags: ["回归", "重要"], updatedAt: 100 },
+        [PATH_B]: { note: "", tags: ["回归"], updatedAt: 200 },
+        [PATH_C]: { note: "不受影响", tags: ["其他"], updatedAt: 300 }
+      }
+    };
+  }
+
+  it("renameSessionTag：所有含 from 的会话原位替换、去重、保留备注与 updatedAt", () => {
+    const state = baseState();
+    const result = renameSessionTag(state, "回归", "复现");
+
+    expect(result.error).toBeUndefined();
+    expect(result.changed).toBe(2);
+    expect(result.state).not.toBe(state);
+    expect(result.state.notes[PATH_A]).toEqual({
+      note: "有备注",
+      tags: ["复现", "重要"],
+      updatedAt: 100
+    });
+    expect(result.state.notes[PATH_B]).toEqual({
+      note: "",
+      tags: ["复现"],
+      updatedAt: 200
+    });
+    // 未受影响的条目共享原对象引用；原状态不被修改。
+    expect(result.state.notes[PATH_C]).toBe(state.notes[PATH_C]);
+    expect(state.notes[PATH_A]?.tags).toEqual(["回归", "重要"]);
+    expect(Object.getPrototypeOf(result.state.notes)).toBeNull();
+  });
+
+  it("renameSessionTag：from trim 后匹配；不存在 / 相同 / 非法目标都无变化", () => {
+    const state = baseState();
+
+    const trimmed = renameSessionTag(state, " 回归 ", "复现");
+    expect(trimmed.changed).toBe(2);
+    expect(trimmed.state.notes[PATH_A]?.tags).toEqual(["复现", "重要"]);
+
+    const unknown = renameSessionTag(state, "不存在", "复现");
+    expect(unknown).toEqual({ state, changed: 0 });
+    expect(unknown.state).toBe(state);
+
+    const same = renameSessionTag(state, "回归", " 回归 ");
+    expect(same.changed).toBe(0);
+    expect(same.state).toBe(state);
+
+    const empty = renameSessionTag(state, "回归", "   ");
+    expect(empty.changed).toBe(0);
+    expect(empty.state).toBe(state);
+    expect(empty.error).toContain("不能为空");
+
+    const tooLong = renameSessionTag(state, "回归", "长".repeat(SESSION_TAG_MAX_LENGTH + 1));
+    expect(tooLong.changed).toBe(0);
+    expect(tooLong.state).toBe(state);
+    expect(tooLong.error).toContain(String(SESSION_TAG_MAX_LENGTH));
+  });
+
+  it("renameSessionTag：目标已是另一个已存在的标签时报错并提示改用合并", () => {
+    const state = baseState();
+    const result = renameSessionTag(state, "回归", "重要");
+    expect(result.changed).toBe(0);
+    expect(result.state).toBe(state);
+    expect(result.error).toContain("已有同名标签");
+    expect(result.error).toContain("合并");
+    expect(state.notes[PATH_A]?.tags).toEqual(["回归", "重要"]);
+  });
+
+  it("mergeSessionTags：合并到已存在标签时保留目标位置、去重、保留备注与 updatedAt", () => {
+    const state: SessionNotesState = {
+      notes: {
+        [PATH_A]: { note: "备注 A", tags: ["回归", "重要", "其他"], updatedAt: 100 },
+        [PATH_B]: { note: "", tags: ["回归"], updatedAt: 200 },
+        [PATH_C]: { note: "只在目标", tags: ["重要"], updatedAt: 300 }
+      }
+    };
+    const result = mergeSessionTags(state, "回归", "重要");
+    expect(result.error).toBeUndefined();
+    expect(result.changed).toBe(2);
+    expect(result.state.notes[PATH_A]).toEqual({
+      note: "备注 A",
+      tags: ["重要", "其他"],
+      updatedAt: 100
+    });
+    expect(result.state.notes[PATH_B]).toEqual({ note: "", tags: ["重要"], updatedAt: 200 });
+    expect(result.state.notes[PATH_C]).toBe(state.notes[PATH_C]);
+    expect(state.notes[PATH_A]?.tags).toEqual(["回归", "重要", "其他"]);
+  });
+
+  it("mergeSessionTags：合并到新名字等同于重命名；未知 from / 相同 / 非法目标无变化", () => {
+    const state = baseState();
+    const renamed = mergeSessionTags(state, "回归", "复现");
+    expect(renamed.changed).toBe(2);
+    expect(renamed.state.notes[PATH_A]?.tags).toEqual(["复现", "重要"]);
+    expect(renamed.state.notes[PATH_B]?.tags).toEqual(["复现"]);
+
+    const unknown = mergeSessionTags(state, "不存在", "重要");
+    expect(unknown).toEqual({ state, changed: 0 });
+    expect(unknown.state).toBe(state);
+
+    const same = mergeSessionTags(state, "回归", "回归");
+    expect(same.changed).toBe(0);
+    expect(same.state).toBe(state);
+
+    const empty = mergeSessionTags(state, "回归", " ");
+    expect(empty.changed).toBe(0);
+    expect(empty.state).toBe(state);
+    expect(empty.error).toContain("不能为空");
+
+    const tooLong = mergeSessionTags(state, "回归", "长".repeat(SESSION_TAG_MAX_LENGTH + 1));
+    expect(tooLong.changed).toBe(0);
+    expect(tooLong.state).toBe(state);
+    expect(tooLong.error).toContain(String(SESSION_TAG_MAX_LENGTH));
+  });
+
+  it("deleteSessionTag：移除标签、保留备注；空备注空标签条目被清理；未知标签无变化", () => {
+    const state: SessionNotesState = {
+      notes: {
+        [PATH_A]: { note: "保留备注", tags: ["回归", "重要"], updatedAt: 100 },
+        [PATH_B]: { note: "", tags: ["回归"], updatedAt: 200 },
+        [PATH_C]: { note: "只有备注", tags: ["回归"], updatedAt: 300 },
+        [PATH_D]: { note: "不受影响", tags: ["其他"], updatedAt: 400 }
+      }
+    };
+    const result = deleteSessionTag(state, "回归");
+    expect(result.error).toBeUndefined();
+    expect(result.changed).toBe(3);
+    expect(result.state.notes[PATH_A]).toEqual({
+      note: "保留备注",
+      tags: ["重要"],
+      updatedAt: 100
+    });
+    // 备注与标签都空了 → 条目删除（与既有「空备注空标签不落盘」一致）。
+    expect(result.state.notes[PATH_B]).toBeUndefined();
+    // 备注保留、标签清空 → 条目保留。
+    expect(result.state.notes[PATH_C]).toEqual({
+      note: "只有备注",
+      tags: [],
+      updatedAt: 300
+    });
+    expect(result.state.notes[PATH_D]).toBe(state.notes[PATH_D]);
+    expect(state.notes[PATH_B]).toBeDefined();
+
+    const unknown = deleteSessionTag(state, "不存在");
+    expect(unknown).toEqual({ state, changed: 0 });
+    expect(unknown.state).toBe(state);
+
+    const empty = deleteSessionTag(state, "  ");
+    expect(empty.changed).toBe(0);
+    expect(empty.state).toBe(state);
+  });
+
+  it("applySessionNotes：一次写入 localStorage、只通知一次；无变化不写不通知", () => {
+    __setSessionNotesForTest({
+      notes: {
+        [PATH_A]: { note: "有备注", tags: ["回归", "重要"], updatedAt: 100 },
+        [PATH_B]: { note: "", tags: ["回归"], updatedAt: 200 }
+      }
+    });
+    const listener = vi.fn();
+    const unsubscribe = subscribeSessionNotes(listener);
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+
+    const result = renameSessionTag(getSessionNotes(), "回归", "复现");
+    expect(applySessionNotes(result.state)).toBe(result.state);
+    expect(listener).toHaveBeenCalledTimes(1);
+    const writes = setItem.mock.calls.filter(([key]) => key === SESSION_NOTES_STORAGE_KEY);
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(SESSION_NOTES_STORAGE_KEY) as string)).toEqual(
+      result.state
+    );
+
+    // 同一个引用：空操作，不写也不通知。
+    expect(applySessionNotes(getSessionNotes())).toBe(result.state);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(
+      setItem.mock.calls.filter(([key]) => key === SESSION_NOTES_STORAGE_KEY)
+    ).toHaveLength(1);
+
+    // 合并 / 删除同样只通知一次。
+    const merged = mergeSessionTags(getSessionNotes(), "复现", "重要");
+    applySessionNotes(merged.state);
+    expect(listener).toHaveBeenCalledTimes(2);
+    const deleted = deleteSessionTag(getSessionNotes(), "重要");
+    applySessionNotes(deleted.state);
+    expect(listener).toHaveBeenCalledTimes(3);
+    unsubscribe();
   });
 });

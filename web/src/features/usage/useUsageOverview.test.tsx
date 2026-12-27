@@ -439,6 +439,8 @@ describe("useUsageOverview", () => {
     expect(codexInput).toBeDefined();
     expect(codexInput?.projectLabel).toBe("demo");
     expect(codexInput?.projectPath).toBe("/Users/tester/repo/demo");
+    // 标签中心按 rollout 路径关联本机备注（Issue #551）。
+    expect(codexInput?.sessionPath).toBe(codexPath);
     expect(codexInput?.records).toHaveLength(1);
     expect(codexInput?.records[0]?.model).toBe("gpt-5-codex");
     // input 扣掉缓存：14,176 - 2,048；缓存读单列，reasoning 不另加。
