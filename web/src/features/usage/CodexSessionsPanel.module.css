@@ -392,27 +392,61 @@
   white-space: nowrap;
 }
 
-/* 按标签筛选（Issue #541）：只在窗口内会话出现过标签时渲染。
-   native select 自带键盘与读屏语义，风格与 Claude 会话列表的标签下拉一致。 */
-.tagFilter {
+/* 筛选控制条（Issue #553）：搜索 + 项目 + 模型 + 标签取交集，紧凑排列、
+   可换行；960 + 130% 下靠 wrap 折行，不横向溢出。
+   标签只在窗口内会话出现过标签时渲染，项目 / 模型只要有会话就渲染。 */
+.filters {
   display: flex;
   min-width: 0;
-  align-items: center;
-  gap: var(--sp-2);
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2) var(--sp-3);
 }
 
-.tagFilterLabel {
+.filterField {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--sp-05);
+}
+
+.searchField {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+
+.filterLabel {
   color: var(--text-tertiary);
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
   white-space: nowrap;
 }
 
-.tagFilterSelect {
+.searchControl {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 320px;
+}
+
+.searchClear {
+  flex: none;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.filterSelect {
   height: var(--control-h);
   min-width: 0;
   max-width: 200px;
-  flex: 0 1 auto;
   padding: 0 var(--sp-2);
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
@@ -423,9 +457,17 @@
   text-overflow: ellipsis;
 }
 
-.tagFilterSelect:focus-visible {
+.filterSelect:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-offset);
+}
+
+.count {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 备注与标签编辑区（Issue #541）：内联在展开详情里，不套浮层。

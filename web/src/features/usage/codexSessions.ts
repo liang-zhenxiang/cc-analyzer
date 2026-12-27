@@ -1,6 +1,7 @@
 import { addLocalDays, dayStartOf } from "./usageAggregations";
 import { codexProjectLabel } from "./codexInput";
 import type { CodexRollout } from "../sessions/parseCodexRollout";
+import type { SessionNote } from "../sessions/sessionNotes";
 
 /**
  * Codex 会话只读摘要（Issue #489）。
@@ -229,4 +230,88 @@ export function buildCodexSessionSummaries(
   });
 
   return summaries.slice(0, CODEX_SESSIONS_LIMIT);
+}
+
+/** 多维筛选条件（Issue #553）：空字符串 / 空白查询表示不启用该维。 */
+export type CodexSessionFilter = {
+  query?: string;
+  project?: string;
+  model?: string;
+  tag?: string;
+};
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** 当前会话列表里出现过的项目显示名（去重、按码元排序）。 */
+export function codexSessionProjects(
+  sessions: readonly CodexSessionSummary[]
+): string[] {
+  const projects = new Set<string>();
+  for (const session of sessions) projects.add(session.projectLabel);
+  return [...projects].sort(compareCodePoint);
+}
+
+/** 当前会话列表里出现过的模型名（去重、按码元排序）。 */
+export function codexSessionModels(
+  sessions: readonly CodexSessionSummary[]
+): string[] {
+  const models = new Set<string>();
+  for (const session of sessions) {
+    for (const model of session.models) {
+      if (model !== "") models.add(model);
+    }
+  }
+  return [...models].sort(compareCodePoint);
+}
+
+function searchableTexts(
+  summary: CodexSessionSummary,
+  note: SessionNote | undefined
+): string[] {
+  const texts = [summary.projectLabel, ...summary.models];
+  if (summary.sessionId !== null && summary.sessionId !== "") {
+    texts.push(summary.sessionId);
+  }
+  if (note !== undefined) {
+    if (note.note !== "") texts.push(note.note);
+    texts.push(...note.tags);
+  }
+  return texts;
+}
+
+/**
+ * Codex 会话的多维筛选（Issue #553）：搜索、项目、模型、标签取交集。
+ *
+ * - 搜索：trim 后大小写不敏感的子串匹配，只查项目显示名、模型名、会话 ID
+ *   与对应备注的正文 / 标签；**不查 `path` 与 `cwd`**（隐私边界，路径不进
+ *   匹配面）；空查询不筛选。
+ * - 项目 / 模型 / 标签：精确相等；空字符串表示「全部」。模型筛选按
+ *   `summary.models` 包含判断，多模型会话选任一模型都命中。
+ * - 没有任何条件生效时原样返回传入的数组引用。
+ */
+export function filterCodexSessions(
+  sessions: readonly CodexSessionSummary[],
+  notes: Readonly<Record<string, SessionNote>>,
+  filter: CodexSessionFilter = {}
+): readonly CodexSessionSummary[] {
+  const query = (filter.query ?? "").trim().toLowerCase();
+  const project = filter.project ?? "";
+  const model = filter.model ?? "";
+  const tag = filter.tag ?? "";
+  if (query === "" && project === "" && model === "" && tag === "") {
+    return sessions;
+  }
+
+  return sessions.filter((summary) => {
+    if (project !== "" && summary.projectLabel !== project) return false;
+    if (model !== "" && !summary.models.includes(model)) return false;
+    const note = notes[summary.path];
+    if (tag !== "" && !(note?.tags.includes(tag) ?? false)) return false;
+    if (query === "") return true;
+    return searchableTexts(summary, note).some((text) =>
+      text.toLowerCase().includes(query)
+    );
+  });
 }

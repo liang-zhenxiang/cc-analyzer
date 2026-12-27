@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgesProvider } from "../../api/bridges";
@@ -623,7 +623,7 @@ describe("Codex 会话备注与标签（Issue #541）", () => {
       setSessionNote(SWITCH_PATH, { note: "B", tags: ["重要"] });
     });
     await user.selectOptions(select, "回归");
-    expect(screen.getByText("没有带该标签的 Codex 会话")).toBeVisible();
+    expect(screen.getByText("没有符合条件的 Codex 会话")).toBeVisible();
     expect(screen.queryByText(/近 90 天没有 Codex 会话/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Codex 会话：/ })).toBeNull();
 
@@ -644,6 +644,218 @@ describe("Codex 会话备注与标签（Issue #541）", () => {
     expect(await screen.findAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
     expect(document.querySelector('[data-probe="codex-session-note-hint"]')).toBeNull();
     expect(screen.queryByRole("combobox", { name: "按标签筛选 Codex 会话" })).toBeNull();
+  });
+});
+
+describe("Codex 会话搜索与多维筛选（Issue #553）", () => {
+  function renderWithBridges(bridges: Bridges) {
+    return render(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel now={NOW} onClose={vi.fn()} />
+      </BridgesProvider>
+    );
+  }
+
+  it("searches project, model, session id, note and tags with a clear button and count", async () => {
+    const user = userEvent.setup();
+    setSessionNote(MAIN_PATH, { note: "排查导出字段", tags: ["回归"] });
+    setSessionNote(SWITCH_PATH, { note: "升级依赖", tags: ["维护"] });
+    const { container } = renderPanel(createCodexBridges(mainFiles()));
+
+    await screen.findAllByRole("button", { name: /^Codex 会话：/ });
+    const search = screen.getByRole("textbox", { name: "搜索 Codex 会话" });
+    expect(search).toHaveAttribute("data-probe", "codex-session-search");
+    expect(search).toHaveAttribute("placeholder", "搜项目、模型、会话 ID、备注或标签…");
+    expect(screen.getByText("2 个会话")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "清除搜索" })).toBeNull();
+
+    await user.type(search, "  CODEX-DEMO  ");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /Codex 会话：codex-demo/ })).toBeVisible();
+    expect(screen.getByText("1 / 2 个会话")).toBeVisible();
+    expect(screen.getByRole("button", { name: "清除搜索" })).toHaveAttribute(
+      "data-probe",
+      "codex-session-search-clear"
+    );
+
+    // 清除按钮只清空搜索，恢复全部。
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(search).toHaveValue("");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
+    expect(screen.getByText("2 个会话")).toBeVisible();
+
+    // 模型 / 会话 ID / 备注 / 标签都在匹配面里。
+    await user.type(search, "GPT-5-CODEX");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
+    expect(screen.getByText("2 / 2 个会话")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+
+    for (const [query, expected] of [
+      ["codex-main", "codex-demo"],
+      ["排查", "codex-demo"],
+      ["维护", "codex-two"]
+    ] as const) {
+      await user.type(search, query);
+      expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+      expect(screen.getByRole("button", { name: new RegExp(`Codex 会话：${expected}`) })).toBeVisible();
+      expect(screen.getByText("1 / 2 个会话")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    }
+
+    // 路径 / cwd 不进匹配面：搜索路径片段得到如实空态。
+    await user.type(search, "/home/tester");
+    expect(screen.queryAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(0);
+    expect(screen.getByText("0 / 2 个会话")).toBeVisible();
+    expect(screen.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+    // 清掉用户输入后再验 DOM：不把会话路径 / 文件名渲染到任何地方。
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(container.innerHTML).not.toContain("/home/tester");
+    expect(container.innerHTML).not.toContain(".jsonl");
+  });
+
+  it("filters by project, model and tag with intersection, count and an honest empty state", async () => {
+    const user = userEvent.setup();
+    setSessionNote(MAIN_PATH, { note: "", tags: ["回归"] });
+    setSessionNote(SWITCH_PATH, { note: "", tags: ["回归", "维护"] });
+    const { container } = renderPanel(createCodexBridges(mainFiles()));
+
+    await screen.findAllByRole("button", { name: /^Codex 会话：/ });
+    const projectSelect = screen.getByRole("combobox", { name: "按项目筛选 Codex 会话" });
+    const modelSelect = screen.getByRole("combobox", { name: "按模型筛选 Codex 会话" });
+    const tagSelect = screen.getByRole("combobox", { name: "按标签筛选 Codex 会话" });
+    expect(projectSelect).toHaveAttribute("data-probe", "codex-project-filter");
+    expect(modelSelect).toHaveAttribute("data-probe", "codex-model-filter");
+    expect(
+      within(projectSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["全部项目", "codex-demo", "codex-two"]);
+    expect(
+      within(modelSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["全部模型", "gpt-5", "gpt-5-codex"]);
+
+    await user.selectOptions(tagSelect, "回归");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
+    expect(screen.getByText("2 / 2 个会话")).toBeVisible();
+
+    await user.selectOptions(projectSelect, "codex-two");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /Codex 会话：codex-two/ })).toBeVisible();
+    expect(screen.getByText("1 / 2 个会话")).toBeVisible();
+
+    // 多模型会话选任一模型都命中。
+    await user.selectOptions(modelSelect, "gpt-5");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    await user.selectOptions(modelSelect, "gpt-5-codex");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    await user.selectOptions(modelSelect, "gpt-5");
+
+    const search = screen.getByRole("textbox", { name: "搜索 Codex 会话" });
+    await user.type(search, "demo");
+    expect(screen.queryAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(0);
+    expect(screen.getByText("0 / 2 个会话")).toBeVisible();
+    expect(screen.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+    const summary = screen.getByText(/当前条件：/);
+    expect(summary).toHaveTextContent("搜索「demo」");
+    expect(summary).toHaveTextContent("项目「codex-two」");
+    expect(summary).toHaveTextContent("模型「gpt-5」");
+    expect(summary).toHaveTextContent("标签「回归」");
+    expect(container.innerHTML).not.toContain("/home/tester");
+    expect(container.innerHTML).not.toContain(".jsonl");
+
+    await user.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
+    expect(screen.getByText("2 个会话")).toBeVisible();
+    expect(search).toHaveValue("");
+    expect(projectSelect).toHaveValue("");
+    expect(modelSelect).toHaveValue("");
+    expect(tagSelect).toHaveValue("");
+  });
+
+  it("collapses a filtered-out open session and does not reopen it after clearing filters", async () => {
+    const user = userEvent.setup();
+    renderPanel(createCodexBridges(mainFiles()));
+
+    const row = await screen.findByRole("button", { name: /Codex 会话：codex-demo/ });
+    await user.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "codex-demo 的 Codex 会话详情" })).toBeVisible();
+
+    const search = screen.getByRole("textbox", { name: "搜索 Codex 会话" });
+    await user.type(search, "codex-two");
+    expect(screen.queryByRole("region", { name: "codex-demo 的 Codex 会话详情" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+
+    await user.clear(search);
+    await user.type(search, "zzz-no-match");
+    expect(screen.getByText("没有符合条件的 Codex 会话")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(2);
+    const restored = screen.getByRole("button", { name: /Codex 会话：codex-demo/ });
+    expect(restored).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "codex-demo 的 Codex 会话详情" })).toBeNull();
+  });
+
+  it("renders project and model filters even when only one project and model exist", async () => {
+    const user = userEvent.setup();
+    renderPanel(createCodexBridges({ [MAIN_PATH]: mainFiles()[MAIN_PATH]! }));
+
+    await screen.findByRole("button", { name: /Codex 会话：codex-demo/ });
+    expect(screen.getByText("1 个会话")).toBeVisible();
+    const projectSelect = screen.getByRole("combobox", { name: "按项目筛选 Codex 会话" });
+    const modelSelect = screen.getByRole("combobox", { name: "按模型筛选 Codex 会话" });
+    expect(
+      within(projectSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["全部项目", "codex-demo"]);
+    expect(
+      within(modelSelect)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["全部模型", "gpt-5-codex"]);
+    expect(screen.queryByRole("combobox", { name: "按标签筛选 Codex 会话" })).toBeNull();
+
+    await user.selectOptions(projectSelect, "codex-demo");
+    await user.selectOptions(modelSelect, "gpt-5-codex");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    expect(screen.getByText("1 / 1 个会话")).toBeVisible();
+  });
+
+  it("falls back stale project, model and tag selections to all after a rescan", async () => {
+    const user = userEvent.setup();
+    setSessionNote(SWITCH_PATH, { note: "", tags: ["回归"] });
+    const bridgesA = createCodexBridges(mainFiles());
+    const bridgesB = createCodexBridges({ [MAIN_PATH]: mainFiles()[MAIN_PATH]! });
+    const { rerender } = renderWithBridges(bridgesA);
+
+    await screen.findAllByRole("button", { name: /^Codex 会话：/ });
+    const projectSelect = screen.getByRole("combobox", { name: "按项目筛选 Codex 会话" });
+    const modelSelect = screen.getByRole("combobox", { name: "按模型筛选 Codex 会话" });
+    const tagSelect = screen.getByRole("combobox", { name: "按标签筛选 Codex 会话" });
+    await user.selectOptions(projectSelect, "codex-two");
+    await user.selectOptions(modelSelect, "gpt-5");
+    await user.selectOptions(tagSelect, "回归");
+    expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1);
+    expect(screen.getByText("1 / 2 个会话")).toBeVisible();
+
+    // 重新扫描（换一份 fs → 新的扫描）：旧项目 / 模型 / 标签都不存在了。
+    rerender(
+      <BridgesProvider bridges={bridgesB}>
+        <CodexSessionsPanel now={NOW} onClose={vi.fn()} />
+      </BridgesProvider>
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /^Codex 会话：/ })).toHaveLength(1)
+    );
+    expect(screen.getByRole("button", { name: /Codex 会话：codex-demo/ })).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "按项目筛选 Codex 会话" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "按模型筛选 Codex 会话" })).toHaveValue("");
+    expect(screen.queryByRole("combobox", { name: "按标签筛选 Codex 会话" })).toBeNull();
+    expect(screen.getByText("1 个会话")).toBeVisible();
   });
 });
 
