@@ -383,7 +383,9 @@ export function UsageOverviewPage({
   dayRequest,
   onDayRequestHandled,
   viewRequest,
-  onViewRequestHandled
+  onViewRequestHandled,
+  codexRequest,
+  onCodexRequestHandled
 }: {
   /** 压缩统计 top3 行的「打开会话」回调；缺省（单测）时行不可点。 */
   onOpenSession?: (session: SessionMeta) => void;
@@ -403,6 +405,13 @@ export function UsageOverviewPage({
   viewRequest?: { view: UsageView; nonce: number } | null;
   /** 请求已消费的信号（AppShell 据此把 `viewRequest` 置回 null）。 */
   onViewRequestHandled?: () => void;
+  /**
+   * 全局搜索的 Codex 命中（Issue #555）：切到「用量」档、打开 Codex 会话
+   * 面板，并把路径交给面板展开对应会话。与 `viewRequest` 同款请求 + nonce 握手。
+   */
+  codexRequest?: { path: string; nonce: number } | null;
+  /** 请求已消费的信号（AppShell 据此把 `codexRequest` 置回 null）。 */
+  onCodexRequestHandled?: () => void;
 } = {}) {
   const {
     inputs,
@@ -448,11 +457,21 @@ export function UsageOverviewPage({
   // 不会漏画 `position: fixed` 之外的普通块。
   const [codexSessionsOpen, setCodexSessionsOpen] = useState(false);
   const codexSessionsEntryRef = useRef<HTMLButtonElement>(null);
+  // 全局搜索 → Codex 会话展开（Issue #555）：页面先消费外部请求，再把
+  // `path` 转成面板的 `openRequest`，面板消费后回调收口。
+  const [codexPanelRequest, setCodexPanelRequest] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
+  const closeCodexPanelRequest = useCallback(() => setCodexPanelRequest(null), []);
   const toggleCodexSessions = useCallback(() => {
     setCodexSessionsOpen((open) => !open);
+    // 手动开合面板时不沿用未消费的搜索跳转请求。
+    setCodexPanelRequest(null);
   }, []);
   const closeCodexSessions = useCallback(() => {
     setCodexSessionsOpen(false);
+    setCodexPanelRequest(null);
     // 收起后把焦点还回入口：入口一直挂载着，不需要等下一帧。
     codexSessionsEntryRef.current?.focus();
   }, []);
@@ -485,6 +504,19 @@ export function UsageOverviewPage({
     setView(viewRequest.view);
     onViewRequestHandled?.();
   }, [viewRequest, onViewRequestHandled]);
+  // 全局搜索 → Codex 会话（Issue #555）：切到「用量」档（面板住在该档的
+  // 跨来源板块里）、打开 Codex 面板，把路径转成面板的 openRequest；同一
+  // nonce 不重复消费，页面懒加载挂载后照样生效。
+  const consumedCodexRequestRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!codexRequest) return;
+    if (consumedCodexRequestRef.current === codexRequest.nonce) return;
+    consumedCodexRequestRef.current = codexRequest.nonce;
+    setView("usage");
+    setCodexSessionsOpen(true);
+    setCodexPanelRequest({ path: codexRequest.path, nonce: codexRequest.nonce });
+    onCodexRequestHandled?.();
+  }, [codexRequest, onCodexRequestHandled]);
   // 报告落款要写版本号；取不到就留空（宁可少一行信息，也不写一个假版本）。
   const [appVersion, setAppVersion] = useState("");
   const bridges = useBridges();
@@ -1934,7 +1966,13 @@ export function UsageOverviewPage({
               onToggleCodexSessions={toggleCodexSessions}
               codexSessionsEntryRef={codexSessionsEntryRef}
             />
-            {codexSessionsOpen ? <CodexSessionsPanel onClose={closeCodexSessions} /> : null}
+            {codexSessionsOpen ? (
+              <CodexSessionsPanel
+                onClose={closeCodexSessions}
+                openRequest={codexPanelRequest}
+                onOpenRequestHandled={closeCodexPanelRequest}
+              />
+            ) : null}
           </LensSlot>
 
           {/* 跨来源统一时间轴（Issue #491）：紧接「跨来源对比」。对比回答

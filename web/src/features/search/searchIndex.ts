@@ -4,6 +4,7 @@ import type { SessionNote } from "../sessions/sessionNotes";
 import { stripAnsi } from "../../lib/ansi";
 import { formatProjectPath } from "../../lib/format";
 import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
+import type { CodexSessionSummary } from "../usage/codexSessions";
 import { messageSourceOf, noteSourceOf, sourcesOfRecord } from "./searchSources";
 import type { SearchSource } from "./searchSources";
 
@@ -13,7 +14,9 @@ import type { SearchSource } from "./searchSources";
  * Five record sources feed it (see `searchSources.ts` for the extraction rules):
  * the user / assistant message text, tool output, the file paths a tool touched,
  * the text of a failed tool call, and — as a session-level sixth source
- * (Issue #523) — the user's own notes and tags. v1 is deliberately plain: no
+ * (Issue #523) — the user's own notes and tags. Codex sessions add a seventh
+ * session-level source (Issue #555): project / model / session id / notes /
+ * tags, never the rollout path or cwd. v1 is deliberately plain: no
  * fuzzy matching, no ranking tricks — the problem it solves is "I cannot find
  * that conversation at all", and a substring that finds it beats a ranker that
  * almost does. The index never touches disk: search history is nobody's
@@ -128,6 +131,47 @@ export function noteEntryOf(session: SessionMeta, note: SessionNote): SearchEntr
   };
 }
 
+/**
+ * Codex 会话的会话级条目（Issue #555）：每个会话固定产出一条，可按项目 /
+ * 模型 / 会话 ID / 备注 / 标签搜到；**不含 rollout 路径与 cwd**（隐私边界，
+ * 与 Codex 会话面板的筛选口径一致）。空字段整行省略，项目名兜底「Codex」，
+ * 所以即使全部字段为空也不会产生一条空 haystack。时间戳取最后一次调用时刻
+ * `endedAt`——时间筛选与分布统计描述的是会话发生在什么时候。`recordId` 为
+ * `null`：跳转只落到该会话，不定位记录。
+ */
+export function codexEntryOf(
+  summary: CodexSessionSummary,
+  note?: SessionNote
+): SearchEntry {
+  const projectLabel = stripAnsi(summary.projectLabel).trim() || "Codex";
+  const models = summary.models
+    .map((model) => stripAnsi(model).trim())
+    .filter((model) => model.length > 0);
+  const sessionId =
+    summary.sessionId === null ? "" : stripAnsi(summary.sessionId).trim();
+  const noteText = note === undefined ? "" : stripAnsi(note.note).trim();
+  const tags = (note?.tags ?? [])
+    .map((tag) => stripAnsi(tag).trim())
+    .filter((tag) => tag.length > 0);
+
+  const parts: string[] = [`项目：${projectLabel}`];
+  if (models.length > 0) parts.push(`模型：${models.join("、")}`);
+  if (sessionId !== "") parts.push(`会话 ID：${sessionId}`);
+  if (noteText !== "") parts.push(`备注：${noteText}`);
+  if (tags.length > 0) parts.push(`标签：${tags.join("、")}`);
+
+  const text = parts.join("\n");
+  return {
+    sessionPath: summary.path,
+    projectLabel,
+    recordId: null,
+    timestamp: summary.endedAt,
+    source: "codex",
+    haystack: text.toLowerCase(),
+    text
+  };
+}
+
 const SNIPPET_RADIUS = 32;
 
 /**
@@ -196,6 +240,8 @@ export function scanHits(
     if (!matchesFilter(entry, filter)) continue;
     const at = entry.haystack.indexOf(query);
     if (at === -1) continue;
+    // 会话级条目（备注 / Codex）共用 `null` 槽位，但各自挂在不同的会话路径下
+    // （Claude 的 `.claude/...` 与 Codex 的 `.codex/...`），不会互相顶掉。
     const recordKey = `${entry.sessionPath}\u0000${
       entry.recordId === null ? "\u0000note" : entry.recordId
     }`;
@@ -362,6 +408,8 @@ export class GlobalSearchIndex {
   private sessionMetas = new Map<string, SessionMeta>();
   /** 当前备注状态（localStorage 的纯内存镜像）；只保留在索引生命周期内。 */
   private notes: Readonly<Record<string, SessionNote>> = {};
+  /** Codex 会话摘要（按需扫描写入，Issue #555）；只存内存，不落盘。 */
+  private codexSessions: readonly CodexSessionSummary[] = [];
 
   get size(): number {
     return this.entries.length;
@@ -370,6 +418,7 @@ export class GlobalSearchIndex {
   /**
    * `size` 的公开别名：浮层的读数说的是「条目」（一条记录可能产出两个），
    * 而进度分数说的是「会话」，两个数各有各的用途，名字必须分得开。
+   * 条目数含全部来源（含备注与 Codex 会话条目）。
    */
   get entryCount(): number {
     return this.entries.length;
@@ -381,9 +430,14 @@ export class GlobalSearchIndex {
     this.knownPaths = new Set();
     this.sessionMetas = new Map();
     this.notes = {};
+    this.codexSessions = [];
   }
 
-  /** Distinct sessions indexed — the progress numerator. */
+  /**
+   * Distinct Claude sessions indexed — the progress numerator. Codex sessions
+   * live in their own store and deliberately do not count here, so the
+   * 「已索引 N / M 个会话」progress stays a Claude-only reading.
+   */
   get sessionCount(): number {
     return this.knownPaths.size;
   }
@@ -394,17 +448,23 @@ export class GlobalSearchIndex {
 
   /**
    * 备注/标签变化时调用：先摘掉旧的全部 `note` 条目再按当前备注重建，
-   * 所以修改与清除都不会残留旧文本。备注只对已索引的会话生效——尚未扫描到
-   * 的会话会在 `add` 时按这份状态补上自己的条目。
+   * 所以修改与清除都不会残留旧文本；Codex 条目里的备注与标签也同步重建
+   * （Issue #555）。备注只对已索引的会话生效——尚未扫描到的会话会在
+   * `add` 时按这份状态补上自己的条目。
    */
   setNotes(notes: Readonly<Record<string, SessionNote>>): void {
     this.notes = notes;
     this.rebuildNoteEntries();
+    this.rebuildCodexEntries();
+  }
+
+  private noteFor(path: string): SessionNote | undefined {
+    if (!Object.prototype.hasOwnProperty.call(this.notes, path)) return undefined;
+    return this.notes[path];
   }
 
   private noteEntryFor(session: SessionMeta): SearchEntry | null {
-    if (!Object.prototype.hasOwnProperty.call(this.notes, session.path)) return null;
-    const note = this.notes[session.path];
+    const note = this.noteFor(session.path);
     return note === undefined ? null : noteEntryOf(session, note);
   }
 
@@ -413,6 +473,23 @@ export class GlobalSearchIndex {
     for (const session of this.sessionMetas.values()) {
       const entry = this.noteEntryFor(session);
       if (entry !== null) this.entries.push(entry);
+    }
+  }
+
+  /**
+   * 按需索引 Codex 会话（Issue #555）：先摘掉全部旧 `codex` 条目，再按
+   * 传入顺序每个会话产出一条；备注 / 标签取当前 `notes`，所以与
+   * `setNotes` 的调用先后无关。
+   */
+  setCodexSessions(sessions: readonly CodexSessionSummary[]): void {
+    this.codexSessions = sessions;
+    this.rebuildCodexEntries();
+  }
+
+  private rebuildCodexEntries(): void {
+    this.entries = this.entries.filter((entry) => entry.source !== "codex");
+    for (const summary of this.codexSessions) {
+      this.entries.push(codexEntryOf(summary, this.noteFor(summary.path)));
     }
   }
 
@@ -425,9 +502,16 @@ export class GlobalSearchIndex {
     if (noteEntry !== null) this.entries.push(noteEntry);
   }
 
-  /** Removes sessions no longer present (refresh/import changed the list). */
+  /**
+   * Removes Claude sessions no longer present (refresh/import changed the list).
+   * Codex entries are kept: they come from their own on-demand scan and their
+   * paths never enter `knownPaths` / `sessionMetas`, so retaining them cannot
+   * pollute the Claude progress counters.
+   */
   retain(paths: ReadonlySet<string>): void {
-    this.entries = this.entries.filter((entry) => paths.has(entry.sessionPath));
+    this.entries = this.entries.filter(
+      (entry) => entry.source === "codex" || paths.has(entry.sessionPath)
+    );
     this.knownPaths = new Set([...this.knownPaths].filter((path) => paths.has(path)));
     for (const path of this.sessionMetas.keys()) {
       if (!paths.has(path)) this.sessionMetas.delete(path);

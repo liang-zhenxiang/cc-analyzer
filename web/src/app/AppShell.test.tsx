@@ -813,3 +813,94 @@ test("命令面板「保存的搜索」执行后打开全局搜索并预填 quer
   await waitFor(() => expect(input).toHaveValue("构建失败"));
   expect(input).toHaveFocus();
 });
+
+test(
+  "全局搜索命中 Codex 会话 → 切到用量页并展开该会话详情（Issue #555）",
+  async () => {
+    const user = userEvent.setup();
+    const codexPath = "/home/tester/.codex/sessions/rollout-codex-1.jsonl";
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    const rollout = [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: at,
+        payload: {
+          id: "codex-appshell-0001",
+          session_id: "codex-appshell-0001",
+          timestamp: at,
+          cwd: "/repo/codex-appshell"
+        }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: at,
+        payload: { model: "gpt-5-codex", effort: "medium", cwd: "/repo/codex-appshell" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: at,
+        payload: {
+          usage: {
+            input_tokens: 1_000,
+            cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
+            output_tokens: 100
+          }
+        }
+      })
+    ].join("\n");
+    const codexBridges = {
+      ...bridges,
+      fs: {
+        ...bridges.fs,
+        readDir: vi.fn(async (target: string) => {
+          if (target === "/home/tester/.claude/projects") {
+            return [{ name: "-repo-demo", is_dir: true, is_file: false }];
+          }
+          if (target === "/home/tester/.codex/sessions") {
+            return [{ name: "rollout-codex-1.jsonl", is_dir: false, is_file: true }];
+          }
+          if (target.startsWith("/home/tester/.claude/projects/")) {
+            return [{ name: "session.jsonl", is_dir: false, is_file: true }];
+          }
+          return [];
+        }),
+        readText: vi.fn(async (target: string) =>
+          target === codexPath ? rollout : "{}"
+        ),
+        stat: vi.fn(async (target: string) => ({
+          is_file: true,
+          size: target === codexPath ? rollout.length : 1,
+          mtime_ms: target === codexPath ? Date.now() : 1
+        }))
+      }
+    } as unknown as Bridges;
+
+    render(<AppShell bridges={codexBridges} />);
+    await user.click(screen.getByRole("button", { name: "全局搜索" }));
+    const dialog = await screen.findByRole("dialog", { name: "全局搜索" });
+    await user.type(within(dialog).getByLabelText("搜索会话记录"), "codex-appshell");
+    const row = await within(dialog).findByRole(
+      "button",
+      { name: /^Codex 会话：/ },
+      { timeout: 15_000 }
+    );
+    await user.click(row);
+
+    expect(screen.queryByRole("dialog", { name: "全局搜索" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "用量总览", selected: true })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "用量总览" }, { timeout: 30_000 })
+    ).toBeInTheDocument();
+    const detail = await screen.findByRole(
+      "region",
+      { name: "codex-appshell 的 Codex 会话详情" },
+      { timeout: 30_000 }
+    );
+    expect(detail).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /Codex 会话：codex-appshell/ })
+    ).toHaveAttribute("aria-expanded", "true");
+  },
+  60_000
+);

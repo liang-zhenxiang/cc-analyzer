@@ -33,12 +33,19 @@ function messageJsonl(id: string, text: string): string {
 
 function createBridges(files: Record<string, string>): Bridges {
   const byDir = new Map<string, string[]>();
+  const childDirs = new Map<string, Set<string>>();
   for (const path of Object.keys(files)) {
     const segments = path.split("/");
     const dir = segments.slice(0, -1).join("/");
     byDir.set(dir, [...(byDir.get(dir) ?? []), segments[segments.length - 1]]);
+    let current = dir;
+    while (current !== "" && current !== "/") {
+      const parent = current.slice(0, current.lastIndexOf("/")) || "/";
+      const name = current.slice(current.lastIndexOf("/") + 1);
+      childDirs.set(parent, (childDirs.get(parent) ?? new Set()).add(name));
+      current = parent;
+    }
   }
-  const projectDirs = [...byDir.keys()].filter((dir) => dir.startsWith(`${PROJECTS_ROOT}/`));
   const stat = (path: string) => ({
     is_file: path.endsWith(".jsonl"),
     size: files[path]?.length ?? 0,
@@ -46,19 +53,19 @@ function createBridges(files: Record<string, string>): Bridges {
   });
   return {
     fs: {
-      readDir: vi.fn(async (path: string) =>
-        path === PROJECTS_ROOT
-          ? projectDirs.map((dir) => ({
-              name: dir.slice(PROJECTS_ROOT.length + 1),
-              is_dir: true,
-              is_file: false
-            }))
-          : (byDir.get(path) ?? []).map((name) => ({
-              name,
-              is_dir: false,
-              is_file: name.endsWith(".jsonl")
-            }))
-      ),
+      readDir: vi.fn(async (path: string) => {
+        const dirs = [...(childDirs.get(path) ?? [])].map((name) => ({
+          name,
+          is_dir: true,
+          is_file: false
+        }));
+        const entries = (byDir.get(path) ?? []).map((name) => ({
+          name,
+          is_dir: false,
+          is_file: name.endsWith(".jsonl")
+        }));
+        return [...dirs, ...entries];
+      }),
       readText: vi.fn(async (path: string) => {
         const content = files[path];
         if (content === undefined) throw new Error("no such file");
@@ -199,17 +206,26 @@ const SOURCE_FILES = {
 
 function renderPalette(
   files: Record<string, string> = FILES,
-  overrides: { onReveal?: (path: string, recordId: string | null) => void } = {}
+  overrides: {
+    onReveal?: (path: string, recordId: string | null) => void;
+    onRevealCodex?: (path: string) => void;
+  } = {}
 ) {
   const onReveal = overrides.onReveal ?? vi.fn();
+  const onRevealCodex = overrides.onRevealCodex ?? vi.fn();
   const onClose = vi.fn();
   const bridges = createBridges(files);
   const view = render(
     <BridgesProvider bridges={bridges}>
-      <SearchPalette open onClose={onClose} onReveal={onReveal} />
+      <SearchPalette
+        open
+        onClose={onClose}
+        onReveal={onReveal}
+        onRevealCodex={onRevealCodex}
+      />
     </BridgesProvider>
   );
-  return { onReveal, onClose, ...view };
+  return { onReveal, onRevealCodex, onClose, bridges, ...view };
 }
 
 const inputOf = () => screen.getByLabelText("搜索会话记录");
@@ -220,7 +236,9 @@ const chipOf = (name: string) => screen.getByRole("button", { name });
  * 恰恰是要断言的合法状态，不该在断言前先抛错。
  */
 const rows = () =>
-  screen.queryAllByRole("button", { name: /^(我|助手|工具输出|文件路径|错误|备注与标签)：/ });
+  screen.queryAllByRole("button", {
+    name: /^(我|助手|工具输出|文件路径|错误|备注与标签|Codex 会话)：/
+  });
 
 describe("SearchPalette", () => {
   beforeEach(() => {
@@ -336,7 +354,7 @@ describe("来源过滤器", () => {
     sharedSearchIndex.clear();
   });
 
-  it("默认六个来源全选，七枚 chip 的档位与锚点齐全", async () => {
+  it("默认七个来源全选，八枚 chip 的档位与锚点齐全", async () => {
     renderPalette(SOURCE_FILES);
     const group = screen.getByRole("group", { name: "按来源过滤搜索结果" });
     expect(group).toHaveAttribute("data-probe", "search-filters");
@@ -348,7 +366,8 @@ describe("来源过滤器", () => {
       "tool-output",
       "file-path",
       "error",
-      "note"
+      "note",
+      "codex"
     ]);
     expect([...chips].map((chip) => chip.textContent)).toEqual([
       "全部",
@@ -357,7 +376,8 @@ describe("来源过滤器", () => {
       "工具输出",
       "文件路径",
       "错误",
-      "备注与标签"
+      "备注与标签",
+      "Codex 会话"
     ]);
     for (const chip of chips) expect(chip).toHaveAttribute("aria-pressed", "true");
   });
@@ -1307,5 +1327,183 @@ describe("命令面板 → 保存的搜索预填（Issue #549）", () => {
     );
     expect(inputOf()).toHaveValue("parser");
     expect(onInitialQueryHandled).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * Codex 会话来源（Issue #555）：来源 chip 多一档、结果行带「Codex 会话」标签、
+ * 点击 / Enter 走 `onRevealCodex`；索引桥只在打开时扫描，并在扫描期间给出进度读数。
+ */
+describe("Codex 会话来源（Issue #555）", () => {
+  const CODEX_PATH =
+    "/home/tester/.codex/sessions/2026/12/01/rollout-codex-1.jsonl";
+
+  function codexJsonl(): string {
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    return [
+      JSON.stringify({
+        type: "session_meta",
+        timestamp: at,
+        payload: {
+          id: "codex-session-0001",
+          session_id: "codex-session-0001",
+          timestamp: at,
+          cwd: "/repo/codex-demo"
+        }
+      }),
+      JSON.stringify({
+        type: "turn_context",
+        timestamp: at,
+        payload: { model: "gpt-5-codex", effort: "medium", cwd: "/repo/codex-demo" }
+      }),
+      JSON.stringify({
+        type: "token_usage_record",
+        timestamp: at,
+        payload: {
+          usage: {
+            input_tokens: 1_000,
+            cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
+            output_tokens: 100
+          }
+        }
+      })
+    ].join("\n");
+  }
+
+  const CODEX_FILES = {
+    ...FILES,
+    [CODEX_PATH]: codexJsonl()
+  };
+
+  beforeEach(() => {
+    sharedSearchIndex.clear();
+  });
+
+  it("来源过滤多一档「Codex 会话」：只选它时只剩 Codex 命中", async () => {
+    renderPalette(CODEX_FILES);
+    await userEvent.type(inputOf(), "codex-demo");
+    const row = await screen.findByRole("button", { name: /^Codex 会话：/ });
+    expect(row.querySelector("[data-probe='search-source']")).toHaveTextContent("Codex 会话");
+    expect(row.querySelector("[data-probe='search-snippet']")).toHaveTextContent(
+      "项目：codex-demo"
+    );
+    expect(row.querySelector("[data-probe='search-snippet']")).toHaveTextContent(
+      "模型：gpt-5-codex"
+    );
+    // 路径不进匹配面 / 片段。
+    expect(row.textContent).not.toContain("/home/tester");
+    expect(row.textContent).not.toContain(".jsonl");
+
+    await userEvent.click(chipOf("全部"));
+    await waitFor(() => expect(rows()).toHaveLength(0));
+    await userEvent.click(chipOf("Codex 会话"));
+    const remaining = await waitForRows(1);
+    expect(
+      remaining[0].querySelector("[data-probe='search-source']")!.getAttribute("data-source")
+    ).toBe("codex");
+    expect(chipOf("Codex 会话")).toHaveAttribute("aria-pressed", "true");
+    expect(chipOf("我")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("点击 Codex 命中行调用 onRevealCodex 并关闭，不走 Claude 的 onReveal", async () => {
+    const onReveal = vi.fn();
+    const onRevealCodex = vi.fn();
+    const { onClose } = renderPalette(CODEX_FILES, { onReveal, onRevealCodex });
+    await userEvent.type(inputOf(), "codex-demo");
+    const row = await screen.findByRole("button", { name: /^Codex 会话：/ });
+
+    await userEvent.click(row);
+    expect(onRevealCodex).toHaveBeenCalledWith(CODEX_PATH);
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("键盘 Enter 命中 Codex 行同样调用 onRevealCodex", async () => {
+    const onReveal = vi.fn();
+    const onRevealCodex = vi.fn();
+    const { onClose } = renderPalette(CODEX_FILES, { onReveal, onRevealCodex });
+    const input = inputOf();
+    await userEvent.type(input, "gpt-5-codex");
+    await screen.findByRole("button", { name: /^Codex 会话：/ });
+    input.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onRevealCodex).toHaveBeenCalledWith(CODEX_PATH);
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("`codex:` 前缀只清到 Codex 这一档", async () => {
+    renderPalette(CODEX_FILES);
+    const input = inputOf();
+    await userEvent.type(input, "codex:codex-demo");
+    expect(input).toHaveValue("codex-demo");
+    const remaining = await waitForRows(1);
+    expect(
+      remaining[0].querySelector("[data-probe='search-source']")!.getAttribute("data-source")
+    ).toBe("codex");
+    expect(chipOf("Codex 会话")).toHaveAttribute("aria-pressed", "true");
+    expect(chipOf("助手")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("索引桥只在打开时扫描；扫描期间显示进度读数，关闭后不再扫描", async () => {
+    const content = codexJsonl();
+    const bridges = createBridges({ ...FILES, [CODEX_PATH]: content });
+    let releaseCodex!: (value: string) => void;
+    const gate = new Promise<string>((resolve) => {
+      releaseCodex = resolve;
+    });
+    const readTextMock = bridges.fs.readText as unknown as {
+      getMockImplementation: () => ((path: string) => Promise<string>) | undefined;
+      mockImplementation: (fn: (path: string) => Promise<string>) => void;
+    };
+    const originalReadText = readTextMock.getMockImplementation()!;
+    readTextMock.mockImplementation((path: string) =>
+      path === CODEX_PATH ? gate : originalReadText(path)
+    );
+    const readDirMock = bridges.fs.readDir as unknown as {
+      mock: { calls: unknown[][] };
+    };
+    const codexDirCalls = () =>
+      readDirMock.mock.calls.filter(([path]) => String(path).includes(".codex")).length;
+
+    const onClose = vi.fn();
+    const onReveal = vi.fn();
+    const onRevealCodex = vi.fn();
+    const renderWithOpen = (open: boolean) => (
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette
+          open={open}
+          onClose={onClose}
+          onReveal={onReveal}
+          onRevealCodex={onRevealCodex}
+        />
+      </BridgesProvider>
+    );
+
+    const { rerender } = render(renderWithOpen(false));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(codexDirCalls()).toBe(0);
+
+    rerender(renderWithOpen(true));
+    expect(await screen.findByText("Codex 会话 0/1")).toBeInTheDocument();
+
+    await act(async () => {
+      releaseCodex(content);
+      await gate;
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[data-probe="search-codex-status"]')).toBeNull()
+    );
+    const callsWhileOpen = codexDirCalls();
+    expect(callsWhileOpen).toBeGreaterThan(0);
+
+    rerender(renderWithOpen(false));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(codexDirCalls()).toBe(callsWhileOpen);
   });
 });

@@ -760,15 +760,30 @@ function SessionDetail({
 
 export function CodexSessionsPanel({
   onClose,
-  now
+  now,
+  openRequest = null,
+  onOpenRequestHandled
 }: {
   /** 收起按钮：由页面把焦点还给「Codex 会话」入口。 */
   onClose?: () => void;
   /** 测试注入的窗口锚点；生产缺省为扫描开始时刻。 */
   now?: number;
+  /**
+   * 全局搜索跳转握手（Issue #555）：扫描结束后展开 `path` 对应的会话。
+   * nonce 标识一次新请求；同一 nonce 只应用一次。
+   */
+  openRequest?: { path: string; nonce: number } | null;
+  /** 请求已消费（已展开或如实提示找不到）的信号。 */
+  onOpenRequestHandled?: () => void;
 }) {
   const { sessions, scanning, done, total, error, retry } = useCodexSessions({ now });
   const [openPath, setOpenPath] = useState<string | null>(null);
+  // 搜索跳转找不到会话时的如实提示（不静默失败）。
+  const [openRequestNotice, setOpenRequestNotice] = useState<string | null>(null);
+  const handledOpenRequestRef = useRef<number | null>(null);
+  // 待聚焦的行路径：等筛选清空 + 展开渲染完成后再滚入视野并聚焦。
+  const [pendingFocusPath, setPendingFocusPath] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const { notes: notesByPath } = useSessionNotes();
   // 筛选只在本次打开内有效（与 Claude 会话列表同款）；标签无可用项时控件不渲染。
   const [query, setQuery] = useState("");
@@ -859,6 +874,46 @@ export function CodexSessionsPanel({
   const openSummary =
     filteredSessions.find((summary) => summary.path === openPath) ?? null;
 
+  // 全局搜索跳转（Issue #555）：等扫描结束再应用；扫描中先等待、不报错。
+  // 找到就清空筛选（否则当前筛选可能把目标行筛掉）、展开并安排聚焦；找不到
+  // 给一条如实提示并收口。nonce 保证同一请求只应用一次。
+  useEffect(() => {
+    if (!openRequest) return;
+    if (scanning) return;
+    if (handledOpenRequestRef.current === openRequest.nonce) return;
+    handledOpenRequestRef.current = openRequest.nonce;
+    const found = sessions.some((summary) => summary.path === openRequest.path);
+    if (found) {
+      clearFilters();
+      setOpenPath(openRequest.path);
+      setPendingFocusPath(openRequest.path);
+      setOpenRequestNotice(null);
+    } else {
+      setOpenRequestNotice(
+        `未在近 ${CODEX_SESSION_WINDOW_DAYS} 天的 Codex 会话中找到该会话`
+      );
+    }
+    onOpenRequestHandled?.();
+  }, [openRequest, scanning, sessions, onOpenRequestHandled]);
+
+  // 展开与筛选清空渲染完成后：按列表顺序取第 n 行（不用路径作 DOM 选择器），
+  // 滚入视野并聚焦。
+  useEffect(() => {
+    if (pendingFocusPath === null) return;
+    if (openSummary?.path !== pendingFocusPath) return;
+    const index = filteredSessions.findIndex(
+      (summary) => summary.path === pendingFocusPath
+    );
+    if (index < 0) return;
+    const row = listRef.current?.querySelectorAll<HTMLButtonElement>(
+      '[data-probe="codex-session-row"]'
+    )[index];
+    if (!row) return;
+    setPendingFocusPath(null);
+    row.scrollIntoView({ block: "nearest" });
+    row.focus();
+  }, [pendingFocusPath, openSummary, filteredSessions]);
+
   const handleRowKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     summary: CodexSessionSummary
@@ -900,6 +955,16 @@ export function CodexSessionsPanel({
           <p className={styles.intro}>
             每条 Codex rollout 一行，按最近一次调用倒序；所有读数只包含窗口内的调用。Codex 日志只保留用量记录，没有消息正文。
           </p>
+
+          {openRequestNotice !== null ? (
+            <p
+              className={styles.openRequestNotice}
+              role="status"
+              data-probe="codex-open-request-missing"
+            >
+              {openRequestNotice}
+            </p>
+          ) : null}
 
           {sessions.length > 0 ? (
             <div className={styles.filters} data-probe="codex-filters">
@@ -1055,7 +1120,7 @@ export function CodexSessionsPanel({
           ) : null}
 
           {filteredSessions.length > 0 ? (
-            <ul className={styles.list} data-probe="codex-sessions-list">
+            <ul className={styles.list} data-probe="codex-sessions-list" ref={listRef}>
               {filteredSessions.map((summary, index) => {
                 const open = openSummary?.path === summary.path;
                 const note = notesByPath[summary.path];
@@ -1073,11 +1138,12 @@ export function CodexSessionsPanel({
                       aria-controls={open ? detailId : undefined}
                       aria-label={label}
                       title={label}
-                      onClick={() =>
+                      onClick={() => {
+                        setOpenRequestNotice(null);
                         setOpenPath((current) =>
                           current === summary.path ? null : summary.path
-                        )
-                      }
+                        );
+                      }}
                       onKeyDown={(event) => handleRowKeyDown(event, summary)}
                     >
                       <span className={styles.rowProject}>

@@ -3,8 +3,10 @@ import type { ParsedSession, SessionRecord } from "../sessions/types";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { parseJsonlText } from "../sessions/parseJsonl";
 import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
+import type { CodexSessionSummary } from "../usage/codexSessions";
 import {
   GlobalSearchIndex,
+  codexEntryOf,
   entryOf,
   entriesOfSession,
   noteEntryOf,
@@ -802,5 +804,227 @@ describe("GlobalSearchIndex 的分布与项目全集", () => {
   it("projectLabels 覆盖索引里的全部项目，去重且排序稳定", () => {
     const index = indexWithTwoProjects();
     expect(index.projectLabels()).toEqual(["-repo-a", "-repo-b"]);
+  });
+});
+
+describe("Codex 会话进索引（Issue #555）", () => {
+  function codexSummary(
+    overrides: Partial<CodexSessionSummary> & { path: string }
+  ): CodexSessionSummary {
+    return {
+      sessionId: "codex-session-1",
+      projectLabel: "codex-demo",
+      cwd: "/repo/codex-demo",
+      startedAt: T(1),
+      endedAt: T(5),
+      models: ["gpt-5-codex"],
+      calls: 2,
+      totals: { input: 0, output: 0, cacheCreation: 0, cacheRead: 0, total: 0 },
+      days: [],
+      events: [],
+      modelSwitches: [],
+      ...overrides
+    };
+  }
+
+  it("codexEntryOf：字段拼成人类可读文本，时间取 endedAt，recordId 为 null，不含 path / cwd", () => {
+    const entry = codexEntryOf(
+      codexSummary({ path: "/Users/me/.codex/sessions/rollout-1.jsonl" }),
+      { note: "排查导出字段", tags: ["回归", "重要"], updatedAt: 1 }
+    );
+    expect(entry).toMatchObject({
+      sessionPath: "/Users/me/.codex/sessions/rollout-1.jsonl",
+      projectLabel: "codex-demo",
+      recordId: null,
+      timestamp: T(5),
+      source: "codex"
+    });
+    expect(entry.text).toBe(
+      "项目：codex-demo\n模型：gpt-5-codex\n会话 ID：codex-session-1\n备注：排查导出字段\n标签：回归、重要"
+    );
+    expect(entry.haystack).toBe(entry.text.toLowerCase());
+    // 隐私边界：rollout 路径与 cwd 都不进匹配面。
+    expect(entry.text).not.toContain("/Users/me");
+    expect(entry.text).not.toContain("/repo/codex-demo");
+    expect(entry.haystack).not.toContain(".jsonl");
+  });
+
+  it("空字段整行省略；无备注 / 标签时仍可按项目、模型、会话 ID 搜到", () => {
+    const bare = codexEntryOf(
+      codexSummary({
+        path: "/codex/a.jsonl",
+        sessionId: null,
+        models: [],
+        projectLabel: "codex-bare"
+      })
+    );
+    expect(bare.text).toBe("项目：codex-bare");
+    expect(bare.text).not.toContain("模型");
+    expect(bare.text).not.toContain("会话 ID");
+    expect(bare.text).not.toContain("备注");
+    expect(bare.text).not.toContain("标签");
+
+    const searchable = codexEntryOf(
+      codexSummary({
+        path: "/codex/b.jsonl",
+        sessionId: "session-xyz",
+        models: ["gpt-5-codex", "gpt-5"]
+      })
+    );
+    expect(hitsOf(searchEntries([searchable], "codex-demo"))).toHaveLength(1);
+    expect(hitsOf(searchEntries([searchable], "gpt-5"))).toHaveLength(1);
+    expect(hitsOf(searchEntries([searchable], "session-xyz"))).toHaveLength(1);
+  });
+
+  it("项目名缺失时兜底「Codex」，不会产出空条目；ANSI 被剥掉", () => {
+    const entry = codexEntryOf(
+      codexSummary({
+        path: "/codex/empty.jsonl",
+        projectLabel: "  ",
+        sessionId: null,
+        models: ["\u001b[31mgpt-5\u001b[0m"],
+        endedAt: T(6)
+      }),
+      { note: "\u001b[33m备注\u001b[0m", tags: ["  "], updatedAt: 1 }
+    );
+    expect(entry.projectLabel).toBe("Codex");
+    expect(entry.text).toBe("项目：Codex\n模型：gpt-5\n备注：备注");
+    expect(entry.haystack).not.toContain("\u001b");
+  });
+
+  it("setCodexSessions 写入条目；可按来源 / 时间 / 项目过滤，分布按项目与 endedAt 聚合", () => {
+    const index = new GlobalSearchIndex();
+    const first = codexSummary({
+      path: "/codex/one.jsonl",
+      projectLabel: "codex-one",
+      sessionId: "session-one",
+      endedAt: at(2026, 11, 24, 15)
+    });
+    const second = codexSummary({
+      path: "/codex/two.jsonl",
+      projectLabel: "codex-two",
+      sessionId: "session-two",
+      models: ["gpt-5"],
+      endedAt: at(2026, 11, 30, 9)
+    });
+    index.setCodexSessions([first, second]);
+
+    expect(hitsOf(index.search("session-one")).map((h) => [h.source, h.recordId])).toEqual([
+      ["codex", null]
+    ]);
+    // 分组按组内最新命中时刻降序：codex-two（11/30）排在 codex-one（11/24）前。
+    expect(hitsOf(index.search("gpt-5")).map((h) => h.sessionPath)).toEqual([
+      "/codex/two.jsonl",
+      "/codex/one.jsonl"
+    ]);
+    expect(index.search("session-two", 50, { sources: new Set(["assistant"]) })).toEqual([]);
+    expect(
+      hitsOf(index.search("gpt-5", 50, { sources: new Set(["codex"]) })).map(
+        (h) => h.sessionPath
+      )
+    ).toEqual(["/codex/two.jsonl", "/codex/one.jsonl"]);
+
+    // 时间筛选按 endedAt：11/24 的会话被 11/28 的下界排除。
+    expect(
+      hitsOf(index.search("gpt-5", 50, { sinceMs: at(2026, 11, 28) })).map(
+        (h) => h.sessionPath
+      )
+    ).toEqual(["/codex/two.jsonl"]);
+    const dist = index.distribution("gpt-5");
+    expect(dist.total).toBe(2);
+    expect(dist.byProject).toEqual([
+      { projectLabel: "codex-one", count: 1 },
+      { projectLabel: "codex-two", count: 1 }
+    ]);
+    expect(sumCounts(dist.byDay)).toBe(2);
+    expect(dist.byDay[0].dayStart).toBe(dayStartOf(at(2026, 11, 24)));
+    expect(dist.byDay[dist.byDay.length - 1].dayStart).toBe(
+      dayStartOf(at(2026, 11, 30))
+    );
+  });
+
+  it("setNotes 重建 Codex 条目的备注与标签：两种调用顺序都生效，清除后旧文本不再命中", () => {
+    const summary = codexSummary({
+      path: "/codex/note.jsonl",
+      projectLabel: "codex-note",
+      sessionId: "session-note"
+    });
+
+    // 先 notes 后 sessions。
+    const a = new GlobalSearchIndex();
+    a.setNotes({ "/codex/note.jsonl": { note: "旧备注词", tags: ["旧标签"], updatedAt: 1 } });
+    a.setCodexSessions([summary]);
+    expect(hitsOf(a.search("旧备注词")).map((h) => h.source)).toEqual(["codex"]);
+    expect(hitsOf(a.search("旧标签")).map((h) => h.source)).toEqual(["codex"]);
+    a.setNotes({ "/codex/note.jsonl": { note: "新备注词", tags: ["新标签"], updatedAt: 2 } });
+    expect(a.search("旧备注词")).toEqual([]);
+    expect(a.search("旧标签")).toEqual([]);
+    expect(hitsOf(a.search("新备注词")).map((h) => h.source)).toEqual(["codex"]);
+    expect(hitsOf(a.search("新标签")).map((h) => h.source)).toEqual(["codex"]);
+    // 每个会话始终只有一条 codex 条目。
+    expect(a.entryCount).toBe(1);
+
+    // 先 sessions 后 notes。
+    const b = new GlobalSearchIndex();
+    b.setCodexSessions([summary]);
+    expect(hitsOf(b.search("codex-note")).map((h) => h.source)).toEqual(["codex"]);
+    b.setNotes({ "/codex/note.jsonl": { note: "后写备注", tags: [], updatedAt: 3 } });
+    expect(hitsOf(b.search("后写备注")).map((h) => h.source)).toEqual(["codex"]);
+    b.setNotes({});
+    expect(b.search("后写备注")).toEqual([]);
+    // 清除备注后仍能按项目搜到，条目没有被误删。
+    expect(hitsOf(b.search("codex-note")).map((h) => h.source)).toEqual(["codex"]);
+  });
+
+  it("retain 保留 Codex 条目且不污染 Claude 会话计数 / 进度；clear 清空全部", () => {
+    const index = new GlobalSearchIndex();
+    index.add(
+      meta("/claude/a.jsonl", "-repo-a"),
+      parsed([record("r1", T(1), "claude 正文")])
+    );
+    index.setCodexSessions([
+      codexSummary({ path: "/codex/a.jsonl", projectLabel: "codex-a" })
+    ]);
+    expect(index.sessionCount).toBe(1);
+    expect(index.has("/codex/a.jsonl")).toBe(false);
+    expect(index.has("/claude/a.jsonl")).toBe(true);
+    // entryCount 含全部条目（Claude + Codex）。
+    expect(index.entryCount).toBe(2);
+    expect(index.projectLabels()).toEqual(["-repo-a", "codex-a"]);
+
+    index.retain(new Set(["/claude/a.jsonl"]));
+    expect(index.sessionCount).toBe(1);
+    expect(hitsOf(index.search("codex-a")).map((h) => h.source)).toEqual(["codex"]);
+    index.retain(new Set());
+    expect(index.sessionCount).toBe(0);
+    expect(hitsOf(index.search("codex-a")).map((h) => h.source)).toEqual(["codex"]);
+    expect(index.entryCount).toBe(1);
+
+    index.clear();
+    expect(index.search("codex-a")).toEqual([]);
+    expect(index.entryCount).toBe(0);
+    expect(index.sessionCount).toBe(0);
+  });
+
+  it("Codex 条目与 Claude 备注条目各自独立命中（会话级 null 槽位不互相顶掉）", () => {
+    const index = new GlobalSearchIndex();
+    index.add(
+      meta("/claude/a.jsonl", "-repo-a"),
+      parsed([record("r1", T(1), "普通消息")])
+    );
+    index.setNotes({ "/claude/a.jsonl": { note: "共同词", tags: [], updatedAt: 1 } });
+    index.setCodexSessions([
+      codexSummary({ path: "/codex/a.jsonl", projectLabel: "共同词项目", sessionId: null })
+    ]);
+    const hits = hitsOf(index.search("共同词"));
+    expect(hits.map((h) => [h.source, h.sessionPath]).sort()).toEqual([
+      ["codex", "/codex/a.jsonl"],
+      ["note", "/claude/a.jsonl"]
+    ]);
+  });
+
+  it("`codex:` 前缀解析到 codex 来源", () => {
+    expect(parseSearchQueryPrefix("codex:gpt-5")).toEqual({ source: "codex", rest: "gpt-5" });
+    expect(parseSearchQueryPrefix("Codex:gpt-5")).toEqual({ source: "codex", rest: "gpt-5" });
   });
 });

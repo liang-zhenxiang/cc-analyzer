@@ -241,6 +241,8 @@ function renderPage(
     onOpenSession?: (session: SessionMeta) => void;
     viewRequest?: { view: UsageView; nonce: number } | null;
     onViewRequestHandled?: () => void;
+    codexRequest?: { path: string; nonce: number } | null;
+    onCodexRequestHandled?: () => void;
   } = {}
 ) {
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -2016,5 +2018,76 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
       expect(onViewRequestHandled).toHaveBeenCalledTimes(2);
     },
     15_000
+  );
+
+  it(
+    "codexRequest 切到用量档、打开 Codex 面板并转发请求；nonce 防重复消费（Issue #555）",
+    async () => {
+      // 初始停在错误档：请求必须把视图拽回「用量」，面板住在该档。
+      window.localStorage.setItem("cca-usage-view", "errors");
+      const bridges = createUsageBridges({
+        [`${PROJECTS_ROOT}/-repo-codex-request/session.jsonl`]: sessionJsonl(
+          "codex-request",
+          "claude-sonnet-4-5-20250929",
+          3_600_000
+        )
+      });
+      const onCodexRequestHandled = vi.fn();
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <NotificationProvider>
+          <BridgesProvider bridges={bridges}>{children}</BridgesProvider>
+        </NotificationProvider>
+      );
+      const request = {
+        path: "/home/tester/.codex/sessions/2026/12/01/missing.jsonl",
+        nonce: 1
+      };
+      const { rerender } = render(
+        <UsageOverviewPage
+          codexRequest={request}
+          onCodexRequestHandled={onCodexRequestHandled}
+        />,
+        { wrapper }
+      );
+
+      await screen.findByRole("region", { name: "用量总览" });
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "用量" })).toHaveAttribute(
+          "aria-selected",
+          "true"
+        )
+      );
+      expect(
+        await screen.findByRole("region", { name: "Codex 会话" }, { timeout: 15_000 })
+      ).toBeInTheDocument();
+      // 面板收到了请求路径：扫描结束找不到时给出如实提示（证明转发成功）。
+      expect(
+        await screen.findByText("未在近 90 天的 Codex 会话中找到该会话")
+      ).toBeVisible();
+      expect(onCodexRequestHandled).toHaveBeenCalledTimes(1);
+
+      // 用户收起面板后，同一 nonce 再次到达不应重新打开。
+      await userEvent.click(screen.getByRole("button", { name: "收起 Codex 会话" }));
+      expect(screen.queryByRole("region", { name: "Codex 会话" })).toBeNull();
+      rerender(
+        <UsageOverviewPage
+          codexRequest={{ ...request }}
+          onCodexRequestHandled={onCodexRequestHandled}
+        />
+      );
+      expect(screen.queryByRole("region", { name: "Codex 会话" })).toBeNull();
+      expect(onCodexRequestHandled).toHaveBeenCalledTimes(1);
+
+      // 新 nonce 的请求照常重新打开面板。
+      rerender(
+        <UsageOverviewPage
+          codexRequest={{ ...request, nonce: 2 }}
+          onCodexRequestHandled={onCodexRequestHandled}
+        />
+      );
+      expect(await screen.findByRole("region", { name: "Codex 会话" })).toBeInTheDocument();
+      expect(onCodexRequestHandled).toHaveBeenCalledTimes(2);
+    },
+    30_000
   );
 });
