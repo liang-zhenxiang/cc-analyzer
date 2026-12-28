@@ -98,6 +98,34 @@ describe("AlertInboxButton", () => {
     expect(unreadCount(getAlertInbox())).toBe(1);
   });
 
+  it("月预算提醒显示「月预算」标签，点开后标记已读并跳到用量总览", async () => {
+    const user = userEvent.setup();
+    const onOpenUsage = vi.fn();
+    recordInboxAlert(
+      alert({
+        id: "monthly-budget:2026-12:over",
+        kind: "monthly-budget",
+        title: "CC Analyzer · 月预算提醒",
+        message: "本月预算已超出 $1.00（$3.00 / $2.00）",
+        target: { type: "usage" }
+      })
+    );
+    render(<Harness onOpenUsage={onOpenUsage} />);
+
+    await user.click(bell());
+    const panel = screen.getByRole("dialog", { name: "提醒中心" });
+    expect(within(panel).getByText("月预算")).toBeInTheDocument();
+
+    await user.click(within(panel).getByRole("button", { name: /本月预算已超出/ }));
+
+    expect(onOpenUsage).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "提醒中心" })).not.toBeInTheDocument();
+    expect(
+      getAlertInbox().alerts.find((entry) => entry.id === "monthly-budget:2026-12:over")
+        ?.read
+    ).toBe(true);
+  });
+
   it("异常日提醒点开后把 dayStart 交给跳转回调", async () => {
     const user = userEvent.setup();
     const onOpenDay = vi.fn();

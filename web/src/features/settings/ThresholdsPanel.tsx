@@ -1098,6 +1098,12 @@ function LimitAlertSection({
           hint="用量页发现陡升日时提醒一次；关闭后不评估、不投递，也不留档。"
         />
         <AlertRuleToggle
+          ruleKey="monthlyBudget"
+          label="月预算提醒"
+          probe="alert-rule-monthly-budget"
+          hint="消耗日历设了月预算后，达到越线阈值与超出时各提醒一次；关闭后不评估、不投递，也不留档。"
+        />
+        <AlertRuleToggle
           ruleKey="systemNotification"
           label="后台系统通知"
           probe="alert-rule-system"

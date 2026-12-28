@@ -33,6 +33,7 @@ describe("alertRules", () => {
     expect(DEFAULT_ALERT_RULES).toEqual({
       limit: true,
       anomaly: true,
+      monthlyBudget: true,
       systemNotification: true,
       mutedUntil: null
     });
@@ -62,6 +63,7 @@ describe("alertRules", () => {
     ).toEqual({
       limit: false,
       anomaly: true,
+      monthlyBudget: true,
       systemNotification: true,
       mutedUntil: NOW + HOUR
     });
@@ -76,9 +78,35 @@ describe("alertRules", () => {
     ).toEqual({
       limit: true,
       anomaly: true,
+      monthlyBudget: true,
       systemNotification: false,
       mutedUntil: null
     });
+  });
+
+  it("monthlyBudget：旧存储缺字段默认 true，非法值回退 true，明确 false 保留", () => {
+    // 旧版本写入的规则没有 monthlyBudget 字段：升级后按默认开启补齐。
+    localStorage.setItem(
+      ALERT_RULES_STORAGE_KEY,
+      JSON.stringify({
+        limit: false,
+        anomaly: false,
+        systemNotification: false,
+        mutedUntil: null
+      })
+    );
+    resetAlertRulesForTest();
+    expect(getAlertRules().monthlyBudget).toBe(true);
+    expect(getAlertRules()).toMatchObject({
+      limit: false,
+      anomaly: false,
+      systemNotification: false
+    });
+
+    expect(parseAlertRules({ monthlyBudget: "false" }).monthlyBudget).toBe(true);
+    expect(parseAlertRules({ monthlyBudget: 0 }).monthlyBudget).toBe(true);
+    expect(parseAlertRules({ monthlyBudget: false }).monthlyBudget).toBe(false);
+    expect(parseAlertRules({ monthlyBudget: true }).monthlyBudget).toBe(true);
   });
 
   it("mutedUntil 只认有限正数或 null", () => {
@@ -100,6 +128,7 @@ describe("alertRules", () => {
     expect(parsed).toEqual({
       limit: false,
       anomaly: true,
+      monthlyBudget: true,
       systemNotification: true,
       mutedUntil: null
     });
@@ -119,23 +148,26 @@ describe("alertRules", () => {
     expect(JSON.parse(localStorage.getItem(ALERT_RULES_STORAGE_KEY) ?? "{}")).toEqual({
       limit: false,
       anomaly: true,
+      monthlyBudget: true,
       systemNotification: true,
       mutedUntil: null
     });
 
     setAlertRule("anomaly", false);
+    setAlertRule("monthlyBudget", false);
     setAlertRule("systemNotification", false);
     expect(getAlertRules()).toMatchObject({
       limit: false,
       anomaly: false,
+      monthlyBudget: false,
       systemNotification: false
     });
-    expect(fired).toBe(3);
+    expect(fired).toBe(4);
 
     unsubscribe();
     setAlertRule("limit", true);
     expect(getAlertRules().limit).toBe(true);
-    expect(fired).toBe(3);
+    expect(fired).toBe(4);
   });
 
   it("setAlertRule 只认明确布尔：非 true 一律按关闭处理", () => {

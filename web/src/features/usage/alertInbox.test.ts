@@ -71,6 +71,31 @@ describe("parseInbox", () => {
     expect(parsed.alerts.map((entry) => entry.id)).toEqual([alert().id]);
   });
 
+  it("接受 monthly-budget（Issue #557）：合法条目保留，旧 kind 仍照常解析", () => {
+    const parsed = parseInbox({
+      alerts: [
+        alert({
+          id: "monthly-budget:2026-12:over",
+          kind: "monthly-budget",
+          title: "CC Analyzer · 月预算提醒",
+          message: "本月预算已超出 $1.00（$3.00 / $2.00）",
+          target: { type: "usage" }
+        }),
+        alert({ id: "anomaly:2026-12-09", kind: "anomaly" })
+      ]
+    });
+
+    expect(parsed.alerts.map((entry) => entry.kind)).toEqual([
+      "monthly-budget",
+      "anomaly"
+    ]);
+    expect(parsed.alerts[0]).toMatchObject({
+      id: "monthly-budget:2026-12:over",
+      kind: "monthly-budget",
+      target: { type: "usage" }
+    });
+  });
+
   it("只拷贝已知字段：存储里的未知字段不会进入内存状态", () => {
     const parsed = parseInbox({
       alerts: [

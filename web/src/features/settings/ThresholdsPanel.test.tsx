@@ -1338,7 +1338,7 @@ describe("提醒规则与静音（Issue #537）", () => {
     localStorage.clear();
   });
 
-  test("三个规则开关默认全开，可访问名、说明与探针齐全，且不是 switch", () => {
+  test("四个规则开关默认全开，可访问名、说明与探针齐全，且不是 switch", () => {
     renderPanel(createBridges().bridges);
 
     expect(
@@ -1346,18 +1346,23 @@ describe("提醒规则与静音（Issue #537）", () => {
     ).toBeInTheDocument();
     const limit = screen.getByRole("checkbox", { name: "越线提醒" });
     const anomaly = screen.getByRole("checkbox", { name: "异常日提醒" });
+    const monthlyBudget = screen.getByRole("checkbox", { name: "月预算提醒" });
     const system = screen.getByRole("checkbox", { name: "后台系统通知" });
     expect(limit).toBeChecked();
     expect(anomaly).toBeChecked();
+    expect(monthlyBudget).toBeChecked();
     expect(system).toBeChecked();
     expect(limit).toHaveAttribute("data-probe", "alert-rule-limit");
     expect(anomaly).toHaveAttribute("data-probe", "alert-rule-anomaly");
+    expect(monthlyBudget).toHaveAttribute("data-probe", "alert-rule-monthly-budget");
     expect(system).toHaveAttribute("data-probe", "alert-rule-system");
     expect(screen.queryByRole("switch")).toBeNull();
 
     const text = screen.getByLabelText("设置").textContent ?? "";
     expect(text).toContain("官方读数与本地估算达到阈值时提醒");
     expect(text).toContain("用量页发现陡升日时提醒一次");
+    expect(text).toContain("消耗日历设了月预算后，达到越线阈值与超出时各提醒一次");
+    expect(text).toContain("关闭后不评估、不投递，也不留档");
     expect(text).toContain("关闭后切到后台也只用应用内提示");
     expect(text).toContain("静音期间提醒仍会进入提醒中心");
   });
@@ -1369,12 +1374,14 @@ describe("提醒规则与静音（Issue #537）", () => {
 
     await user.click(screen.getByRole("checkbox", { name: "越线提醒" }));
     await user.click(screen.getByRole("checkbox", { name: "异常日提醒" }));
+    await user.click(screen.getByRole("checkbox", { name: "月预算提醒" }));
     await user.click(screen.getByRole("checkbox", { name: "后台系统通知" }));
 
     expect(screen.getByRole("checkbox", { name: "越线提醒" })).not.toBeChecked();
     expect(JSON.parse(localStorage.getItem(ALERT_RULES_STORAGE_KEY) ?? "{}")).toEqual({
       limit: false,
       anomaly: false,
+      monthlyBudget: false,
       systemNotification: false,
       mutedUntil: null
     });
@@ -1384,6 +1391,7 @@ describe("提醒规则与静音（Issue #537）", () => {
     renderPanel(bridges);
     expect(screen.getByRole("checkbox", { name: "越线提醒" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "异常日提醒" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "月预算提醒" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "后台系统通知" })).not.toBeChecked();
   });
 

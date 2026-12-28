@@ -10,7 +10,15 @@ import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
 import { setSubscription } from "../settings/subscription";
 import { UsageOverviewPage, type UsageView } from "./UsageOverviewPage";
+import { getAlertInbox, resetAlertInboxForTest } from "./alertInbox";
+import { resetAlertRulesForTest } from "./alertRules";
+import { resetBudgetCalendarForTest, setMonthlyBudget } from "./budgetCalendar";
 import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
+import { resetLimitAlertDeliveryForTest } from "./limitAlertDelivery";
+import {
+  readMonthlyBudgetAlertedKeys,
+  resetMonthlyBudgetAlertsForTest
+} from "./monthlyBudgetAlerts";
 import {
   USAGE_SECTIONS,
   applyLensStore,
@@ -90,6 +98,40 @@ function sessionJsonlAt(assistantId: string, model: string, timestamp: number): 
 
 function sessionJsonl(assistantId: string, model: string, msAgo: number): string {
   return sessionJsonlAt(assistantId, model, Date.now() - msAgo);
+}
+
+/** 指定 input token 数的会话（Issue #557 月预算提醒：1M sonnet input = $3.00）。 */
+function sessionJsonlWithInputTokens(
+  assistantId: string,
+  timestamp: number,
+  inputTokens: number
+): string {
+  return (
+    JSON.stringify({
+      type: "user",
+      timestamp: new Date(timestamp).toISOString(),
+      uuid: `${assistantId}-u`,
+      message: { role: "user", content: "hi" }
+    }) +
+    "\n" +
+    JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(timestamp + 5_000).toISOString(),
+      uuid: assistantId,
+      message: {
+        id: `msg-${assistantId}`,
+        role: "assistant",
+        model: "claude-sonnet-4-5-20250929",
+        content: [{ type: "text", text: "ok" }],
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0
+        }
+      }
+    })
+  );
 }
 
 /** 追加一条 `cost-state`：用于「有工具记录的成本」这一分支的页面测试。 */
@@ -268,6 +310,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   setSubscription(false);
   resetCustomPricingForTest();
+  resetBudgetCalendarForTest();
+  resetAlertRulesForTest();
+  resetAlertInboxForTest();
+  resetLimitAlertDeliveryForTest();
+  resetMonthlyBudgetAlertsForTest();
   window.localStorage.clear();
   // 模块级视角缓存必须一起清：只清 localStorage 会让下一个用例继续
   // 读到上一个用例激活的视角，页面看起来「少了几个板块」。
@@ -2089,5 +2136,39 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
       expect(onCodexRequestHandled).toHaveBeenCalledTimes(2);
     },
     30_000
+  );
+
+  it(
+    "Issue #557：挂载后当月累计超出预算，投递提醒并留档一条月预算提醒",
+    async () => {
+      setMonthlyBudget(2);
+      const bridges = createUsageBridges({
+        [`${PROJECTS_ROOT}/-repo-alpha/budget.jsonl`]: sessionJsonlWithInputTokens(
+          "budget-over",
+          localNoon(0),
+          1_000_000
+        )
+      });
+      renderPage(bridges);
+
+      const message = "本月预算已超出 $1.00（$3.00 / $2.00）";
+      expect(await screen.findByText(message)).toBeInTheDocument();
+
+      const now = Date.now();
+      const monthKey = `${new Date(now).getFullYear()}-${String(
+        new Date(now).getMonth() + 1
+      ).padStart(2, "0")}`;
+      expect(readMonthlyBudgetAlertedKeys(now)).toEqual(new Set([`${monthKey}:over`]));
+      const inbox = getAlertInbox();
+      expect(inbox.alerts).toHaveLength(1);
+      expect(inbox.alerts[0]).toMatchObject({
+        id: `monthly-budget:${monthKey}:over`,
+        kind: "monthly-budget",
+        title: "CC Analyzer · 月预算提醒",
+        message,
+        target: { type: "usage" }
+      });
+    },
+    15_000
   );
 });

@@ -5,25 +5,27 @@ import { useSyncExternalStore } from "react";
  *
  * 它只决定「什么时候、通过哪个通道告知使用者」，不改变任何统计口径、阈值
  * 判定或托盘读数：
- * - `limit` / `anomaly` 是**领域开关**：关掉后领域层不评估、不投递、也不 mark
- *   （重新打开不补发旧窗口 / 旧日期）；
+ * - `limit` / `anomaly` / `monthlyBudget` 是**领域开关**：关掉后领域层不评估、
+ *   不投递、也不 mark（重新打开不补发旧窗口 / 旧日期 / 旧月份）；
  * - `systemNotification` 与 `mutedUntil` 是**投递开关**：静音期间仍照常入库
  *   `recordInboxAlert` 与 mark，只是跳过 toast 与系统通知；到期自然失效，
  *   无需写回存储。
  *
  * 存储形状：`localStorage["cca-alert-rules-v1"] = { limit, anomaly,
- * systemNotification, mutedUntil }`。缺省全开；坏 JSON / 非对象整份回退默认；
+ * monthlyBudget, systemNotification, mutedUntil }`。缺省全开；旧存储缺
+ * `monthlyBudget` 时按默认 `true` 补齐；坏 JSON / 非对象整份回退默认；
  * 字段逐条校验——布尔只认 `true` / `false`，`mutedUntil` 只认有限正数或
  * `null`。存储不可写时本次会话内的内存状态仍然生效。
  *
  * 与 `alertSettings.ts` 同款：模块级状态缓存 + `useSyncExternalStore`。
  */
 
-export type AlertRuleKey = "limit" | "anomaly" | "systemNotification";
+export type AlertRuleKey = "limit" | "anomaly" | "monthlyBudget" | "systemNotification";
 
 export type AlertRules = {
   limit: boolean;
   anomaly: boolean;
+  monthlyBudget: boolean;
   systemNotification: boolean;
   mutedUntil: number | null;
 };
@@ -33,6 +35,7 @@ export const ALERT_RULES_STORAGE_KEY = "cca-alert-rules-v1";
 export const DEFAULT_ALERT_RULES: AlertRules = {
   limit: true,
   anomaly: true,
+  monthlyBudget: true,
   systemNotification: true,
   mutedUntil: null
 };
@@ -75,6 +78,10 @@ export function parseAlertRules(raw: unknown): AlertRules {
   return {
     limit: parseBooleanField(raw.limit, DEFAULT_ALERT_RULES.limit),
     anomaly: parseBooleanField(raw.anomaly, DEFAULT_ALERT_RULES.anomaly),
+    monthlyBudget: parseBooleanField(
+      raw.monthlyBudget,
+      DEFAULT_ALERT_RULES.monthlyBudget
+    ),
     systemNotification: parseBooleanField(
       raw.systemNotification,
       DEFAULT_ALERT_RULES.systemNotification
