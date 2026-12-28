@@ -440,6 +440,13 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
     nonce: number;
   } | null>(null);
   const usageViewSeq = useRef(0);
+  // 全局搜索的 Codex 命中 → 用量页展开对应 Codex 会话（Issue #555）：
+  // 请求带 nonce，页面 / 面板消费后回调收口。
+  const [usageCodexRequest, setUsageCodexRequest] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
+  const usageCodexSeq = useRef(0);
   // 命令面板「保存的搜索」→ 全局搜索预填（Issue #549）：请求 + nonce，搜索
   // 面板消费后回调收口。
   const [searchSeed, setSearchSeed] = useState<{
@@ -712,6 +719,7 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
 
   const closeUsageDayRequest = useCallback(() => setUsageDayRequest(null), []);
   const closeUsageViewRequest = useCallback(() => setUsageViewRequest(null), []);
+  const closeUsageCodexRequest = useCallback(() => setUsageCodexRequest(null), []);
   const closeSearchSeed = useCallback(() => setSearchSeed(null), []);
   const clearSearchFocus = useCallback((nonce: number) => {
     setSearchFocusRequest((current) => (current === nonce ? 0 : current));
@@ -811,6 +819,10 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                           // 命令面板 → 用量子视图直达（Issue #549）。
                           viewRequest={usageViewRequest}
                           onViewRequestHandled={closeUsageViewRequest}
+                          // 全局搜索的 Codex 命中 → 打开用量页的 Codex 会话面板
+                          // 并展开该会话（Issue #555）。
+                          codexRequest={usageCodexRequest}
+                          onCodexRequestHandled={closeUsageCodexRequest}
                           // 压缩统计 top3 行的握手：切回会话分析并打开该会话
                           // （recordId 为 null = 只落到会话，不定位记录）。
                           onOpenSession={(session) => {
@@ -848,6 +860,11 @@ export function AppShell({ bridges }: { bridges: Bridges }) {
                 onReveal={(path, recordId) => {
                   setTab("analyzer");
                   setRevealRequest({ path, recordId, nonce: Date.now() });
+                }}
+                onRevealCodex={(path) => {
+                  setTab("usage");
+                  usageCodexSeq.current += 1;
+                  setUsageCodexRequest({ path, nonce: usageCodexSeq.current });
                 }}
                 initialQuery={searchSeed}
                 onInitialQueryHandled={closeSearchSeed}

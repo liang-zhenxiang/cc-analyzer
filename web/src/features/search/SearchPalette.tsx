@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { snippetOf, sharedSearchIndex, type SearchFilter, type SearchHit } from "./searchIndex";
 import { parseSearchQueryPrefix } from "./searchSources";
 import type { SearchSource } from "./searchSources";
 import { useSearchIndex } from "./useSearchIndex";
 import { formatProjectPath, formatRelativeTime } from "../../lib/format";
 import { addLocalDays, dayStartOf } from "../usage/usageAggregations";
+import { useCodexSessions } from "../usage/useCodexSessions";
 import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
 import {
   formatSpanLabel,
@@ -26,7 +27,7 @@ import styles from "./SearchPalette.module.css";
 type FlatItem = { hit: SearchHit; sessionPath: string };
 
 /**
- * 六类来源的可见文案。这张表与 `data-source` 一一对应，e2e 与真机门禁按它逐项
+ * 七类来源的可见文案。这张表与 `data-source` 一一对应，e2e 与真机门禁按它逐项
  * 对账——文案与数据脱节时先红的是它们，因此这里不允许出现表外的写法。
  */
 const SOURCE_LABELS: Record<SearchSource, string> = {
@@ -35,17 +36,19 @@ const SOURCE_LABELS: Record<SearchSource, string> = {
   "tool-output": "工具输出",
   "file-path": "文件路径",
   error: "错误",
-  note: "备注与标签"
+  note: "备注与标签",
+  codex: "Codex 会话"
 };
 
-/** 过滤条的档位顺序；`全部` 是快捷开关，不是第七个来源。 */
+/** 过滤条的档位顺序；`全部` 是快捷开关，不是第八个来源。 */
 const SOURCE_ORDER: readonly SearchSource[] = [
   "user",
   "assistant",
   "tool-output",
   "file-path",
   "error",
-  "note"
+  "note",
+  "codex"
 ];
 
 /** 时间档位。`all` 是默认档：不改变「⌘K 能搜到一切」的既有承诺。 */
@@ -66,6 +69,36 @@ const STATUS_IDLE = "搜索会话消息、工具输出与文件路径（⌘K 关
 const chipClass = (selected: boolean) =>
   selected ? `${styles.chip} ${styles.chipActive}` : styles.chip;
 
+type CodexIndexState = {
+  scanning: boolean;
+  done: number;
+  total: number;
+};
+
+const EMPTY_CODEX_INDEX: CodexIndexState = {
+  scanning: false,
+  done: 0,
+  total: 0
+};
+
+/**
+ * 按需索引 Codex 会话（Issue #555）：只在浮层打开时挂载，`open` 为 false 时
+ * 整个组件卸载、`useCodexSessions` 的扫描随之中止——不会在关闭状态下后台扫描。
+ * 扫描口径与 Codex 会话面板一致（近 90 天、最多 200 个、复用磁盘解析缓存）。
+ */
+function CodexSearchBridge({
+  onIndexed
+}: {
+  onIndexed: (state: CodexIndexState) => void;
+}) {
+  const { sessions, scanning, done, total } = useCodexSessions({});
+  useEffect(() => {
+    sharedSearchIndex.setCodexSessions(sessions);
+    onIndexed({ scanning, done, total });
+  }, [sessions, scanning, done, total, onIndexed]);
+  return null;
+}
+
 /** 不依赖 ICU 的字典序——项目下拉的顺序在任何平台都一致。 */
 function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -81,12 +114,19 @@ export function SearchPalette({
   open,
   onClose,
   onReveal,
+  onRevealCodex,
   initialQuery = null,
   onInitialQueryHandled
 }: {
   open: boolean;
   onClose: () => void;
   onReveal: (sessionPath: string, recordId: string | null) => void;
+  /**
+   * Codex 会话命中（Issue #555）：跳转到用量页并展开该 Codex 会话。缺省时
+   * Codex 行不可跳转（不会退回到 `onReveal`，那会把 rollout 路径当成 Claude
+   * 会话去打开）。
+   */
+  onRevealCodex?: (sessionPath: string) => void;
   /**
    * 命令面板「保存的搜索」的预填请求（Issue #549）：nonce 标识一次新请求，
    * 打开时在常规重置之后应用，避免被「打开即清空」的 effect 盖掉。
@@ -118,6 +158,15 @@ export function SearchPalette({
   // 已消费过的 seed nonce：父层若没及时清请求，同一请求不会反复覆盖用户输入。
   const consumedSeedRef = useRef<number | null>(null);
   const { indexed, total: sessionTotal, entries, notesRevision } = useSearchIndex();
+  // Codex 索引桥的进度与「条目 / 查询」重算信号（Issue #555）。桥只在 open
+  // 时挂载；这里保留最近一次扫描状态用于进度行读数。
+  const [codexState, setCodexState] = useState<CodexIndexState>(EMPTY_CODEX_INDEX);
+  const [codexRevision, setCodexRevision] = useState(0);
+  const handleCodexIndexed = useCallback((next: CodexIndexState) => {
+    setCodexState(next);
+    // setCodexSessions 同步改写了共享索引；revision 让查询 / 分布 / 项目选项重算。
+    setCodexRevision((value) => value + 1);
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -174,17 +223,18 @@ export function SearchPalette({
 
   // 结果与分布来自同一个索引与同一个 filter；`indexed/entries` 进依赖让渐进
   // 索引的增长也触发重算，否则分布带会停在半份索引上；`notesRevision` 覆盖
-  // 「只改备注文本、条目数不变」的情况。
+  // 「只改备注文本、条目数不变」的情况；`codexRevision` 覆盖 Codex 按需索引
+  // 写入 / 备注重建（它们不经过 useSearchIndex 的 entries 状态）。
   const groups = useMemo(
     () => (open ? sharedSearchIndex.search(query, undefined, filter) : []),
-    [open, query, filter, indexed, entries, notesRevision]
+    [open, query, filter, indexed, entries, notesRevision, codexRevision]
   );
   const distribution = useMemo(
     () =>
       open
         ? sharedSearchIndex.distribution(query, filter)
         : { total: 0, byDay: [], byProject: [] },
-    [open, query, filter, indexed, entries, notesRevision]
+    [open, query, filter, indexed, entries, notesRevision, codexRevision]
   );
   const flat: FlatItem[] = useMemo(
     () =>
@@ -225,8 +275,18 @@ export function SearchPalette({
           compareText(a.name, b.name) ||
           compareText(a.label, b.label)
       );
-    // indexed/entries 让渐进索引补齐后选项跟着长。
-  }, [query, sources, rangeBounds, project, distribution, indexed, entries, notesRevision]);
+    // indexed/entries 让渐进索引补齐后选项跟着长；codexRevision 覆盖 Codex 条目。
+  }, [
+    query,
+    sources,
+    rangeBounds,
+    project,
+    distribution,
+    indexed,
+    entries,
+    notesRevision,
+    codexRevision
+  ]);
 
   useEffect(() => {
     setActiveIndex((current) => Math.min(current, Math.max(0, flat.length - 1)));
@@ -242,6 +302,14 @@ export function SearchPalette({
   if (!open) return null;
 
   const reveal = (item: FlatItem) => {
+    if (item.hit.source === "codex") {
+      // Codex 命中走「切到用量页 + 展开会话」握手；没有回调时不做任何事，
+      // 绝不退回到 onReveal（那会把 rollout 路径当成 Claude 会话）。
+      if (!onRevealCodex) return;
+      onClose();
+      onRevealCodex(item.sessionPath);
+      return;
+    }
     onClose();
     onReveal(item.sessionPath, item.hit.recordId);
   };
@@ -298,7 +366,9 @@ export function SearchPalette({
     inputRef.current?.focus();
   };
 
-  const entryCount = entries.toLocaleString("en-US");
+  // 条目口径读共享索引：`useSearchIndex` 的 `entries` 状态只知道 Claude 扫描
+  // 与备注变化，Codex 条目由按需桥写入（它用 codexRevision 触发本组件重算）。
+  const entryCount = sharedSearchIndex.entryCount.toLocaleString("en-US");
   const hitTotal = distribution.total;
   const hasQuery = query.trim() !== "";
   const filtersActive = !allSelected || range !== "all" || span !== null || project !== null;
@@ -405,6 +475,8 @@ export function SearchPalette({
         }
       }}
     >
+      {/* Codex 索引桥只在 open 时挂载：关闭即卸载，不保留后台扫描。 */}
+      <CodexSearchBridge onIndexed={handleCodexIndexed} />
       <section className={styles.palette} role="dialog" aria-label="全局搜索" aria-modal="true">
         <input
           ref={inputRef}
@@ -413,8 +485,8 @@ export function SearchPalette({
           type="text"
           className={styles.input}
           aria-label="搜索会话记录"
-          placeholder="搜索消息、工具输出、文件路径、备注…（Esc 关闭）"
-          title="可按来源快速过滤：路径: / 错误: / 我: / 助手: / 输出: / 备注:（同时匹配备注与标签）"
+          placeholder="搜索消息、工具输出、文件路径、备注、Codex 会话…（Esc 关闭）"
+          title="可按来源快速过滤：路径: / 错误: / 我: / 助手: / 输出: / 备注:（同时匹配备注与标签）/ codex:"
           value={query}
           onChange={(event) => {
             const value = event.target.value;
@@ -580,6 +652,17 @@ export function SearchPalette({
           >
             {statusNode}
           </p>
+          {codexState.scanning ? (
+            <span
+              className={styles.codexStatus}
+              data-probe="search-codex-status"
+              title="正在按需索引近 90 天的 Codex 会话（最多 200 个，复用磁盘解析缓存）"
+            >
+              {codexState.total > 0
+                ? `Codex 会话 ${codexState.done}/${codexState.total}`
+                : "Codex 会话扫描中"}
+            </span>
+          ) : null}
           {statusState === "filtered-zero" ? (
             <button
               type="button"

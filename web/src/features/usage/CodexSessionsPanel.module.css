@@ -49,6 +49,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 搜索跳转找不到会话的如实提示：中性信息，不是错误也不是警告。 */
+.openRequestNotice {
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 /* 列表：一行一会话。行是按钮，点击 / Enter / Space 展开详情。 */
 .list {
   display: grid;

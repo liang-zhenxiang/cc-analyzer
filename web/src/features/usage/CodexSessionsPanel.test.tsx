@@ -859,6 +859,148 @@ describe("Codex 会话搜索与多维筛选（Issue #553）", () => {
   });
 });
 
+describe("全局搜索跳转握手（Issue #555）", () => {
+  function renderWithRequest(
+    bridges: Bridges,
+    openRequest: { path: string; nonce: number } | null,
+    onOpenRequestHandled = vi.fn()
+  ) {
+    const view = render(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel
+          now={NOW}
+          openRequest={openRequest}
+          onOpenRequestHandled={onOpenRequestHandled}
+        />
+      </BridgesProvider>
+    );
+    return { onOpenRequestHandled, ...view };
+  }
+
+  it("扫描完成后展开请求的会话、滚入视野并聚焦，然后收口", async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView =
+      scrollIntoView as unknown as typeof Element.prototype.scrollIntoView;
+    try {
+      const { onOpenRequestHandled } = renderWithRequest(
+        createCodexBridges(mainFiles()),
+        { path: SWITCH_PATH, nonce: 1 }
+      );
+
+      const row = await screen.findByRole("button", { name: /Codex 会话：codex-two/ });
+      await waitFor(() => expect(row).toHaveAttribute("aria-expanded", "true"));
+      expect(
+        screen.getByRole("region", { name: "codex-two 的 Codex 会话详情" })
+      ).toBeVisible();
+      await waitFor(() => expect(row).toHaveFocus());
+      expect(scrollIntoView).toHaveBeenCalled();
+      expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+      // 详情里仍然没有 rollout 路径。
+      expect(document.body.textContent).not.toContain("/home/tester");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("当前筛选会把目标会话筛掉时先清空筛选再展开", async () => {
+    const user = userEvent.setup();
+    const bridges = createCodexBridges(mainFiles());
+    const onOpenRequestHandled = vi.fn();
+    const { rerender } = renderWithRequest(bridges, null, onOpenRequestHandled);
+
+    await screen.findByRole("button", { name: /Codex 会话：codex-demo/ });
+    const search = screen.getByRole("textbox", { name: "搜索 Codex 会话" });
+    await user.type(search, "codex-demo");
+    expect(screen.queryByRole("button", { name: /Codex 会话：codex-two/ })).toBeNull();
+
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel
+          now={NOW}
+          openRequest={{ path: SWITCH_PATH, nonce: 2 }}
+          onOpenRequestHandled={onOpenRequestHandled}
+        />
+      </BridgesProvider>
+    );
+
+    const row = await screen.findByRole("button", { name: /Codex 会话：codex-two/ });
+    await waitFor(() => expect(row).toHaveAttribute("aria-expanded", "true"));
+    expect(search).toHaveValue("");
+    await waitFor(() => expect(row).toHaveFocus());
+    expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+  });
+
+  it("找不到时给出如实提示并收口；同一 nonce 不重复应用", async () => {
+    const bridges = createCodexBridges(mainFiles());
+    const onOpenRequestHandled = vi.fn();
+    const { rerender } = renderWithRequest(
+      bridges,
+      { path: `${CODEX_ROOT}/missing.jsonl`, nonce: 3 },
+      onOpenRequestHandled
+    );
+
+    expect(
+      await screen.findByText("未在近 90 天的 Codex 会话中找到该会话")
+    ).toBeVisible();
+    expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-probe="codex-session-detail"]')).toBeNull();
+
+    // 同一 nonce 再次到达：不再提示、不再回调。
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel
+          now={NOW}
+          openRequest={{ path: `${CODEX_ROOT}/missing.jsonl`, nonce: 3 }}
+          onOpenRequestHandled={onOpenRequestHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+
+    // 新 nonce 的合法请求：提示消失、目标展开。
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel
+          now={NOW}
+          openRequest={{ path: MAIN_PATH, nonce: 4 }}
+          onOpenRequestHandled={onOpenRequestHandled}
+        />
+      </BridgesProvider>
+    );
+    const row = await screen.findByRole("button", { name: /Codex 会话：codex-demo/ });
+    await waitFor(() => expect(row).toHaveAttribute("aria-expanded", "true"));
+    expect(screen.queryByText("未在近 90 天的 Codex 会话中找到该会话")).toBeNull();
+    expect(onOpenRequestHandled).toHaveBeenCalledTimes(2);
+  });
+
+  it("同一 nonce 不会把用户手动收起的会话再次展开", async () => {
+    const user = userEvent.setup();
+    const bridges = createCodexBridges(mainFiles());
+    const onOpenRequestHandled = vi.fn();
+    const request = { path: SWITCH_PATH, nonce: 5 };
+    const { rerender } = renderWithRequest(bridges, request, onOpenRequestHandled);
+
+    const row = await screen.findByRole("button", { name: /Codex 会话：codex-two/ });
+    await waitFor(() => expect(row).toHaveAttribute("aria-expanded", "true"));
+
+    await user.click(row);
+    expect(row).toHaveAttribute("aria-expanded", "false");
+
+    rerender(
+      <BridgesProvider bridges={bridges}>
+        <CodexSessionsPanel
+          now={NOW}
+          openRequest={{ ...request }}
+          onOpenRequestHandled={onOpenRequestHandled}
+        />
+      </BridgesProvider>
+    );
+    expect(row).toHaveAttribute("aria-expanded", "false");
+    expect(onOpenRequestHandled).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Codex 会话入口（跨来源对比 actions 区）", () => {
   it("renders the entry only when the cross-source panel has Codex data", () => {
     const onToggle = vi.fn();

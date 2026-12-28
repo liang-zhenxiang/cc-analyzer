@@ -3,10 +3,18 @@ import { stripAnsi } from "../../lib/ansi";
 
 /**
  * 命中来自哪一类索引条目。`user` / `assistant` 是消息类（v1 就有的那一类），
- * 三类是工具类，`note` 是会话级备注与标签（Issue #523，不挂具体记录）；
+ * 三类是工具类，`note` 是会话级备注与标签（Issue #523，不挂具体记录），
+ * `codex` 是 Codex 会话的会话级元数据（Issue #555，同样不挂具体记录）；
  * 浮层用它在结果里打标签，也用来源筛选器挑要搜哪几类。
  */
-export type SearchSource = "user" | "assistant" | "tool-output" | "file-path" | "error" | "note";
+export type SearchSource =
+  | "user"
+  | "assistant"
+  | "tool-output"
+  | "file-path"
+  | "error"
+  | "note"
+  | "codex";
 
 /**
  * 单条工具类条目最多索引的字符数。
@@ -185,6 +193,7 @@ export function noteSourceOf(note: {
  * 输入框前缀糖：查询串开头的前缀等价于点选对应来源 chip（只清到这一类），
  * 前缀本身不参与子串匹配。长前缀在前，避免短前缀先命中。
  * `备注:` 同时匹配备注与标签（`标签:` 不是别名——标签名本身照常可搜）。
+ * `codex:` 只留 Codex 会话来源（Issue #555）。
  */
 export const SEARCH_QUERY_PREFIXES: ReadonlyArray<readonly [string, SearchSource]> = [
   ["文件路径:", "file-path"],
@@ -195,6 +204,7 @@ export const SEARCH_QUERY_PREFIXES: ReadonlyArray<readonly [string, SearchSource
   ["error:", "error"],
   ["备注:", "note"],
   ["note:", "note"],
+  ["codex:", "codex"],
   ["助手:", "assistant"],
   ["assistant:", "assistant"],
   ["输出:", "tool-output"],

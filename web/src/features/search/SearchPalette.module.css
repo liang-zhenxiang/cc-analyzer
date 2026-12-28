@@ -191,6 +191,16 @@
   flex: none;
 }
 
+/* Codex 按需索引读数：安静地挂在状态行右侧，扫描结束即离场。 */
+.codexStatus {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* 筛选后零命中不是错误：文字保持 tertiary，动作链接用 accent。 */
 .clearFilters {
   flex: none;
