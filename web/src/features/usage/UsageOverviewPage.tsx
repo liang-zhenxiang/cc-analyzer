@@ -13,6 +13,7 @@ import { useBillingReadouts } from "./billingReadouts";
 import { useOfficialLimits } from "./useOfficialLimits";
 import { useLimitAlerts } from "./useLimitAlerts";
 import { useAnomalyAlerts } from "./useAnomalyAlerts";
+import { useMonthlyBudgetAlerts } from "./useMonthlyBudgetAlerts";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 import { isCustomPriced, useCustomPricing } from "./customPricing";
 import { csvFileName } from "./csvExport";
@@ -871,6 +872,14 @@ export function UsageOverviewPage({
   // 等 `scanning` 落定再判断，避免把「还没读到」当成「那天没用」。
   useAnomalyAlerts({
     anomalies: briefingAnomalies,
+    now: readouts.now,
+    ready: !scanning
+  });
+  // 月预算越线提醒（Issue #557）：与消耗日历同一口径（当月累计只算到今天、
+  // 只计已定价部分）。与异常日提醒同一取舍用 `!scanning`：第一段投影已含
+  // 数值，当月累计不受后台正文回填 / Codex 历史补全影响。
+  useMonthlyBudgetAlerts({
+    inputs,
     now: readouts.now,
     ready: !scanning
   });

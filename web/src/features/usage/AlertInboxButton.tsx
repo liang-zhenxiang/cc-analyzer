@@ -33,7 +33,8 @@ import styles from "./AlertInboxButton.module.css";
 const KIND_LABELS: Record<InboxAlertKind, string> = {
   "limit-official": "官方越线",
   "limit-local": "本地越线",
-  anomaly: "异常日"
+  anomaly: "异常日",
+  "monthly-budget": "月预算"
 };
 
 export function AlertInboxButton({
@@ -118,7 +119,9 @@ export function AlertInboxButton({
     markInboxRead(alert.id);
     closeAndFocusBell();
     if (alert.target?.type === "day") onOpenDay(alert.target.dayStart);
-    else if (alert.target?.type === "usage") onOpenUsage();
+    else if (alert.target?.type === "usage" || alert.kind === "monthly-budget") {
+      onOpenUsage();
+    }
   };
 
   const label = unread > 0 ? `提醒中心，${unread} 条未读` : "提醒中心";

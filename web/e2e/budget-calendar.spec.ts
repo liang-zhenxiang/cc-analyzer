@@ -21,6 +21,8 @@ const SESSION_ID = "budget-calendar-e2e";
 const MODEL = "claude-sonnet-4-5-20250929";
 const BUDGET_KEY = "cca-monthly-budget-usd-v1";
 const TOGGLE_KEY = "cca-budget-calendar-on";
+const ALERTED_KEY = "cca-monthly-budget-alerted-v1";
+const OVER_MESSAGE = "本月预算已超出 $1.00（$3.00 / $2.00）";
 
 const tzOverride = process.env.TZ?.trim() ? process.env.TZ.trim() : undefined;
 
@@ -108,6 +110,29 @@ async function openUsage(page: Page): Promise<void> {
   await page.goto("/");
   await page.getByRole("tab", { name: USAGE_TAB }).click();
   await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+}
+
+/** 预置月预算（addInitScript 在页面脚本之前跑）。 */
+async function seedMonthlyBudget(page: Page, monthlyUsd: number): Promise<void> {
+  await page.addInitScript(
+    ({ key, usd }) => {
+      localStorage.setItem(key, JSON.stringify({ monthlyUsd: usd }));
+    },
+    { key: BUDGET_KEY, usd: monthlyUsd }
+  );
+}
+
+async function storedAlertedKeys(page: Page): Promise<string[]> {
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as { alerted?: Record<string, number> };
+      return Object.keys(parsed.alerted ?? {});
+    } catch {
+      return [];
+    }
+  }, ALERTED_KEY);
 }
 
 test.describe("预算日历叠加层", () => {
@@ -243,5 +268,85 @@ test.describe("预算日历叠加层", () => {
     );
     await expect(page.locator('[data-probe="budget-calendar-overlay"]')).toHaveCount(0);
     await expect(page.locator('[data-probe="calendar-day"]')).toHaveCount(365);
+  });
+});
+
+test.describe("月预算越线提醒（Issue #557）", () => {
+  test("超出预算：打开用量页提醒一次，提醒中心留档并可跳回用量页，刷新不重复", async ({
+    page
+  }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await seedMonthlyBudget(page, 2);
+    await openUsage(page);
+
+    // 当月夹具花费 $3.00 > 预算 $2.00：直接报 over 档。
+    await expect(page.getByRole("status").getByText(OVER_MESSAGE)).toBeVisible({
+      timeout: 15_000
+    });
+    const now = new Date(FIXED_NOW);
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    expect(await storedAlertedKeys(page)).toEqual([`${monthKey}:over`]);
+
+    // 切到会话分析页：提醒中心保留未读，点条目跳回用量总览并标记已读。
+    await page.getByRole("tab", { name: "会话分析" }).click();
+    const bell = page.getByRole("button", { name: /提醒中心/ });
+    await expect(bell).toHaveAccessibleName("提醒中心，1 条未读");
+    await bell.click();
+    const panel = page.getByRole("dialog", { name: "提醒中心" });
+    await expect(panel.getByText("月预算", { exact: true })).toBeVisible();
+    await expect(panel.getByText(OVER_MESSAGE)).toBeVisible();
+    await panel.getByRole("button", { name: /本月预算已超出/ }).click();
+    await expect(page.getByRole("tab", { name: USAGE_TAB })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await expect(panel).toHaveCount(0);
+
+    // 刷新：去重键仍在，不再弹提醒、也不新增条目。
+    await page.reload();
+    await openUsage(page);
+    await page.waitForTimeout(1_000);
+    await expect(page.getByRole("status").getByText(OVER_MESSAGE)).toHaveCount(0);
+    expect(await storedAlertedKeys(page)).toEqual([`${monthKey}:over`]);
+
+    const readBell = page.getByRole("button", { name: "提醒中心" });
+    await expect(readBell).toHaveAccessibleName("提醒中心");
+    await readBell.click();
+    const reopened = page.getByRole("dialog", { name: "提醒中心" });
+    await expect(reopened.getByText("月预算", { exact: true })).toHaveCount(1);
+    await expect(reopened.getByText(OVER_MESSAGE)).toHaveCount(1);
+  });
+
+  test("关闭月预算提醒：新场景不提醒、不 mark、不留档", async ({ page }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await seedMonthlyBudget(page, 2);
+    await page.goto("/");
+
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = page.getByRole("region", { name: "设置" });
+    const toggle = settings.getByRole("checkbox", { name: "月预算提醒" });
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await expect(toggle).not.toBeChecked();
+    await settings.getByRole("button", { name: "关闭" }).click();
+
+    expect(
+      await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("cca-alert-rules-v1") ?? "{}")
+      )
+    ).toMatchObject({ monthlyBudget: false });
+
+    await page.getByRole("tab", { name: USAGE_TAB }).click();
+    await expect(page.getByText(/纳入统计/)).toBeVisible({ timeout: READY });
+    await page.waitForTimeout(1_000);
+
+    await expect(page.getByRole("status").getByText(OVER_MESSAGE)).toHaveCount(0);
+    expect(await storedAlertedKeys(page)).toEqual([]);
+
+    await page.getByRole("button", { name: /提醒中心/ }).click();
+    const inbox = page.getByRole("dialog", { name: "提醒中心" });
+    await expect(
+      inbox.getByText("还没有提醒。达到阈值或出现异常日时，会在这里留一条。")
+    ).toBeVisible();
   });
 });

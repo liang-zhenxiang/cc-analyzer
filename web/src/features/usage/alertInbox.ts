@@ -17,7 +17,7 @@ import { useSyncExternalStore } from "react";
  * 由单测直接喂；读写与订阅在本文件后半段。
  */
 
-export type InboxAlertKind = "limit-official" | "limit-local" | "anomaly";
+export type InboxAlertKind = "limit-official" | "limit-local" | "anomaly" | "monthly-budget";
 
 /** 点击一条提醒后去哪儿：用量总览，或用量总览里展开某一天。 */
 export type InboxAlertTarget =
@@ -53,7 +53,8 @@ export const ALERT_INBOX_MAX_ENTRIES = 50;
 const KINDS: ReadonlySet<string> = new Set([
   "limit-official",
   "limit-local",
-  "anomaly"
+  "anomaly",
+  "monthly-budget"
 ]);
 
 /** 空状态是**新对象**：调用方修改前必须先复制，不能共享引用。 */
