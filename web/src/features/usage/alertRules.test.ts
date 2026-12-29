@@ -34,6 +34,7 @@ describe("alertRules", () => {
       limit: true,
       anomaly: true,
       monthlyBudget: true,
+      costAnomaly: true,
       systemNotification: true,
       mutedUntil: null
     });
@@ -64,6 +65,7 @@ describe("alertRules", () => {
       limit: false,
       anomaly: true,
       monthlyBudget: true,
+      costAnomaly: true,
       systemNotification: true,
       mutedUntil: NOW + HOUR
     });
@@ -79,6 +81,7 @@ describe("alertRules", () => {
       limit: true,
       anomaly: true,
       monthlyBudget: true,
+      costAnomaly: true,
       systemNotification: false,
       mutedUntil: null
     });
@@ -109,6 +112,32 @@ describe("alertRules", () => {
     expect(parseAlertRules({ monthlyBudget: true }).monthlyBudget).toBe(true);
   });
 
+  it("costAnomaly：旧存储缺字段默认 true，非法值回退 true，明确 false 保留", () => {
+    localStorage.setItem(
+      ALERT_RULES_STORAGE_KEY,
+      JSON.stringify({
+        limit: false,
+        anomaly: false,
+        monthlyBudget: false,
+        systemNotification: false,
+        mutedUntil: null
+      })
+    );
+    resetAlertRulesForTest();
+    expect(getAlertRules().costAnomaly).toBe(true);
+    expect(getAlertRules()).toMatchObject({
+      limit: false,
+      anomaly: false,
+      monthlyBudget: false,
+      systemNotification: false
+    });
+
+    expect(parseAlertRules({ costAnomaly: "false" }).costAnomaly).toBe(true);
+    expect(parseAlertRules({ costAnomaly: 0 }).costAnomaly).toBe(true);
+    expect(parseAlertRules({ costAnomaly: false }).costAnomaly).toBe(false);
+    expect(parseAlertRules({ costAnomaly: true }).costAnomaly).toBe(true);
+  });
+
   it("mutedUntil 只认有限正数或 null", () => {
     expect(parseAlertRules({ mutedUntil: 0 }).mutedUntil).toBeNull();
     expect(parseAlertRules({ mutedUntil: -100 }).mutedUntil).toBeNull();
@@ -129,6 +158,7 @@ describe("alertRules", () => {
       limit: false,
       anomaly: true,
       monthlyBudget: true,
+      costAnomaly: true,
       systemNotification: true,
       mutedUntil: null
     });
@@ -149,25 +179,28 @@ describe("alertRules", () => {
       limit: false,
       anomaly: true,
       monthlyBudget: true,
+      costAnomaly: true,
       systemNotification: true,
       mutedUntil: null
     });
 
     setAlertRule("anomaly", false);
     setAlertRule("monthlyBudget", false);
+    setAlertRule("costAnomaly", false);
     setAlertRule("systemNotification", false);
     expect(getAlertRules()).toMatchObject({
       limit: false,
       anomaly: false,
       monthlyBudget: false,
+      costAnomaly: false,
       systemNotification: false
     });
-    expect(fired).toBe(4);
+    expect(fired).toBe(5);
 
     unsubscribe();
     setAlertRule("limit", true);
     expect(getAlertRules().limit).toBe(true);
-    expect(fired).toBe(4);
+    expect(fired).toBe(5);
   });
 
   it("setAlertRule 只认明确布尔：非 true 一律按关闭处理", () => {

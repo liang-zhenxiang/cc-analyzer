@@ -13,6 +13,8 @@ import { UsageOverviewPage, type UsageView } from "./UsageOverviewPage";
 import { getAlertInbox, resetAlertInboxForTest } from "./alertInbox";
 import { resetAlertRulesForTest } from "./alertRules";
 import { resetBudgetCalendarForTest, setMonthlyBudget } from "./budgetCalendar";
+import { readAnomalyAlertedDates } from "./anomalyAlerts";
+import { resetCostAnomalyAlertsForTest, readCostAnomalyAlertedDates } from "./costAnomaly";
 import { resetCustomPricingForTest, setCustomPrice } from "./customPricing";
 import { resetLimitAlertDeliveryForTest } from "./limitAlertDelivery";
 import {
@@ -104,7 +106,8 @@ function sessionJsonl(assistantId: string, model: string, msAgo: number): string
 function sessionJsonlWithInputTokens(
   assistantId: string,
   timestamp: number,
-  inputTokens: number
+  inputTokens: number,
+  model = "claude-sonnet-4-5-20250929"
 ): string {
   return (
     JSON.stringify({
@@ -121,7 +124,7 @@ function sessionJsonlWithInputTokens(
       message: {
         id: `msg-${assistantId}`,
         role: "assistant",
-        model: "claude-sonnet-4-5-20250929",
+        model,
         content: [{ type: "text", text: "ok" }],
         usage: {
           input_tokens: inputTokens,
@@ -315,6 +318,7 @@ afterEach(() => {
   resetAlertInboxForTest();
   resetLimitAlertDeliveryForTest();
   resetMonthlyBudgetAlertsForTest();
+  resetCostAnomalyAlertsForTest();
   window.localStorage.clear();
   // 模块级视角缓存必须一起清：只清 localStorage 会让下一个用例继续
   // 读到上一个用例激活的视角，页面看起来「少了几个板块」。
@@ -2167,6 +2171,92 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
         title: "CC Analyzer · 月预算提醒",
         message,
         target: { type: "usage" }
+      });
+    },
+    15_000
+  );
+
+  it(
+    "Issue #559：挂载后昨天估算成本陡升，投递提醒并留档一条成本异常日提醒",
+    async () => {
+      // 7 天基线每天 40–60 万 sonnet token，昨天同样 50 万 token 但换成 opus：
+      // 总 token 不陡升（token 异常不触发），成本从均值 $1.50 跳到 $7.50。
+      const tokens = [400_000, 500_000, 600_000, 500_000, 500_000, 500_000, 500_000];
+      const files: Record<string, string> = {};
+      tokens.forEach((value, index) => {
+        const daysAgo = tokens.length + 1 - index;
+        files[`${PROJECTS_ROOT}/-repo-cost-anomaly/day-${daysAgo}.jsonl`] =
+          sessionJsonlWithInputTokens(`cost-baseline-${index}`, localNoon(daysAgo), value);
+      });
+      files[`${PROJECTS_ROOT}/-repo-cost-anomaly/yesterday.jsonl`] =
+        sessionJsonlWithInputTokens(
+          "cost-yesterday",
+          localNoon(1),
+          500_000,
+          "claude-opus-4-1-20250805"
+        );
+      renderPage(createUsageBridges(files));
+
+      const yesterdayDate = new Date(localNoon(1));
+      const yesterdayLabel = `${yesterdayDate.getFullYear()}-${String(
+        yesterdayDate.getMonth() + 1
+      ).padStart(2, "0")}-${String(yesterdayDate.getDate()).padStart(2, "0")}`;
+      const message = `${yesterdayLabel.slice(5)} 估算成本异常（+34.6σ，$7.50）`;
+      expect(await screen.findByText(message, {}, { timeout: 15_000 })).toBeInTheDocument();
+
+      expect(readCostAnomalyAlertedDates(Date.now())).toEqual(new Set([yesterdayLabel]));
+      expect(readAnomalyAlertedDates()).toEqual(new Set());
+      const inbox = getAlertInbox();
+      expect(inbox.alerts).toHaveLength(1);
+      expect(inbox.alerts[0]).toMatchObject({
+        id: `cost-anomaly:${yesterdayLabel}`,
+        kind: "cost-anomaly",
+        title: "CC Analyzer · 成本异常提醒",
+        message,
+        target: {
+          type: "day",
+          dayStart: new Date(
+            yesterdayDate.getFullYear(),
+            yesterdayDate.getMonth(),
+            yesterdayDate.getDate()
+          ).getTime()
+        }
+      });
+    },
+    15_000
+  );
+
+  it(
+    "Issue #559：token 异常与成本异常同日命中时只提醒 token 异常，成本异常被抑制",
+    async () => {
+      // 昨天 1M sonnet：token 与成本同时 +8.7σ。页面先挂 token 异常 hook，
+      // 它 mark 日期后成本异常 hook 读到抑制集合，不再重复打扰。
+      const tokens = [400_000, 500_000, 600_000, 500_000, 500_000, 500_000, 500_000];
+      const files: Record<string, string> = {};
+      tokens.forEach((value, index) => {
+        const daysAgo = tokens.length + 1 - index;
+        files[`${PROJECTS_ROOT}/-repo-both-anomalies/day-${daysAgo}.jsonl`] =
+          sessionJsonlWithInputTokens(`both-baseline-${index}`, localNoon(daysAgo), value);
+      });
+      files[`${PROJECTS_ROOT}/-repo-both-anomalies/yesterday.jsonl`] =
+        sessionJsonlWithInputTokens("both-yesterday", localNoon(1), 1_000_000);
+      renderPage(createUsageBridges(files));
+
+      const yesterdayDate = new Date(localNoon(1));
+      const yesterdayLabel = `${yesterdayDate.getFullYear()}-${String(
+        yesterdayDate.getMonth() + 1
+      ).padStart(2, "0")}-${String(yesterdayDate.getDate()).padStart(2, "0")}`;
+      const message = `${yesterdayLabel.slice(5)} 用量异常（+8.7σ）`;
+      expect(await screen.findByText(message, {}, { timeout: 15_000 })).toBeInTheDocument();
+
+      expect(readAnomalyAlertedDates()).toEqual(new Set([yesterdayLabel]));
+      expect(readCostAnomalyAlertedDates(Date.now()).size).toBe(0);
+      const inbox = getAlertInbox();
+      expect(inbox.alerts).toHaveLength(1);
+      expect(inbox.alerts[0]).toMatchObject({
+        id: `anomaly:${yesterdayLabel}`,
+        kind: "anomaly",
+        message
       });
     },
     15_000

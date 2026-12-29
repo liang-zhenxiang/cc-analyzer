@@ -135,7 +135,7 @@ test.describe("异常日主动提醒", () => {
     // 默认停在会话分析页：异常日提醒只在用量页评估，先关开关再进用量页。
     await page.getByRole("button", { name: "设置", exact: true }).click();
     const settings = page.getByRole("region", { name: "设置" });
-    const toggle = settings.getByRole("checkbox", { name: "异常日提醒" });
+    const toggle = settings.getByRole("checkbox", { name: "异常日提醒", exact: true });
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
     await expect(toggle).not.toBeChecked();
@@ -159,8 +159,9 @@ test.describe("异常日主动提醒", () => {
 
     await page.getByRole("button", { name: /提醒中心/ }).click();
     const inbox = page.getByRole("dialog", { name: "提醒中心" });
-    await expect(
-      inbox.getByText("还没有提醒。达到阈值或出现异常日时，会在这里留一条。")
-    ).toBeVisible();
+    // 关的是 token 异常日提醒：同一夹具在成本口径下也会陡升（成本异常日是
+    // 独立规则，Issue #559），这里只确认 token 异常没有留档。
+    await expect(inbox.getByText(MESSAGE)).toHaveCount(0);
+    await expect(inbox.getByText(/用量异常/)).toHaveCount(0);
   });
 });

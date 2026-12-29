@@ -34,7 +34,8 @@ const KIND_LABELS: Record<InboxAlertKind, string> = {
   "limit-official": "官方越线",
   "limit-local": "本地越线",
   anomaly: "异常日",
-  "monthly-budget": "月预算"
+  "monthly-budget": "月预算",
+  "cost-anomaly": "成本异常日"
 };
 
 export function AlertInboxButton({
@@ -47,7 +48,7 @@ export function AlertInboxButton({
   onOpenChange: (open: boolean) => void;
   /** 限额提醒的跳转目标：切到「用量总览」。 */
   onOpenUsage: () => void;
-  /** 异常日提醒的跳转目标：切到「用量总览」并展开那一天。 */
+  /** 异常日 / 成本异常日提醒的跳转目标：切到「用量总览」并展开那一天。 */
   onOpenDay: (dayStart: number) => void;
 }) {
   const inbox = useAlertInbox();
@@ -119,7 +120,11 @@ export function AlertInboxButton({
     markInboxRead(alert.id);
     closeAndFocusBell();
     if (alert.target?.type === "day") onOpenDay(alert.target.dayStart);
-    else if (alert.target?.type === "usage" || alert.kind === "monthly-budget") {
+    else if (
+      alert.target?.type === "usage" ||
+      alert.kind === "monthly-budget" ||
+      alert.kind === "cost-anomaly"
+    ) {
       onOpenUsage();
     }
   };
