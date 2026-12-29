@@ -45,7 +45,8 @@ export const Z_THRESHOLD = 2;
 const DAY_MS = 86_400_000;
 const DATE_LABEL = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-function dayNumberOf(label: string): number | null {
+/** 导出给成本异常日（`costAnomaly.ts`）复用同一套日历日号校验。 */
+export function dayNumberOf(label: string): number | null {
   const match = DATE_LABEL.exec(label);
   if (!match) return null;
   const year = Number(match[1]);
@@ -64,12 +65,15 @@ function dayNumberOf(label: string): number | null {
   return timestamp / DAY_MS;
 }
 
-function mean(values: readonly number[]): number {
+export function mean(values: readonly number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
-/** 样本标准差（n−1）；调用方保证 n ≥ 2。 */
-function sampleStandardDeviation(values: readonly number[], average: number): number {
+/** 样本标准差（n−1）；调用方保证 n ≥ 2。导出给成本异常日共用同一口径。 */
+export function sampleStandardDeviation(
+  values: readonly number[],
+  average: number
+): number {
   const squared = values.reduce((sum, value) => sum + (value - average) ** 2, 0);
   return Math.sqrt(squared / (values.length - 1));
 }

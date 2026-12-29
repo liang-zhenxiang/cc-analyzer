@@ -146,6 +146,54 @@ describe("AlertInboxButton", () => {
     expect(onOpenDay).toHaveBeenCalledWith(DAY);
   });
 
+  it("成本异常日提醒显示「成本异常日」标签，点开后把 dayStart 交给跳转回调", async () => {
+    const user = userEvent.setup();
+    const onOpenDay = vi.fn();
+    const onOpenUsage = vi.fn();
+    recordInboxAlert(
+      alert({
+        id: "cost-anomaly:2026-12-08",
+        kind: "cost-anomaly",
+        title: "CC Analyzer · 成本异常提醒",
+        message: "12-08 估算成本异常（+3.2σ，$12.50）",
+        target: { type: "day", dayStart: DAY }
+      })
+    );
+    render(<Harness onOpenDay={onOpenDay} onOpenUsage={onOpenUsage} />);
+
+    await user.click(bell());
+    const panel = screen.getByRole("dialog", { name: "提醒中心" });
+    expect(within(panel).getByText("成本异常日")).toBeInTheDocument();
+
+    await user.click(within(panel).getByRole("button", { name: /12-08 估算成本异常/ }));
+
+    expect(onOpenDay).toHaveBeenCalledWith(DAY);
+    expect(onOpenUsage).not.toHaveBeenCalled();
+    expect(
+      getAlertInbox().alerts.find((entry) => entry.id === "cost-anomaly:2026-12-08")?.read
+    ).toBe(true);
+  });
+
+  it("成本异常日提醒缺省跳转目标时兜底切到用量总览", async () => {
+    const user = userEvent.setup();
+    const onOpenUsage = vi.fn();
+    recordInboxAlert(
+      alert({
+        id: "cost-anomaly:2026-12-08",
+        kind: "cost-anomaly",
+        title: "CC Analyzer · 成本异常提醒",
+        message: "12-08 估算成本异常（+3.2σ，$12.50）",
+        target: undefined
+      })
+    );
+    render(<Harness onOpenUsage={onOpenUsage} />);
+
+    await user.click(bell());
+    await user.click(screen.getByRole("button", { name: /12-08 估算成本异常/ }));
+
+    expect(onOpenUsage).toHaveBeenCalledTimes(1);
+  });
+
   it("全部已读：未读清零、角标消失、按钮可访问名回到「提醒中心」", async () => {
     const user = userEvent.setup();
     recordInboxAlert(alert({ id: "a" }));

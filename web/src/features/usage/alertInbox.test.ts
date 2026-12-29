@@ -96,6 +96,31 @@ describe("parseInbox", () => {
     });
   });
 
+  it("接受 cost-anomaly（Issue #559）：合法条目与日期跳转目标保留", () => {
+    const parsed = parseInbox({
+      alerts: [
+        alert({
+          id: "cost-anomaly:2026-12-08",
+          kind: "cost-anomaly",
+          title: "CC Analyzer · 成本异常提醒",
+          message: "12-08 估算成本异常（+3.2σ，$12.50）",
+          target: { type: "day", dayStart: NOW }
+        }),
+        alert({ id: "anomaly:2026-12-09", kind: "anomaly" })
+      ]
+    });
+
+    expect(parsed.alerts.map((entry) => entry.kind)).toEqual([
+      "cost-anomaly",
+      "anomaly"
+    ]);
+    expect(parsed.alerts[0]).toMatchObject({
+      id: "cost-anomaly:2026-12-08",
+      kind: "cost-anomaly",
+      target: { type: "day", dayStart: NOW }
+    });
+  });
+
   it("只拷贝已知字段：存储里的未知字段不会进入内存状态", () => {
     const parsed = parseInbox({
       alerts: [

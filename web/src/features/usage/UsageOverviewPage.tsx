@@ -13,6 +13,7 @@ import { useBillingReadouts } from "./billingReadouts";
 import { useOfficialLimits } from "./useOfficialLimits";
 import { useLimitAlerts } from "./useLimitAlerts";
 import { useAnomalyAlerts } from "./useAnomalyAlerts";
+import { useCostAnomalyAlerts } from "./useCostAnomalyAlerts";
 import { useMonthlyBudgetAlerts } from "./useMonthlyBudgetAlerts";
 import { PRICING_AS_OF, estimateCost } from "./pricingSnapshot";
 import { isCustomPriced, useCustomPricing } from "./customPricing";
@@ -487,13 +488,16 @@ export function UsageOverviewPage({
   const dayDrillSeq = useRef(0);
   // 外部（提醒中心）请求展开某天：切回「用量」档后把请求转进页面自己的
   // `dayDrill`，再回调收口。不另造第二份下钻状态——日历面板只认一条通道。
+  // 等扫描落定再转交：从其它标签页点进来时页面刚挂载，日历还没有当天会话，
+  // 提前消费请求会被日历当成「0 会话日」丢掉。
   useEffect(() => {
     if (!dayRequest) return;
     setView("usage");
+    if (scanning) return;
     dayDrillSeq.current += 1;
     setDayDrill({ dayStart: dayRequest.dayStart, nonce: dayDrillSeq.current });
     onDayRequestHandled?.();
-  }, [dayRequest, onDayRequestHandled]);
+  }, [dayRequest, scanning, onDayRequestHandled]);
   // 命令面板 → 用量子视图直达（Issue #549）：与 dayRequest 同一套「请求 + nonce +
   // 消费后回调收口」握手。nonce 已消费就忽略，避免父层没清请求时反复把用户
   // 从刚切走的档位拽回来。
@@ -872,6 +876,13 @@ export function UsageOverviewPage({
   // 等 `scanning` 落定再判断，避免把「还没读到」当成「那天没用」。
   useAnomalyAlerts({
     anomalies: briefingAnomalies,
+    now: readouts.now,
+    ready: !scanning
+  });
+  // 成本异常日提醒（Issue #559）：必须排在 token 异常日之后——同日两条都命中时
+  // token 异常先投递并 mark，本 hook 以它作为 suppressedDates 跳过同一天。
+  useCostAnomalyAlerts({
+    inputs,
     now: readouts.now,
     ready: !scanning
   });
