@@ -115,6 +115,7 @@ import {
 } from "./subscription";
 import type { Bridges, UpdateCheck } from "../../api/types";
 import { LocalDataSection } from "./LocalDataSection";
+import { LocalStorageSection } from "./LocalStorageSection";
 import {
   setMonthlyReportAuto,
   useMonthlyReportAuto
@@ -1768,6 +1769,7 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
       </div>
       <ArchiveSection bridges={bridges} />
       <LocalDataSection bridges={bridges} />
+      <LocalStorageSection />
       <MonthlyReportAutoSection />
 
       {/* 计费窗口放最后：它只影响「用量总览」的读数刻度，不改任何统计口径；
