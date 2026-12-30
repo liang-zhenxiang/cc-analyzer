@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.69.0] - 2026-12-30
+
+本轮主题：**顺手、可查、可整理**——键盘与命令面板更顺手，标签、书签与本机存储可整理，搜索与 Codex 更可查，预算与成本异常主动提醒，跨来源按项目对照。
+
 ### Added
 
 - **本机存储总览与逐项清理**：设置 →「数据与阈值」新增「本机存储」小节（挂在「本地数据」之后，`data-probe="local-storage-section"`），扫描并列出全部 `cca-*` 前缀的 `localStorage` 键，按「偏好设置 → 用户内容 → 提醒记录 → 其他」固定顺序分组（可折叠，空分类不显示），每行显示中文名称、键名 / 前缀、用途说明与占用大小，顶部给出「共 N 项 · 占用」总计与「重新统计」按钮；已知键登记在注册表（含 `cca-session-notes-v1` 会话备注与标签、`cca-session-bookmarks-v1` 会话书签、`cca-saved-searches` 保存的搜索、`cca-recent-sessions-v1` 最近打开的会话、`cca-recent-commands-v1` 最近使用的命令、`cca-custom-pricing-v1` 自定义模型价格、`cca-project-budgets-v2` / `cca-project-budgets-v1`（旧版只读迁移）/ `cca-monthly-budget-usd-v1` 预算、`cca-usage-lens-v1` 用量视角等），未知但以 `cca-` 开头的键归入「其他本机设置」逐条列出，非 `cca-` 键完全忽略；`cca-limit-alerts:` 与 `cca-anomaly-alerts:` 两个动态前缀按前缀聚合成一行，显示匹配条数与合计占用。大小按 `localStorage` 的 UTF-16 码元口径估算：`(键长 + 值长) × 2`（含键名，不含浏览器自身元数据，非磁盘精确占用）。重置为行内二次确认（不使用原生 confirm；Enter / Escape 取消并还原焦点，确认中禁用），确认后只删除该项（前缀项删除所有匹配键，非 `cca-` 键与其它键不动）并整页刷新让各模块重新读取默认值（如字号回 100%、主题回默认；演示模式 `cca-demo-mode` 重置刷新后退出演示）；删除失败或存储不可用时以 `role="alert"` 如实提示。隐私边界：只显示键名 / 中文名 / 用途 / 占用，绝不显示存储内容（备注、书签、搜索词、路径等）或本机绝对路径；不包含原始日志与本地归档，不联网、不新增 Tauri 命令（Issue #563）。
