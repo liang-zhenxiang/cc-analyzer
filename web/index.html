@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Claude 会话耗时分析</title>
     <script>
+      // 预绘制主题（Issue #569）：cca-theme 存的是偏好（light / dark / system）。
+      // 只有显式 light / dark 直接采用；system、没写过或非法值都按系统偏好解析，
+      // 异常（storage / matchMedia 不可用）回落浅色——与 resolveTheme 同一口径。
       (() => {
         try {
           const saved = localStorage.getItem("cca-theme");

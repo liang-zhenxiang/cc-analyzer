@@ -167,7 +167,7 @@ test.describe("本机存储总览", () => {
 test.describe("本机存储 · 主题重置后恢复默认", () => {
   test.use({ scenario: defaultScenario(), colorScheme: "light" });
 
-  test("重置主题并刷新后回落到默认浅色", async ({ page }) => {
+  test("重置主题并刷新后回落到默认跟随系统（浅色）", async ({ page }) => {
     await seedStorage(page, {
       "cca-theme": "dark",
       "cca-unknown-thing": "abc",
@@ -185,7 +185,7 @@ test.describe("本机存储 · 主题重置后恢复默认", () => {
       themeRow.getByRole("button", { name: "确认" }).click()
     ]);
 
-    // ThemeProvider 挂载后按默认（系统偏好 = 浅色）重写该键并应用到根元素。
+    // ThemeProvider 挂载后按默认偏好 system 重写该键，并按系统（浅色）解析根元素。
     const after = await page.evaluate(() => ({
       theme: document.documentElement.dataset.theme,
       stored: localStorage.getItem("cca-theme"),
@@ -193,7 +193,7 @@ test.describe("本机存储 · 主题重置后恢复默认", () => {
       notCca: localStorage.getItem("not-cca")
     }));
     expect(after.theme).toBe("light");
-    expect(after.stored).toBe("light");
+    expect(after.stored).toBe("system");
     expect(after.unknown).toBe("abc");
     expect(after.notCca).toBe("keep");
   });

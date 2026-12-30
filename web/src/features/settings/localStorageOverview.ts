@@ -59,7 +59,7 @@ export const LOCAL_STORAGE_ENTRIES: readonly LocalStorageEntry[] = [
   {
     key: "cca-theme",
     label: "主题",
-    description: "浅色或深色主题。",
+    description: "浅色、深色或跟随系统主题。",
     category: "preference",
     kind: "exact"
   },

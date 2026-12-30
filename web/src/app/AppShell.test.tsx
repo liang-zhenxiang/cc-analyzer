@@ -904,3 +904,60 @@ test(
   },
   60_000
 );
+
+test("顶栏切换主题：默认跟随系统时点一下切到与当前解析值相反的显式档", async () => {
+  const user = userEvent.setup();
+  render(<AppShell bridges={bridges} />);
+
+  // jsdom 的 matchMedia 恒为浅色 → 默认偏好 system 解析成 light。
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(window.localStorage.getItem("cca-theme")).toBe("system");
+
+  await user.click(screen.getByRole("button", { name: "切换主题" }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(window.localStorage.getItem("cca-theme")).toBe("dark");
+
+  await user.click(screen.getByRole("button", { name: "切换主题" }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(window.localStorage.getItem("cca-theme")).toBe("light");
+});
+
+test("命令面板三档主题命令：执行写偏好，detail 按 preference 标出当前态", async () => {
+  const user = userEvent.setup();
+  render(<AppShell bridges={bridges} />);
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  await user.type(screen.getByLabelText("搜索命令"), "主题");
+  const palette = screen.getByRole("dialog", { name: "命令面板" });
+  const options = within(palette).getAllByRole("option");
+  expect(options).toHaveLength(3);
+  // 默认偏好 system：跟随系统命令标出当前解析值。
+  expect(within(palette).getByRole("option", { name: /主题：跟随系统/ })).toHaveTextContent(
+    "当前：跟随系统（浅色）"
+  );
+
+  await user.click(within(palette).getByRole("option", { name: /主题：深色/ }));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(window.localStorage.getItem("cca-theme")).toBe("dark");
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  await user.type(screen.getByLabelText("搜索命令"), "主题");
+  const paletteAgain = screen.getByRole("dialog", { name: "命令面板" });
+  expect(within(paletteAgain).getByRole("option", { name: /主题：深色/ })).toHaveTextContent(
+    "当前"
+  );
+  expect(
+    within(paletteAgain).getByRole("option", { name: /主题：跟随系统/ })
+  ).toHaveTextContent("跟随系统外观");
+
+  await user.click(within(paletteAgain).getByRole("option", { name: /主题：跟随系统/ }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(window.localStorage.getItem("cca-theme")).toBe("system");
+
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  await user.type(screen.getByLabelText("搜索命令"), "主题");
+  const paletteThird = screen.getByRole("dialog", { name: "命令面板" });
+  await user.click(within(paletteThird).getByRole("option", { name: /主题：浅色/ }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+  expect(window.localStorage.getItem("cca-theme")).toBe("light");
+});
