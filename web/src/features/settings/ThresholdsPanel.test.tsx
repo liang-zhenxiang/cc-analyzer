@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { ThresholdsPanel } from "./ThresholdsPanel";
 import { BridgesProvider } from "../../api/bridges";
 import { NotificationProvider } from "../../app/NotificationProvider";
+import { ThemeProvider } from "../../app/ThemeProvider";
 import type { Bridges, BundleEntry, BundleManifest } from "../../api/types";
 import { getArchiveTask, resetArchiveTask } from "../archive/archiveTask";
 import { ARCHIVE_INTERVAL_STORAGE_KEY } from "../archive/autoArchive";
@@ -170,11 +171,13 @@ function createBridges(options: BridgeOptions = {}) {
 
 function renderPanel(bridges: Bridges) {
   return render(
-    <NotificationProvider>
-      <BridgesProvider bridges={bridges}>
-        <ThresholdsPanel onClose={() => undefined} />
-      </BridgesProvider>
-    </NotificationProvider>
+    <ThemeProvider>
+      <NotificationProvider>
+        <BridgesProvider bridges={bridges}>
+          <ThresholdsPanel onClose={() => undefined} />
+        </BridgesProvider>
+      </NotificationProvider>
+    </ThemeProvider>
   );
 }
 
@@ -320,11 +323,13 @@ describe("ThresholdsPanel", () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(
-      <NotificationProvider>
-        <BridgesProvider bridges={createBridges().bridges}>
-          <ThresholdsPanel onClose={onClose} />
-        </BridgesProvider>
-      </NotificationProvider>
+      <ThemeProvider>
+        <NotificationProvider>
+          <BridgesProvider bridges={createBridges().bridges}>
+            <ThresholdsPanel onClose={onClose} />
+          </BridgesProvider>
+        </NotificationProvider>
+      </ThemeProvider>
     );
 
     await user.click(screen.getByRole("button", { name: "关闭" }));
@@ -778,6 +783,98 @@ describe("计费窗口 section · 计划档案 2026-11", () => {
   });
 });
 
+describe("主题 section", () => {
+  function themeGroup() {
+    return screen.getByRole("radiogroup", { name: "主题" });
+  }
+
+  afterEach(() => {
+    localStorage.clear();
+    delete document.documentElement.dataset.theme;
+  });
+
+  test("三档 radiogroup，默认跟随系统选中并显示当前系统提示", () => {
+    renderPanel(createBridges().bridges);
+
+    const radios = within(themeGroup()).getAllByRole("radio");
+    expect(radios).toHaveLength(3);
+    expect(radios.map((radio) => radio.textContent)).toEqual(["浅色", "深色", "跟随系统"]);
+    expect(radios[2]).toHaveAttribute("aria-checked", "true");
+    expect(radios.filter((radio) => radio.getAttribute("aria-checked") === "true")).toHaveLength(1);
+    expect(themeGroup().closest('[data-probe="theme-group"]')).not.toBeNull();
+    expect(screen.getByText("当前系统为浅色，随系统变化自动切换。")).toBeInTheDocument();
+  });
+
+  test("点选三档切换选中态、dataset 与持久化", async () => {
+    const user = userEvent.setup();
+    renderPanel(createBridges().bridges);
+    const radios = within(themeGroup()).getAllByRole("radio");
+
+    await user.click(radios[0]);
+    expect(radios[0]).toHaveAttribute("aria-checked", "true");
+    expect(localStorage.getItem("cca-theme")).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.queryByText(/当前系统为/)).toBeNull();
+
+    await user.click(radios[1]);
+    expect(radios[1]).toHaveAttribute("aria-checked", "true");
+    expect(localStorage.getItem("cca-theme")).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    await user.click(radios[2]);
+    expect(radios[2]).toHaveAttribute("aria-checked", "true");
+    expect(localStorage.getItem("cca-theme")).toBe("system");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByText("当前系统为浅色，随系统变化自动切换。")).toBeInTheDocument();
+  });
+
+  test("跟随系统时系统变化实时更新提示与 dataset；显式档不再响应", async () => {
+    const original = window.matchMedia;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    const media = {
+      matches: false,
+      addEventListener: (type: string, callback: (event: MediaQueryListEvent) => void) => {
+        if (type === "change") listeners.add(callback);
+      },
+      removeEventListener: (type: string, callback: (event: MediaQueryListEvent) => void) => {
+        if (type === "change") listeners.delete(callback);
+      }
+    };
+    window.matchMedia = ((query: string) =>
+      query === "(prefers-color-scheme: dark)"
+        ? media
+        : {
+            matches: false,
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined
+          }) as unknown as typeof window.matchMedia;
+
+    try {
+      const user = userEvent.setup();
+      renderPanel(createBridges().bridges);
+      expect(screen.getByText("当前系统为浅色，随系统变化自动切换。")).toBeInTheDocument();
+
+      media.matches = true;
+      act(() => {
+        listeners.forEach((callback) => callback({ matches: true } as MediaQueryListEvent));
+      });
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(screen.getByText("当前系统为深色，随系统变化自动切换。")).toBeInTheDocument();
+      expect(localStorage.getItem("cca-theme")).toBe("system");
+
+      await user.click(within(themeGroup()).getAllByRole("radio")[0]);
+      media.matches = false;
+      act(() => {
+        listeners.forEach((callback) => callback({ matches: false } as MediaQueryListEvent));
+      });
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(screen.queryByText(/当前系统为/)).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+});
+
 describe("界面字号 section", () => {
   /** 每个用例前把内存 store 拉回默认，避免用例之间互相污染。 */
   function fontScaleGroup() {
@@ -839,20 +936,25 @@ describe("界面字号 section", () => {
     expect(after.isSameNode(before)).toBe(true);
   });
 
-  test("是「显示」组里的第一个小节标题，位于「Prompt 上限」之前", () => {
+  test("是「显示」组里的第二个小节标题，位于「主题」之后、「Prompt 上限」之前", () => {
     resetFontScaleForTest();
     renderPanel(createBridges().bridges);
 
     const panel = screen.getByLabelText("设置");
     // 组标题是 h3（显示 / 数据与阈值 / 计费窗口），组内小节是 h4。
     expect(panel.querySelectorAll("h3")[0]).toHaveTextContent("显示");
-    const firstTitle = panel.querySelectorAll("h4")[0];
-    expect(firstTitle).toHaveTextContent("界面字号");
+    const titles = [...panel.querySelectorAll("h4")];
+    expect(titles[0]).toHaveTextContent("主题");
+    expect(titles[1]).toHaveTextContent("界面字号");
 
     const promptField = screen.getByLabelText("Prompt 上限");
     // DOCUMENT_POSITION_FOLLOWING：标题在字段之前。
     expect(
-      firstTitle.compareDocumentPosition(promptField) & Node.DOCUMENT_POSITION_FOLLOWING
+      titles[1].compareDocumentPosition(promptField) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // 主题是显示组最上层的偏好，字号紧跟在它后面。
+    expect(
+      titles[0].compareDocumentPosition(titles[1]) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
 });
@@ -1111,22 +1213,23 @@ describe("界面对比度 section", () => {
     expect(screen.queryAllByRole("dialog")).toHaveLength(0);
   });
 
-  test("是「显示」组里的第二个小节，位于「界面字号」之后、「Prompt 上限」之前", () => {
+  test("是「显示」组里的第三个显示小节，位于「界面字号」之后、「Prompt 上限」之前", () => {
     resetContrastForTest();
     renderPanel(createBridges().bridges);
 
     const panel = screen.getByLabelText("设置");
     const titles = [...panel.querySelectorAll("h4")];
-    expect(titles[0]).toHaveTextContent("界面字号");
-    expect(titles[1]).toHaveTextContent("界面对比度");
+    expect(titles[0]).toHaveTextContent("主题");
+    expect(titles[1]).toHaveTextContent("界面字号");
+    expect(titles[2]).toHaveTextContent("界面对比度");
 
     const promptField = screen.getByLabelText("Prompt 上限");
     expect(
-      titles[1].compareDocumentPosition(promptField) & Node.DOCUMENT_POSITION_FOLLOWING
+      titles[2].compareDocumentPosition(promptField) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     // 两节顺序即「看得清」偏好组：对比度不能排在字号之前。
     expect(
-      titles[0].compareDocumentPosition(titles[1]) & Node.DOCUMENT_POSITION_FOLLOWING
+      titles[1].compareDocumentPosition(titles[2]) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
 

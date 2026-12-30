@@ -24,6 +24,7 @@ import { DataHealthDialog } from "../usage/DataHealthDialog";
 import { useCollectHealthSnapshot } from "../sessions/sessionHealthCollect";
 import { useSessions } from "../sessions/useSessions";
 import { setKiosk, useKiosk } from "../../app/KioskMode";
+import { useTheme, type ThemePreference } from "../../app/ThemeProvider";
 import {
   CHANNEL_LABELS,
   loadAutoCheck,
@@ -529,10 +530,47 @@ function BundleActions({ bridges }: { bridges: Bridges }) {
 }
 
 /**
+ * 「主题」一节（Issue #569）：浅色 / 深色 / 跟随系统三档。
+ *
+ * 放在「显示」组最前：它是这组里最上层的观看偏好，字号 / 对比度都在它之下。
+ * `cca-theme` 存的是偏好，跟随系统时由 ThemeProvider 监听 prefers-color-scheme
+ * 实时解析；下方 hint 跟着解析值走，系统一变就更新。
+ */
+function ThemeSection() {
+  const { theme, preference, setTheme } = useTheme();
+  const items: Array<{ value: ThemePreference; label: string }> = [
+    { value: "light", label: "浅色" },
+    { value: "dark", label: "深色" },
+    { value: "system", label: "跟随系统" }
+  ];
+  return (
+    <div className={styles.preferenceSection}>
+      <h4 className={styles.sectionTitle}>主题</h4>
+      <p className={styles.note}>浅色、深色或跟随系统；选择保存在本机。</p>
+      <div className={styles.preferenceControl} data-probe="theme-group">
+        <SegmentedControl
+          role="radiogroup"
+          ariaLabel="主题"
+          variant="equal"
+          items={items}
+          value={preference}
+          onChange={(next) => setTheme(next)}
+        />
+      </div>
+      {preference === "system" ? (
+        <p className={styles.hint} data-probe="theme-system-hint">
+          当前系统为{theme === "dark" ? "深色" : "浅色"}，随系统变化自动切换。
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * 「界面字号」一节：五档 90–130%，即时生效并持久化。
  *
- * 放在面板最前面（第一节）：需要放大的是看不清屏幕的人，把开关埋在几段读不清的
- * 说明之后是自相矛盾的。切档只改 `--font-scale`，预览行用同一批 token 自动跟着缩放，
+ * 紧跟「主题」：需要放大的是看不清屏幕的人，把开关埋在几段读不清的说明之后是
+ * 自相矛盾的。切档只改 `--font-scale`，预览行用同一批 token 自动跟着缩放，
  * 所以这里不需要第二套样式，也不加 live region / 确认框 / 滑杆（见规格 §2、§4）。
  */
 function FontScaleSection() {
@@ -1684,6 +1722,7 @@ export function ThresholdsPanel({ onClose }: { onClose: () => void }) {
           面板里不再只有阈值，分组是让第一屏的字号/对比度不再是「跑题的顶部」。
           组标题用 h3，组内的既有小节降为 h4：层级与视觉都由标题承载。 */}
       <h3 className={styles.groupTitle}>显示</h3>
+      <ThemeSection />
       <FontScaleSection />
       <ContrastSection />
       <AccentSection />

@@ -108,7 +108,8 @@ function readStoredMonitorView(): MonitorView {
 
 function ThemeToggle() {
   const { theme, toggleTheme } = useTheme();
-  // 图标画的是「点下去会切到哪」。
+  // 图标画的是「点下去会切到哪」：按解析后的实际主题判断。
+  // 跟随系统时点一下会切成与当前解析值相反的显式档（见 ThemeProvider）。
   return (
     <IconButton label="切换主题" onClick={toggleTheme}>
       <Icon name={theme === "light" ? "moon" : "sun"} size={16} />
@@ -182,21 +183,11 @@ function CommandPaletteHost({
   onOpenUsageView: (view: UsageView) => void;
   onOpenSavedSearch: (query: string) => void;
 }) {
-  const { theme, setTheme } = useTheme();
+  const { theme, preference, setTheme } = useTheme();
   const contrast = useContrast();
   const kiosk = useKiosk();
 
   const actions = useMemo<CommandAction[]>(() => {
-    // 「跟随系统」在这里只能应用一次：ThemeProvider 的持久化只认 light / dark，
-    // 造一个 "system" 档会与它自己的存储格式打架，所以文案就说清楚是应用一次。
-    const followSystem = () =>
-      setTheme(
-        typeof window.matchMedia === "function" &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "light"
-      );
-
     // 最近会话与保存的搜索只在打开时读一次（Issue #549）：命令面板关闭期间
     // 它们可能被别处改写，打开这一拍读到最新值即可。
     const recentSessions = open ? loadRecentSessions() : [];
@@ -290,7 +281,7 @@ function CommandPaletteHost({
         title: "主题：浅色",
         group: "外观",
         keywords: "theme light",
-        detail: theme === "light" ? "当前" : undefined,
+        detail: preference === "light" ? "当前" : undefined,
         run: () => setTheme("light")
       },
       {
@@ -298,7 +289,7 @@ function CommandPaletteHost({
         title: "主题：深色",
         group: "外观",
         keywords: "theme dark",
-        detail: theme === "dark" ? "当前" : undefined,
+        detail: preference === "dark" ? "当前" : undefined,
         run: () => setTheme("dark")
       },
       {
@@ -306,8 +297,12 @@ function CommandPaletteHost({
         title: "主题：跟随系统",
         group: "外观",
         keywords: "theme system auto 自动",
-        detail: "按当前系统偏好应用一次",
-        run: followSystem
+        // 当前态按 preference 判断；只在偏好为 system 时解析值才代表系统外观。
+        detail:
+          preference === "system"
+            ? `当前：跟随系统（${theme === "dark" ? "深色" : "浅色"}）`
+            : "跟随系统外观",
+        run: () => setTheme("system")
       },
       {
         id: "toggle-contrast",
@@ -346,6 +341,7 @@ function CommandPaletteHost({
     ];
   }, [
     theme,
+    preference,
     contrast,
     kiosk,
     open,
