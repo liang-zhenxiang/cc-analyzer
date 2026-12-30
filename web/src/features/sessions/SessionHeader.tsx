@@ -53,7 +53,10 @@ export function SessionHeader({
   restartCount,
   notesCount = 0,
   notesOpen = false,
-  onOpenNotes
+  onOpenNotes,
+  bookmarksCount = 0,
+  bookmarksOpen = false,
+  onOpenBookmarks
 }: {
   session: SessionMeta;
   parsed: ParsedSession | null;
@@ -75,6 +78,12 @@ export function SessionHeader({
   notesOpen?: boolean;
   /** 打开 / 切换备注与标签面板（Issue #514）。缺省时不渲染该入口（单测旧夹具）。 */
   onOpenNotes?: (trigger: HTMLElement) => void;
+  /** 本会话书签条数（Issue #561）：有条目时在按钮上显示计数。 */
+  bookmarksCount?: number;
+  /** 书签面板是否展开；用于 aria-expanded。 */
+  bookmarksOpen?: boolean;
+  /** 打开 / 切换书签面板（Issue #561）。缺省时不渲染该入口（单测旧夹具）。 */
+  onOpenBookmarks?: (trigger: HTMLElement) => void;
 }) {
   const { notify } = useNotifications();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -209,6 +218,24 @@ export function SessionHeader({
               onClick={(event) => onOpenNotes(event.currentTarget)}
             >
               {notesCount > 0 ? `备注与标签 · ${notesCount}` : "备注与标签"}
+            </Button>
+          ) : null}
+          {/* 书签入口（Issue #561）：与备注与标签同级、同一行高；有书签时把
+              条数带在可访问名里（「书签 · 2」）。点击展开头部下方绝对定位面板。 */}
+          {onOpenBookmarks ? (
+            <Button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={bookmarksOpen}
+              data-probe="session-bookmarks-toggle"
+              title={
+                bookmarksCount > 0
+                  ? `查看本会话的书签（共 ${bookmarksCount} 条）`
+                  : "查看本会话的书签"
+              }
+              onClick={(event) => onOpenBookmarks(event.currentTarget)}
+            >
+              {bookmarksCount > 0 ? `书签 · ${bookmarksCount}` : "书签"}
             </Button>
           ) : null}
           {resumeHint ? <span className={styles.hint}>{resumeHint}</span> : null}

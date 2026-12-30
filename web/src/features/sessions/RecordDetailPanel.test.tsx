@@ -554,3 +554,67 @@ test("工具输出按终端原色渲染，且 DOM 里不留转义字节", () => 
     expect(node.getAttribute("style")).not.toMatch(/url\(|expression/i);
   }
 });
+
+/* ── Issue #561：记录详情里的书签开关 ─────────────────────────── */
+
+test("书签开关：未加书签显示「加书签」aria-pressed=false，点击把记录回传给页面", async () => {
+  const user = userEvent.setup();
+  const onToggleBookmark = vi.fn();
+  renderWithNotifications(
+    <RecordDetailPanel
+      record={record}
+      clipboard={{ writeText: vi.fn() } as never}
+      system={{ openFolder: vi.fn() } as never}
+      onLocate={() => undefined}
+      bookmarked={false}
+      onToggleBookmark={onToggleBookmark}
+    />
+  );
+
+  const toggle = screen.getByRole("button", { name: "加书签" });
+  expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(toggle).toHaveAttribute("data-probe", "bookmark-toggle");
+  await user.click(toggle);
+  expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+  expect(onToggleBookmark.mock.calls[0][0]).toBe(record);
+});
+
+test("书签开关：已加书签显示「已加书签」aria-pressed=true", () => {
+  renderWithNotifications(
+    <RecordDetailPanel
+      record={record}
+      clipboard={{ writeText: vi.fn() } as never}
+      system={{ openFolder: vi.fn() } as never}
+      onLocate={() => undefined}
+      bookmarked
+      onToggleBookmark={vi.fn()}
+    />
+  );
+
+  const toggle = screen.getByRole("button", { name: "已加书签" });
+  expect(toggle).toHaveAttribute("aria-pressed", "true");
+});
+
+test("书签开关：未传回调或记录没有 fullId 时不渲染", () => {
+  const first = renderWithNotifications(
+    <RecordDetailPanel
+      record={record}
+      clipboard={{ writeText: vi.fn() } as never}
+      system={{ openFolder: vi.fn() } as never}
+      onLocate={() => undefined}
+    />
+  );
+  expect(screen.queryByRole("button", { name: /书签/ })).toBeNull();
+  first.unmount();
+
+  renderWithNotifications(
+    <RecordDetailPanel
+      record={{ ...record, fullId: "" }}
+      clipboard={{ writeText: vi.fn() } as never}
+      system={{ openFolder: vi.fn() } as never}
+      onLocate={() => undefined}
+      onToggleBookmark={vi.fn()}
+    />
+  );
+  expect(screen.queryByRole("button", { name: /书签/ })).toBeNull();
+});

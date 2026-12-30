@@ -45,6 +45,18 @@ function rowInterval(row: LogRow): { start: number; end: number } {
     : { start: row.timestamp, end: row.timestamp + row.durationMs };
 }
 
+/**
+ * Whether a row answers to a record id. Compact band rows carry no `records`
+ * (the boundary is synthesized from `compactEvents`); their id is the boundary
+ * event id — the same id the detail panel shows as `fullId` (Issue #561, so a
+ * bookmark on a compact boundary can scroll back and highlight).
+ */
+function rowMatchesId(row: LogRow, id: string): boolean {
+  return row.compact
+    ? row.compact.event.id === id
+    : row.records.some((record) => record.fullId === id);
+}
+
 function computeAxis(rows: LogRow[], selection: TimeRange | null): Axis {
   if (selection && selection.end > selection.start) {
     return { lo: selection.start, total: selection.end - selection.start };
@@ -214,9 +226,7 @@ export function LogView({
 
   useEffect(() => {
     if (!highlightId) return;
-    const index = rows.findIndex((row) =>
-      row.records.some((record) => record.fullId === highlightId)
-    );
+    const index = rows.findIndex((row) => rowMatchesId(row, highlightId));
     if (index < 0 || !containerRef.current || !virtualize) return;
     containerRef.current.scrollTop = Math.max(0, offsets[index] - 160);
   }, [highlightId, offsets, rows, virtualize]);
@@ -266,9 +276,7 @@ export function LogView({
               ? row.compact.event.id === selectedId
               : row.records.some((record) => record.fullId === selectedId);
             const expanded = expandedId === row.id;
-            const highlighted = highlightId
-              ? row.records.some((record) => record.fullId === highlightId)
-              : false;
+            const highlighted = highlightId ? rowMatchesId(row, highlightId) : false;
             return (
               <Fragment
                 key={row.id}
@@ -357,9 +365,11 @@ function Fragment({
         <CompactBandRow
           compact={row.compact}
           selected={selected}
+          highlighted={highlighted}
           expanded={expanded}
           navIndex={navIndex}
           navActive={navActive}
+          rowRef={rowRef}
           onNavFocus={onNavFocus}
           rowMeasure={rowMeasure}
           onSelect={onSelect}
@@ -486,9 +496,11 @@ function Fragment({
 function CompactBandRow({
   compact,
   selected,
+  highlighted,
   expanded,
   navIndex,
   navActive,
+  rowRef,
   onNavFocus,
   rowMeasure,
   onSelect,
@@ -496,9 +508,11 @@ function CompactBandRow({
 }: {
   compact: CompactRowData;
   selected: boolean;
+  highlighted: boolean;
   expanded: boolean;
   navIndex: number;
   navActive: boolean;
+  rowRef?: MutableRefObject<HTMLTableRowElement | null>;
   onNavFocus: (index: number) => void;
   rowMeasure: (element: HTMLTableRowElement | null) => void;
   onSelect: (record: SessionRecord) => void;
@@ -508,8 +522,15 @@ function CompactBandRow({
   const title = `压缩 #${ordinal}（${triggerLabel(event.trigger)}） · ${compactNumbers(event)}`;
   return (
     <tr
-      ref={rowMeasure}
-      className={[styles.compactRow, selected ? styles.selected : ""]
+      ref={(element) => {
+        rowMeasure(element);
+        if (rowRef) rowRef.current = element;
+      }}
+      className={[
+        styles.compactRow,
+        selected ? styles.selected : "",
+        highlighted ? styles.highlight : ""
+      ]
         .filter(Boolean)
         .join(" ")}
       data-row-index={navIndex}

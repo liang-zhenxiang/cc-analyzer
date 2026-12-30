@@ -235,7 +235,21 @@ test.describe("Round HH 十功能", () => {
     for (const session of sessions) {
       if (now - session.start <= 30 * DAY) months.add(monthKey(session.start));
     }
-    await expect(page.locator("[data-probe='seesaw-row']")).toHaveCount(months.size);
+    // 跷跷板只在窗口覆盖 ≥2 个自然月时渲染（`seesawMonthCount >= 2`）。
+    // 30 天窗口落在同一个月里（例如月末前 30 天仍不跨月）时整块不渲染是
+    // 既定行为——期望值随「今天」的日历位置计算，不在某几天假红。
+    const windowStart = new Date(now);
+    windowStart.setHours(0, 0, 0, 0);
+    windowStart.setDate(windowStart.getDate() - 29);
+    const windowEnd = new Date(now);
+    windowEnd.setHours(0, 0, 0, 0);
+    const coveredMonths =
+      (windowEnd.getFullYear() - windowStart.getFullYear()) * 12 +
+      (windowEnd.getMonth() - windowStart.getMonth()) +
+      1;
+    await expect(page.locator("[data-probe='seesaw-row']")).toHaveCount(
+      coveredMonths >= 2 ? months.size : 0
+    );
   });
 });
 
