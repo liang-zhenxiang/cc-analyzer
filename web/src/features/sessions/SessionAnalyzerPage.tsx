@@ -6,6 +6,14 @@ import { SessionList } from "./SessionList";
 import { SessionHeader } from "./SessionHeader";
 import { SessionNotesPanel } from "./SessionNotesPanel";
 import { useSessionNote } from "./sessionNotes";
+import { SessionBookmarksPanel } from "./SessionBookmarksPanel";
+import {
+  SESSION_BOOKMARKS_MAX_PER_SESSION,
+  addSessionBookmark,
+  isRecordBookmarked,
+  removeSessionBookmark,
+  useSessionBookmarkList
+} from "./sessionBookmarks";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorState } from "../../components/ErrorState";
 import { SegmentedControl, type SegmentedItem } from "../../components/SegmentedControl";
@@ -224,6 +232,13 @@ export function SessionAnalyzerPage({
   const notesCount = selectedSessionNote
     ? selectedSessionNote.tags.length + (selectedSessionNote.note !== "" ? 1 : 0)
     : 0;
+  // 会话书签（Issue #561）：同样是头部动作行的绝对定位浮层，入口在 SessionHeader。
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const bookmarksTriggerRef = useRef<HTMLElement | null>(null);
+  const bookmarksWasOpenRef = useRef(false);
+  const bookmarksPathRef = useRef<string | null>(null);
+  const bookmarkList = useSessionBookmarkList(selectedSession?.path ?? "");
+  const bookmarksCount = bookmarkList.length;
   const [parsed, setParsed] = useState<ParsedSession | null>(null);
   const sessionRequestRef = useRef(0);
   const sessionParseCacheRef = useRef(createSessionParseCache());
@@ -383,6 +398,15 @@ export function SessionAnalyzerPage({
     }
   }, [selectedSession?.path]);
 
+  // 切换会话时同样收起书签面板（书签列表是会话私有的）。
+  useEffect(() => {
+    const nextPath = selectedSession?.path ?? null;
+    if (bookmarksPathRef.current !== nextPath) {
+      bookmarksPathRef.current = nextPath;
+      setBookmarksOpen(false);
+    }
+  }, [selectedSession?.path]);
+
   // 面板关闭后把焦点还给头部触发按钮（Esc / 点击外部 / 关闭按钮三条路径共用）。
   // 点击外部时，浏览器的 mousedown 默认聚焦行为可能在同步收尾后把焦点落到
   // body；下一拍补一次还焦点，同时不抢走用户点中的其它可聚焦控件的焦点。
@@ -413,6 +437,56 @@ export function SessionAnalyzerPage({
   }, []);
 
   const closeNotes = useCallback(() => setNotesOpen(false), []);
+
+  // 书签面板关闭后把焦点还给头部触发按钮（与备注面板同款收尾）。
+  useEffect(() => {
+    if (bookmarksOpen) {
+      bookmarksWasOpenRef.current = true;
+      return;
+    }
+    if (!bookmarksWasOpenRef.current) return;
+    bookmarksWasOpenRef.current = false;
+    let timer: number | undefined;
+    const restore = () => {
+      const trigger = bookmarksTriggerRef.current;
+      if (!trigger || !trigger.isConnected) return;
+      const active = document.activeElement;
+      if (active === null || active === document.body || active === document.documentElement) {
+        trigger.focus();
+      }
+    };
+    restore();
+    timer = window.setTimeout(restore, 0);
+    return () => window.clearTimeout(timer);
+  }, [bookmarksOpen]);
+
+  const toggleBookmarks = useCallback((trigger: HTMLElement) => {
+    bookmarksTriggerRef.current = trigger;
+    setBookmarksOpen((open) => !open);
+  }, []);
+
+  const closeBookmarks = useCallback(() => setBookmarksOpen(false), []);
+
+  /**
+   * 记录详情里的「加书签 / 已加书签」切换（Issue #561）。
+   * 加书签时标签留空（不自动填摘要），用户可在书签面板里编辑；
+   * 达到每会话上限时给出错误提示（重复添加是并发下的空操作，不报错）。
+   */
+  const toggleBookmark = useCallback(
+    (record: SessionRecord) => {
+      const path = selectedSession?.path;
+      if (!path || !record.fullId) return;
+      if (isRecordBookmarked(path, record.fullId)) {
+        removeSessionBookmark(path, record.fullId);
+        return;
+      }
+      const added = addSessionBookmark(path, { recordId: record.fullId, label: "" });
+      if (!added && !isRecordBookmarked(path, record.fullId)) {
+        notify(`书签已达上限（每个会话最多 ${SESSION_BOOKMARKS_MAX_PER_SESSION} 条）`, "error");
+      }
+    },
+    [notify, selectedSession?.path]
+  );
 
   const activate = useCallback(async (requestId: number, parsedSession: ParsedSession) => {
     setParsed(parsedSession);
@@ -624,6 +698,24 @@ export function SessionAnalyzerPage({
     setContextReveal({ eventId, nonce: Date.now() });
   }, []);
 
+  /**
+   * 按 fullId 找回当前会话里可定位的记录（Issue #561 书签跳转）：
+   * 先找 `parsed.records`，再找日志带行合成的压缩边界记录——后者在解析期被
+   * 消费进 `compactEvents`，不在 `parsed.records` 里，但它的 `fullId` 就是
+   * 边界事件 id，日志表与详情面板都能选中 / 高亮它。
+   */
+  const findRecordById = useCallback(
+    (recordId: string): SessionRecord | undefined => {
+      const direct = parsed?.records.find((item) => item.fullId === recordId);
+      if (direct) return direct;
+      for (const row of allLogRows) {
+        if (row.compact && row.compact.event.id === recordId) return row.compact.record;
+      }
+      return undefined;
+    },
+    [allLogRows, parsed]
+  );
+
   // 全局搜索跳转，拆成两个职责单一的 effect——「打开会话」与「定位记录」。
   // 混在一个 effect 里让 openSession 依赖进 deps，会被回调身份抖动反复
   // 触发（实测在真实键盘事件下变成同步重入风暴）；拆开后各自天然幂等：
@@ -658,10 +750,24 @@ export function SessionAnalyzerPage({
     }
   }, [revealRequest, selectedSession, parsed, locateInLog, onRevealHandled]);
 
-  function revealRecord(recordId: string) {
-    const record = parsed?.records.find((item) => item.fullId === recordId);
-    if (record) setSelectedRecord(record);
-  }
+  const revealRecord = useCallback(
+    (recordId: string) => {
+      const record = findRecordById(recordId);
+      if (record) setSelectedRecord(record);
+    },
+    [findRecordById]
+  );
+
+  // 书签面板点行：切回日志视图并高亮该记录，同时选中它（右侧详情打开），
+  // 然后收起面板。找不到记录时面板本身不提供跳转（显示「记录已不存在」）。
+  const jumpToBookmark = useCallback(
+    (recordId: string) => {
+      locateInLog(recordId);
+      revealRecord(recordId);
+      setBookmarksOpen(false);
+    },
+    [locateInLog, revealRecord]
+  );
 
   const parsing = parseProgress !== null && parseProgress < 1;
 
@@ -673,6 +779,9 @@ export function SessionAnalyzerPage({
    * 错误就该落在侧栏那条告警上：那里才是它发生的地方。
    */
   const scanFailedHere = error !== null && !parsed;
+  const bookmarked = selectedRecord
+    ? bookmarkList.some((item) => item.recordId === selectedRecord.fullId)
+    : false;
 
   return (
     <div className={`${styles.page} ${selectedRecord ? styles.withDetail : ""}`}>
@@ -693,6 +802,9 @@ export function SessionAnalyzerPage({
             notesCount={notesCount}
             notesOpen={notesOpen}
             onOpenNotes={toggleNotes}
+            bookmarksCount={bookmarksCount}
+            bookmarksOpen={bookmarksOpen}
+            onOpenBookmarks={toggleBookmarks}
           />
           {/* 备注与标签面板（Issue #514）：绝对定位在头部下方、盖住工作区，
               常态不占页面流高度；入口在头部动作行。 */}
@@ -701,6 +813,16 @@ export function SessionAnalyzerPage({
               path={selectedSession.path}
               onClose={closeNotes}
               returnFocusTo={notesTriggerRef.current}
+            />
+          ) : null}
+          {/* 会话书签面板（Issue #561）：同样的绝对定位浮层，不占页面流高度。 */}
+          {bookmarksOpen ? (
+            <SessionBookmarksPanel
+              path={selectedSession.path}
+              resolveRecord={findRecordById}
+              onJump={jumpToBookmark}
+              onClose={closeBookmarks}
+              returnFocusTo={bookmarksTriggerRef.current}
             />
           ) : null}
         </div>
@@ -930,6 +1052,8 @@ export function SessionAnalyzerPage({
             onSelectChild={setSelectedRecord}
             sessionId={parsed?.sessionId}
             sessionPath={parsed?.path}
+            bookmarked={bookmarked}
+            onToggleBookmark={toggleBookmark}
           />
         ) : null}
       </div>

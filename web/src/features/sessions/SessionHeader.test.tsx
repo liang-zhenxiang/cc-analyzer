@@ -410,3 +410,67 @@ test("备注与标签按钮在动作行：无内容时只写名称，有内容�
   await user.click(countedButton);
   expect(withCount).toHaveBeenCalledTimes(1);
 });
+
+/* ── Issue #561：会话书签入口 ───────────────────────────────── */
+
+function renderHeaderWithBookmarks(
+  bookmarksCount: number,
+  onOpenBookmarks = vi.fn(),
+  bookmarksOpen = false
+) {
+  const clipboard = { writeText: vi.fn(async () => undefined) };
+  render(
+    <BridgesProvider bridges={TEST_BRIDGES}>
+      <NotificationProvider>
+        <BridgesProvider
+          bridges={
+            {
+              dialog: {},
+              fs: {},
+              events: { onSessionImport: async () => () => undefined }
+            } as unknown as Bridges
+          }
+        >
+          <SessionHeader
+            session={meta()}
+            parsed={PARSED}
+            tokenPanelOpen={false}
+            onToggleTokenPanel={() => undefined}
+            onOpenFolder={() => undefined}
+            onExport={() => undefined}
+            clipboard={clipboard}
+            bookmarksCount={bookmarksCount}
+            bookmarksOpen={bookmarksOpen}
+            onOpenBookmarks={onOpenBookmarks}
+          />
+        </BridgesProvider>
+      </NotificationProvider>
+    </BridgesProvider>
+  );
+  return onOpenBookmarks;
+}
+
+test("书签按钮：无书签时只写「书签」，有书签带计数，点击回传触发元素", async () => {
+  const user = userEvent.setup();
+  const onOpenBookmarks = renderHeaderWithBookmarks(0, vi.fn(), false);
+  const emptyButton = screen.getByRole("button", { name: "书签" });
+  expect(emptyButton).toHaveAttribute("aria-haspopup", "dialog");
+  expect(emptyButton).toHaveAttribute("aria-expanded", "false");
+  expect(emptyButton).toHaveAttribute("data-probe", "session-bookmarks-toggle");
+  await user.click(emptyButton);
+  expect(onOpenBookmarks).toHaveBeenCalledTimes(1);
+  expect(onOpenBookmarks.mock.calls[0][0]).toBe(emptyButton);
+
+  cleanup();
+  const withCount = renderHeaderWithBookmarks(3, vi.fn(), true);
+  const countedButton = screen.getByRole("button", { name: "书签 · 3" });
+  expect(countedButton).toHaveAttribute("aria-expanded", "true");
+  expect(countedButton).toHaveAttribute("title", "查看本会话的书签（共 3 条）");
+  await user.click(countedButton);
+  expect(withCount).toHaveBeenCalledTimes(1);
+});
+
+test("书签按钮：未传回调时不渲染（兼容旧夹具）", () => {
+  renderHeader(meta(), { writeText: vi.fn(async () => undefined) });
+  expect(screen.queryByRole("button", { name: /^书签/ })).toBeNull();
+});

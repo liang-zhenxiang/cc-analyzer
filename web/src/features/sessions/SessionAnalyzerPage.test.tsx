@@ -2,6 +2,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionAnalyzerPage } from "./SessionAnalyzerPage";
 import { resetSessionNotesForTest } from "./sessionNotes";
+import {
+  SESSION_BOOKMARKS_STORAGE_KEY,
+  __setSessionBookmarksForTest,
+  getSessionBookmarkList,
+  resetSessionBookmarksForTest
+} from "./sessionBookmarks";
 import { RECENT_SESSIONS_STORAGE_KEY } from "./recentSessions";
 import { enable, resetArchiveTask, runNow } from "../archive/archiveTask";
 import { BridgesProvider } from "../../api/bridges";
@@ -9,6 +15,7 @@ import { NotificationProvider } from "../../app/NotificationProvider";
 import type { Bridges } from "../../api/types";
 
 import tokenFixture from "../../../tests/fixtures/session-token-usage.jsonl?raw";
+import compactFixture from "../../../tests/fixtures/compact-session.jsonl?raw";
 
 function createBridges(): Bridges {
   return {
@@ -1134,3 +1141,184 @@ test("打开会话时记录最近会话：项目名用列表同款显示口径�
   expect(typeof stored.entries?.[0].openedAt).toBe("number");
   window.localStorage.clear();
 });
+
+/* ── Issue #561：会话书签（详情开关 + 头部入口 + 面板跳转定位） ── */
+
+afterEach(() => {
+  resetSessionBookmarksForTest();
+});
+
+test("会话书签：详情加书签 → 头部计数 → 面板列表 → 编辑标签与超长错误 → 跳转定位 → 删除", async () => {
+  resetSessionBookmarksForTest();
+  resetSessionNotesForTest();
+  window.localStorage.clear();
+  const user = userEvent.setup();
+  renderPage(createBridges());
+
+  await user.click(await screen.findByRole("button", { name: /project-a/ }));
+  expect(await screen.findByRole("table")).toBeInTheDocument();
+
+  // 选中唯一一条记录（用户消息），右侧详情出现书签开关。
+  await user.click(within(screen.getByRole("table")).getByText("提问"));
+  const detail = await screen.findByRole("complementary", { name: "记录详情" });
+  const addButton = within(detail).getByRole("button", { name: "加书签" });
+  expect(addButton).toHaveAttribute("aria-pressed", "false");
+  await user.click(addButton);
+
+  expect(within(detail).getByRole("button", { name: "已加书签" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+  const trigger = await screen.findByRole("button", { name: "书签 · 1" });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(getSessionBookmarkList("/home/tester/.claude/projects/project-a/session.jsonl")).toEqual([
+    { recordId: "line-1", label: "", createdAt: expect.any(Number) }
+  ]);
+
+  // 打开书签面板：列出时间 / 类型 / 摘要。
+  await user.click(trigger);
+  const dialog = await screen.findByRole("dialog", { name: "会话书签" });
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(dialog).toHaveTextContent("用户");
+  expect(dialog).toHaveTextContent("提问");
+  expect(dialog).toHaveTextContent("hello");
+
+  // 编辑标签：先给超长标签报错，再保存合法标签。
+  await user.click(within(dialog).getByRole("button", { name: /编辑标签/ }));
+  const input = within(dialog).getByLabelText("书签标签");
+  expect(input).toHaveFocus();
+  await user.type(input, `${"长".repeat(25)}{Enter}`);
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("标签不能超过 24 字");
+  expect(getSessionBookmarkList("/home/tester/.claude/projects/project-a/session.jsonl")[0].label).toBe(
+    ""
+  );
+  await user.clear(input);
+  await user.type(input, "关键步骤{Enter}");
+  expect(within(dialog).getByText("标签：关键步骤")).toBeInTheDocument();
+  expect(getSessionBookmarkList("/home/tester/.claude/projects/project-a/session.jsonl")[0].label).toBe(
+    "关键步骤"
+  );
+
+  // Esc 收起面板并把焦点还给头部触发按钮。
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "会话书签" })).toBeNull();
+  expect(trigger).toHaveFocus();
+
+  // 切到树视图，再从书签面板跳回日志视图并定位选中该记录。
+  await user.click(screen.getByRole("tab", { name: "树视图" }));
+  expect(await screen.findByRole("tree", { name: "耗时树" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "书签 · 1" }));
+  const reopened = await screen.findByRole("dialog", { name: "会话书签" });
+  await user.click(within(reopened).getByRole("button", { name: "定位到记录：hello" }));
+
+  expect(await screen.findByRole("tab", { name: "日志视图" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  expect(screen.queryByRole("dialog", { name: "会话书签" })).toBeNull();
+  const detailAgain = await screen.findByRole("complementary", { name: "记录详情" });
+  expect(within(detailAgain).getByText("line-1")).toBeInTheDocument();
+  expect(within(detailAgain).getByRole("button", { name: "已加书签" })).toBeInTheDocument();
+
+  // 删除书签：面板空态、头部计数消失、该会话键从存储中移除。
+  await user.click(screen.getByRole("button", { name: "书签 · 1" }));
+  const panel = await screen.findByRole("dialog", { name: "会话书签" });
+  await user.click(within(panel).getByRole("button", { name: "删除书签：hello" }));
+  expect(within(panel).getByText(/还没有书签/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "书签" })).toBeInTheDocument();
+  expect(window.localStorage.getItem(SESSION_BOOKMARKS_STORAGE_KEY)).toBe('{"bookmarks":{}}');
+  expect(
+    getSessionBookmarkList("/home/tester/.claude/projects/project-a/session.jsonl")
+  ).toHaveLength(0);
+});
+
+test("会话书签：切会话自动收起面板，各会话书签互相独立；点击外部收起并还焦点", async () => {
+  resetSessionBookmarksForTest();
+  window.localStorage.clear();
+  const pathA = "/home/tester/.claude/projects/project-a/session.jsonl";
+  const pathB = "/home/tester/.claude/projects/project-b/session.jsonl";
+  __setSessionBookmarksForTest({
+    bookmarks: {
+      [pathA]: [{ recordId: "line-1", label: "A 书签", createdAt: 1 }],
+      [pathB]: [{ recordId: "line-1", label: "B 书签", createdAt: 2 }]
+    }
+  });
+  const bridges = createBridges();
+  bridges.fs.readDir = vi.fn(async (path: string) =>
+    path.endsWith("projects")
+      ? [
+          { name: "project-a", is_dir: true, is_file: false },
+          { name: "project-b", is_dir: true, is_file: false }
+        ]
+      : [{ name: "session.jsonl", is_dir: false, is_file: true }]
+  ) as Bridges["fs"]["readDir"];
+
+  const user = userEvent.setup();
+  renderPage(bridges);
+
+  await user.click(await screen.findByRole("button", { name: /project-a/ }));
+  const triggerA = await screen.findByRole("button", { name: "书签 · 1" });
+  await user.click(triggerA);
+  const panelA = await screen.findByRole("dialog", { name: "会话书签" });
+  expect(panelA).toHaveTextContent("A 书签");
+  expect(panelA).not.toHaveTextContent("B 书签");
+
+  // 切到 project-b：面板自动收起，计数仍是 B 自己的 1 条。
+  await user.click(screen.getByRole("button", { name: /project-b/ }));
+  expect(screen.queryByRole("dialog", { name: "会话书签" })).toBeNull();
+  const triggerB = await screen.findByRole("button", { name: "书签 · 1" });
+  await user.click(triggerB);
+  const panelB = await screen.findByRole("dialog", { name: "会话书签" });
+  expect(panelB).toHaveTextContent("B 书签");
+  expect(panelB).not.toHaveTextContent("A 书签");
+
+  // 点击面板外部（工作区里的非可聚焦区域）收起，并把焦点还给触发按钮。
+  await user.click(screen.getByRole("status", { name: "会话图状态" }));
+  expect(screen.queryByRole("dialog", { name: "会话书签" })).toBeNull();
+  await waitFor(() => expect(triggerB).toHaveFocus());
+});
+
+test("会话书签：压缩边界记录（合成记录）也能加书签并跳回日志视图定位", async () => {
+  resetSessionBookmarksForTest();
+  window.localStorage.clear();
+  const bridges = createBridges();
+  bridges.fs.readText = vi.fn(async (path: string) => {
+    if (path.endsWith("meta-cache-v6.json")) {
+      return JSON.stringify({ version: 1, entries: {} });
+    }
+    if (path.endsWith("session.jsonl")) return compactFixture;
+    throw new Error("不可读");
+  }) as Bridges["fs"]["readText"];
+  const user = userEvent.setup();
+  renderPage(bridges);
+
+  await user.click(await screen.findByRole("button", { name: /project-a/ }));
+  expect(await screen.findByRole("table")).toBeInTheDocument();
+  await user.type(
+    screen.getByPlaceholderText("搜索命令 / 路径 / 摘要…"),
+    "cs-boundary-001"
+  );
+
+  await user.click(await screen.findByText("压缩 #1（自动）"));
+  const detail = await screen.findByRole("complementary", { name: "记录详情" });
+  expect(within(detail).getByText("cs-boundary-001")).toBeInTheDocument();
+  await user.click(within(detail).getByRole("button", { name: "加书签" }));
+  const trigger = await screen.findByRole("button", { name: "书签 · 1" });
+
+  await user.click(screen.getByRole("tab", { name: "树视图" }));
+  expect(await screen.findByRole("tree", { name: "耗时树" })).toBeInTheDocument();
+  await user.click(trigger);
+  const panel = await screen.findByRole("dialog", { name: "会话书签" });
+  expect(panel).toHaveTextContent("压缩");
+  expect(panel).toHaveTextContent("压缩（自动）");
+  await user.click(within(panel).getByRole("button", { name: /定位到记录：/ }));
+
+  expect(await screen.findByRole("tab", { name: "日志视图" })).toHaveAttribute(
+    "aria-selected",
+    "true"
+  );
+  const detailAgain = await screen.findByRole("complementary", { name: "记录详情" });
+  expect(within(detailAgain).getByText("cs-boundary-001")).toBeInTheDocument();
+  expect(within(detailAgain).getByRole("button", { name: "已加书签" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "压缩摘要（模型重写）" })).toBeInTheDocument();
+}, 15_000);

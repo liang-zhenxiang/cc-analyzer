@@ -24,7 +24,9 @@ export function RecordDetailPanel({
   onClose,
   onSelectChild,
   sessionId,
-  sessionPath
+  sessionPath,
+  bookmarked = false,
+  onToggleBookmark
 }: {
   record: SessionRecord;
   graphWarnings?: string[];
@@ -38,6 +40,14 @@ export function RecordDetailPanel({
   onSelectChild?: (record: SessionRecord) => void;
   sessionId?: string;
   sessionPath?: string;
+  /** 该记录是否已加入当前会话的书签（Issue #561）。 */
+  bookmarked?: boolean;
+  /**
+   * 切换书签（加 / 移除）。缺省时不渲染入口（单测旧夹具）；记录没有可定位的
+   * `fullId` 时也隐藏按钮——书签存的就是 fullId，存一个空串无法再跳回来。
+   * 加书签不自动填标签（默认空串），用户可在书签面板里编辑。
+   */
+  onToggleBookmark?: (record: SessionRecord) => void;
 }) {
   const { notify } = useNotifications();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -82,11 +92,26 @@ export function RecordDetailPanel({
       <header>
         <div className={styles.headerTitle}>
           <h3>记录详情</h3>
-          {onClose ? (
-            <IconButton label="收起详情" onClick={onClose}>
-              <Icon name="close" />
-            </IconButton>
-          ) : null}
+          <div className={styles.headerActions}>
+            {onToggleBookmark && record.fullId ? (
+              <Button
+                type="button"
+                variant="secondary"
+                className={styles.bookmarkButton}
+                aria-pressed={bookmarked}
+                data-probe="bookmark-toggle"
+                title={bookmarked ? "从会话书签中移除这条记录" : "把这条记录加入会话书签"}
+                onClick={() => onToggleBookmark(record)}
+              >
+                {bookmarked ? "已加书签" : "加书签"}
+              </Button>
+            ) : null}
+            {onClose ? (
+              <IconButton label="收起详情" onClick={onClose}>
+                <Icon name="close" />
+              </IconButton>
+            ) : null}
+          </div>
         </div>
         <code>{record.fullId}</code>
       </header>

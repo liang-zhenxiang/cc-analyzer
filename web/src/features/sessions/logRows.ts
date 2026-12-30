@@ -228,6 +228,34 @@ export function toRow(record: SessionRecord): LogRow {
   };
 }
 
+export type RecordLogDisplay = {
+  kindLabel: string;
+  action: string;
+  summary: string;
+};
+
+/**
+ * 单条记录的「时间 · 类型徽章 · 动作 · 摘要」展示口径（Issue #561 书签面板）。
+ *
+ * 直接复用 `toRow`（日志表的同一套规则：工具名作动作、摘要截到 72 码位、
+ * 剥掉终端转义序列），所以书签列表与日志表不会各说各话。压缩边界记录在
+ * 解析期被消费进 `compactEvents`，这里按日志带行的语言给出「压缩」徽章、
+ * 触发方式与数字摘要（无数字时回退到模型重写摘要）。
+ */
+export function recordLogDisplay(record: SessionRecord): RecordLogDisplay {
+  if (record.compactEvent) {
+    const event = record.compactEvent;
+    const numbers = compactRowSummary(event);
+    return {
+      kindLabel: ROW_KIND_LABELS.compact,
+      action: `压缩（${triggerLabel(event.trigger)}）`,
+      summary: numbers || truncate(event.summaryText ?? "")
+    };
+  }
+  const row = toRow(record);
+  return { kindLabel: row.label, action: row.action, summary: row.summary };
+}
+
 function mergeUserAndLlm(user: LogRow, llm: LogRow): LogRow {
   return {
     ...llm,

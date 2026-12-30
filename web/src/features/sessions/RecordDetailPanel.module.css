@@ -15,12 +15,33 @@
   gap: var(--sp-1);
 }
 
-/* 标题与关闭按钮同一行：收起是这一列唯一的全局动作，放在标题右侧。 */
+/* 标题与操作同一行：收起是这一列唯一的全局动作，放在标题右侧。 */
 .headerTitle {
   display: flex;
   gap: var(--sp-2);
   align-items: center;
   justify-content: space-between;
+}
+
+.headerActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* 书签开关：与标题同排，字号 / 行高压到与头部一致，窄窗与 130% 下不撑破。 */
+.bookmarkButton {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.bookmarkButton[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background: var(--bg-active);
 }
 
 .panel h3,
