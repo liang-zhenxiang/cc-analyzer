@@ -11,7 +11,7 @@ import {
 import { PRICING_AS_OF } from "./pricingSnapshot";
 import { useCustomPricing } from "./customPricing";
 import { ProvenanceBadge } from "./ProvenanceBadge";
-import { sourcePercentLabel } from "./sourceProvenance";
+import { SOURCE_LABELS, sourcePercentLabel } from "./sourceProvenance";
 import { cappedAxisTicks } from "./charts/BarChart";
 import {
   formatAxisValue,
@@ -21,6 +21,8 @@ import {
 import {
   buildCrossSourceComparison,
   type CrossSourceComparison,
+  type CrossSourceProjectRow,
+  type CrossSourceProjectSide,
   type CrossSourceSide
 } from "./crossSource";
 import styles from "./CrossSourcePanel.module.css";
@@ -305,6 +307,166 @@ function ModelColumns({ sides }: { sides: readonly CrossSourceSide[] }) {
   );
 }
 
+const MAX_VISIBLE_PROJECTS = 8;
+
+type ProjectCost = { state: "priced" | "unpriced" | "none"; text: string };
+
+/**
+ * 单侧单项目成本读数：tokens 为 0 → 「—」（不印 $0.00 假零）；有量但任一
+ * 模型未定价 → 「未定价」；否则金额。两侧各算各的，永不合计。
+ */
+function projectCost(side: CrossSourceProjectSide): ProjectCost {
+  if (side.tokens <= 0) return { state: "none", text: "—" };
+  if (side.usd === null) return { state: "unpriced", text: "未定价" };
+  return { state: "priced", text: formatUsd(side.usd) };
+}
+
+function ProjectSideLine({
+  side,
+  maxTokens
+}: {
+  side: CrossSourceProjectSide;
+  maxTokens: number;
+}) {
+  const cost = projectCost(side);
+  const width = maxTokens > 0 ? (side.tokens / maxTokens) * 100 : 0;
+  return (
+    <div
+      className={styles.projectSide}
+      data-source={side.source}
+      data-probe="cross-source-project-side"
+    >
+      <span className={styles.projectSideLabel}>
+        <span className={styles.swatch} data-source={side.source} aria-hidden="true" />
+        {SOURCE_LABELS[side.source]}
+      </span>
+      <span className={styles.projectTrack} aria-hidden="true">
+        <span
+          className={styles.projectBar}
+          data-source={side.source}
+          style={{ width: `${width}%` }}
+        />
+      </span>
+      <span className={styles.projectReadout}>
+        <span className={styles.projectTokens} data-probe="cross-source-project-tokens">
+          {`${formatTokenCount(side.tokens)} token`}
+        </span>
+        <span className={styles.projectSep} aria-hidden="true">
+          ·
+        </span>
+        <span className={styles.projectSessions} data-probe="cross-source-project-sessions">
+          {`${side.sessions.toLocaleString("en-US")} 会话`}
+        </span>
+        <span className={styles.projectSep} aria-hidden="true">
+          ·
+        </span>
+        <span
+          className={cost.state === "unpriced" ? styles.unpriced : styles.projectCost}
+          data-probe="cross-source-project-cost"
+          data-priced={cost.state === "priced" ? "true" : cost.state === "unpriced" ? "false" : "none"}
+          title={
+            side.unpricedModels.length > 0
+              ? `未定价模型：${side.unpricedModels.join("、")}`
+              : undefined
+          }
+        >
+          {cost.text}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function ProjectRow({
+  row,
+  maxTokens
+}: {
+  row: CrossSourceProjectRow;
+  maxTokens: number;
+}) {
+  // 显示名由数据层按 formatProjectPath 口径算好（basename / 去前导 `-` /
+  // 「未归属项目」）；`projectKey` 只作 key，绝不渲染。
+  const name = row.projectLabel;
+  return (
+    <li className={styles.projectRow} data-probe="cross-source-project">
+      <div className={styles.projectHead}>
+        <span className={styles.projectName} title={name}>
+          {name}
+        </span>
+        <span className={styles.projectTotal} data-probe="cross-source-project-total">
+          {`两侧合计 ${formatTokenCount(row.totalTokens)} token`}
+        </span>
+      </div>
+      <div className={styles.projectSides}>
+        <ProjectSideLine side={row.claude} maxTokens={maxTokens} />
+        <ProjectSideLine side={row.codex} maxTokens={maxTokens} />
+      </div>
+    </li>
+  );
+}
+
+/**
+ * 「按项目对照」（Issue #565）：同一物理项目（`projectPath` 优先、缺失时
+ * 回退 `projectLabel`）下 Claude 与 Codex 并排。
+ *
+ * 条宽共用**全表**单侧 token 最大值（`maxTokens` 取全部项目，包括被折叠
+ * 在「另有 N 个项目」里的行），不各自归一化——否则 1/10 的用量会被画成满格。
+ * 颜色沿用本面板的系列顺序（Claude `--chart-1` 实色、Codex `--chart-2`
+ * 斜纹），来源名始终是可见文字，颜色只是第二通道。
+ *
+ * 只渲染前 8 行 + 一行「另有 N 个项目」（title 给出其余项目名与 token
+ * 合计），不新增交互停点，也不让长列表把 1440 首屏撑破。
+ */
+export function ProjectComparison({
+  projects
+}: {
+  projects: readonly CrossSourceProjectRow[];
+}) {
+  if (projects.length === 0) return null;
+
+  const maxTokens = Math.max(
+    0,
+    ...projects.flatMap((row) => [row.claude.tokens, row.codex.tokens])
+  );
+  const visible = projects.slice(0, MAX_VISIBLE_PROJECTS);
+  const rest = projects.slice(MAX_VISIBLE_PROJECTS);
+  const restTokens = rest.reduce((sum, row) => sum + row.totalTokens, 0);
+  const restNames = rest.map((row) => row.projectLabel).join("、");
+
+  return (
+    <section
+      className={styles.projects}
+      data-probe="cross-source-projects"
+      aria-label="按项目对照"
+    >
+      <div className={styles.projectsHead}>
+        <h3 className={styles.projectsTitle}>按项目对照</h3>
+        <p className={styles.projectsNote}>
+          {"同一项目下两个来源并排；条宽共用全表最大刻度，不各自归一化；两侧成本分开估算、永不合计；未定价模型标「未定价」。"}
+        </p>
+      </div>
+      <ul className={styles.projectList}>
+        {visible.map((row) => (
+          <ProjectRow
+            key={row.projectKey || "__unattributed__"}
+            row={row}
+            maxTokens={maxTokens}
+          />
+        ))}
+      </ul>
+      {rest.length > 0 ? (
+        <p
+          className={styles.projectsMore}
+          data-probe="cross-source-projects-more"
+          title={`${restNames}（共 ${formatTokenCount(restTokens)} token）`}
+        >
+          {`另有 ${rest.length} 个项目（共 ${formatTokenCount(restTokens)} token）`}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 export function CrossSourcePanel({
   inputs,
   days,
@@ -392,6 +554,8 @@ export function CrossSourcePanel({
           </div>
 
           <ModelColumns sides={sides} />
+
+          <ProjectComparison projects={comparison.projects} />
 
           <p className={styles.footnote}>
             {"两侧 token 的分类与缓存映射不同：占比只作并排参照，金额分开估算、不合计。未收录定价的模型写「未定价」。会话与项目各自计数，同一项目可能同时出现在两侧。"}

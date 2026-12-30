@@ -4,6 +4,7 @@ import {
   codexScenario,
   crossSourceActiveScenario,
   crossSourceScenario,
+  crossSourceSharedProjectScenario,
   recentActivityScenario
 } from "./fixtures";
 
@@ -80,6 +81,73 @@ test.describe("双来源", () => {
     await expect(chart).toBeVisible();
     await expect(chart).toHaveAttribute("aria-label", /Claude 与 Codex 两条轨共用纵轴/);
     await expect(panel.getByText("两侧共用纵轴", { exact: true })).toBeVisible();
+  });
+
+  test("按项目对照：同项目两侧并排、共用全表最大刻度、未定价如实标注", async ({ page }) => {
+    await openUsage(page);
+    const panel = page.locator('[data-probe="cross-source-panel"]');
+    await expect(panel).toBeVisible({ timeout: READY });
+
+    const projects = panel.locator('[data-probe="cross-source-projects"]');
+    await expect(projects).toBeVisible();
+    await expect(projects.getByRole("heading", { name: "按项目对照" })).toBeVisible();
+    await expect(projects).toContainText("条宽共用全表最大刻度，不各自归一化");
+    await expect(projects).toContainText("两侧成本分开估算、永不合计");
+
+    const rows = projects.locator('[data-probe="cross-source-project"]');
+    await expect(rows).toHaveCount(3);
+    // totalTokens 降序：45,000 / 30,800 / 16,600。
+    await expect(rows.nth(0)).toContainText("claude-api");
+    await expect(rows.nth(1)).toContainText("codex-demo");
+    await expect(rows.nth(2)).toContainText("claude-web");
+
+    // claude-api：Claude 45,000 / Codex 0 → 另一侧成本是「—」而不是 $0.00。
+    const apiSides = rows.nth(0).locator('[data-probe="cross-source-project-side"]');
+    await expect(apiSides.nth(0)).toContainText("Claude");
+    await expect(apiSides.nth(0)).toContainText("45,000 token");
+    await expect(apiSides.nth(0)).toContainText("1 会话");
+    await expect(
+      apiSides.nth(0).locator('[data-probe="cross-source-project-cost"]')
+    ).toHaveAttribute("data-priced", "true");
+    await expect(apiSides.nth(1)).toContainText("0 token");
+    await expect(apiSides.nth(1).locator('[data-probe="cross-source-project-cost"]')).toHaveText(
+      "—"
+    );
+    await expect(rows.nth(0)).toContainText("两侧合计 45,000 token");
+
+    // codex-demo：Codex 30,800、gpt-5-codex 未定价；Claude 侧为 0。
+    const codexSides = rows.nth(1).locator('[data-probe="cross-source-project-side"]');
+    await expect(codexSides.nth(0)).toContainText("0 token");
+    await expect(codexSides.nth(1)).toContainText("30,800 token");
+    await expect(codexSides.nth(1)).toContainText("1 会话");
+    const codexCost = codexSides.nth(1).locator('[data-probe="cross-source-project-cost"]');
+    await expect(codexCost).toHaveAttribute("data-priced", "false");
+    await expect(codexCost).toHaveText("未定价");
+    await expect(rows.nth(1)).toContainText("两侧合计 30,800 token");
+
+    // claude-web：16,600。
+    await expect(rows.nth(2)).toContainText("16,600 token");
+    await expect(rows.nth(2)).toContainText("两侧合计 16,600 token");
+
+    // 共用全表最大刻度 = 45,000：45,000→100%，30,800→68.44%，16,600→36.89%，0→0。
+    const widthOf = async (row: number, side: number) =>
+      parseFloat(
+        await rows
+          .nth(row)
+          .locator('[data-probe="cross-source-project-side"]')
+          .nth(side)
+          .locator('span[class*="projectBar"]')
+          .evaluate((element) => (element as HTMLElement).style.width)
+      );
+    expect(await widthOf(0, 0)).toBeCloseTo(100, 3);
+    expect(await widthOf(1, 1)).toBeCloseTo((30_800 / 45_000) * 100, 3);
+    expect(await widthOf(2, 0)).toBeCloseTo((16_600 / 45_000) * 100, 3);
+    expect(await widthOf(0, 1)).toBe(0);
+
+    // 显示名用 formatProjectPath：不渲染绝对路径，也不显示编码目录名。
+    const text = (await projects.textContent()) ?? "";
+    expect(text).not.toContain("/repo/");
+    expect(text).not.toContain("-repo-");
   });
 
   test("「查看按天读数」键盘可展开，表格行数等于窗口天数", async ({ page }) => {
@@ -163,6 +231,47 @@ test.describe("双来源", () => {
       .locator('[data-probe="cross-source-share"] span[class*="shareTrack"]')
       .evaluate((element) => getComputedStyle(element).boxShadow);
     expect(trackShadow).not.toBe("none");
+  });
+});
+
+/**
+ * Issue #565：同一物理项目（Claude 编码标签 `-repo-claude-api` + Codex 标签
+ * `claude-api`，projectPath 同为 `/repo/claude-api`）必须合并成一行。
+ */
+test.describe("同项目跨来源合并", () => {
+  test.use({ scenario: crossSourceSharedProjectScenario() });
+
+  test("同一 projectPath 的 Claude 与 Codex 合并为一行", async ({ page }) => {
+    await openUsage(page);
+    const panel = page.locator('[data-probe="cross-source-panel"]');
+    await expect(panel).toBeVisible({ timeout: READY });
+
+    const rows = panel.locator(
+      '[data-probe="cross-source-projects"] [data-probe="cross-source-project"]'
+    );
+    await expect(rows).toHaveCount(3);
+
+    // claude-api 行同时有 Claude 45,000 与 Codex 10,000，合计 55,000。
+    const shared = rows.filter({ hasText: "claude-api" });
+    await expect(shared).toHaveCount(1);
+    const sides = shared.locator('[data-probe="cross-source-project-side"]');
+    await expect(sides.nth(0)).toContainText("Claude");
+    await expect(sides.nth(0)).toContainText("45,000 token");
+    await expect(sides.nth(1)).toContainText("Codex");
+    await expect(sides.nth(1)).toContainText("10,000 token");
+    await expect(sides.nth(1)).toContainText("未定价");
+    await expect(shared).toContainText("两侧合计 55,000 token");
+
+    // 排序：55,000 / 30,800 / 16,600。
+    await expect(rows.nth(0)).toContainText("claude-api");
+    await expect(rows.nth(1)).toContainText("codex-demo");
+    await expect(rows.nth(2)).toContainText("claude-web");
+
+    // 不重复成行，也不渲染绝对路径 / 编码目录名。
+    const text = (await rows.allTextContents()).join("\n");
+    expect(text.match(/claude-api/g)?.length).toBe(1);
+    expect(text).not.toContain("/repo/");
+    expect(text).not.toContain("-repo-");
   });
 });
 

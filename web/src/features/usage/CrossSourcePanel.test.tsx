@@ -1,9 +1,16 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { SessionRecord, SessionUsage } from "../sessions/types";
 import type { UsageSessionInput } from "./usageAggregations";
-import { CrossSourcePanel } from "./CrossSourcePanel";
+import { CrossSourcePanel, ProjectComparison } from "./CrossSourcePanel";
 import styles from "./CrossSourcePanel.module.css";
+
+const PANEL_CSS = readFileSync(
+  resolve(process.cwd(), "src/features/usage/CrossSourcePanel.module.css"),
+  "utf8"
+);
 
 /**
  * 跨来源对比面板：双来源 / 单来源 / 纯 Claude 三条状态分支，以及按天表
@@ -40,10 +47,40 @@ function record(
 function input(
   records: SessionRecord[],
   projectLabel: string,
-  source?: "claude" | "codex"
+  source?: "claude" | "codex",
+  projectPath?: string
 ): UsageSessionInput {
-  return source ? { records, projectLabel, source } : { records, projectLabel };
+  const base = source ? { records, projectLabel, source } : { records, projectLabel };
+  return projectPath ? { ...base, projectPath } : base;
 }
+
+const SONNET = "claude-sonnet-4-5-20250929";
+const CODEX = "gpt-5-codex";
+
+/** 按项目对照夹具：shared 两侧都有（Claude 500k / Codex 400k），claude-only 只有 Claude 100k。 */
+const PROJECTS: UsageSessionInput[] = [
+  input(
+    [
+      record("s1", at(0), SONNET, { inputTokens: 300_000 }),
+      record("s2", at(-1), SONNET, { inputTokens: 200_000 })
+    ],
+    "-Users-me-shared",
+    "claude",
+    "/Users/me/shared"
+  ),
+  input(
+    [record("s3", at(0), CODEX, { inputTokens: 400_000 })],
+    "-Users-me-shared",
+    "codex",
+    "/Users/me/shared"
+  ),
+  input(
+    [record("s4", at(0), SONNET, { inputTokens: 100_000 })],
+    "-Users-me-claude-only",
+    "claude",
+    "/Users/me/claude-only"
+  )
+];
 
 const CLAUDE_ONLY: UsageSessionInput[] = [
   input([record("a1", at(0), "claude-sonnet-4-5-20250929", { inputTokens: 1_000 })], "-work-a")
@@ -178,5 +215,224 @@ describe("CrossSourcePanel", () => {
     expect(container.querySelectorAll(`.${styles.barClaude}`)).toHaveLength(2);
     expect(container.querySelectorAll(`.${styles.barCodex}`)).toHaveLength(1);
     expect(container.querySelectorAll(`.${styles.shareSegment}`)).toHaveLength(2);
+  });
+});
+
+describe("CrossSourcePanel 按项目对照（Issue #565）", () => {
+  it("renders one row per project with both source sides, token totals and honest costs", () => {
+    render(<CrossSourcePanel inputs={PROJECTS} days={7} now={NOW} />);
+
+    const section = screen
+      .getByLabelText("跨来源对比")
+      .querySelector("[data-probe='cross-source-projects']") as HTMLElement;
+    expect(section).not.toBeNull();
+    expect(within(section).getByRole("heading", { name: "按项目对照" })).toBeInTheDocument();
+    expect(
+      within(section).getByText(
+        "同一项目下两个来源并排；条宽共用全表最大刻度，不各自归一化；两侧成本分开估算、永不合计；未定价模型标「未定价」。"
+      )
+    ).toBeInTheDocument();
+
+    const rows = section.querySelectorAll("[data-probe='cross-source-project']");
+    expect(rows).toHaveLength(2);
+
+    // 第一行：shared（两侧都有，按 totalTokens 降序在前）。
+    expect(rows[0].textContent).toContain("shared");
+    expect(rows[0].querySelector("[data-probe='cross-source-project-total']")?.textContent).toBe(
+      "两侧合计 900,000 token"
+    );
+    const sharedSides = rows[0].querySelectorAll("[data-probe='cross-source-project-side']");
+    expect(sharedSides).toHaveLength(2);
+
+    expect(sharedSides[0].textContent).toContain("Claude");
+    expect(sharedSides[0].querySelector("[data-probe='cross-source-project-tokens']")?.textContent).toBe(
+      "500,000 token"
+    );
+    expect(
+      sharedSides[0].querySelector("[data-probe='cross-source-project-sessions']")?.textContent
+    ).toBe("1 会话");
+    const claudeCost = sharedSides[0].querySelector("[data-probe='cross-source-project-cost']");
+    expect(claudeCost?.getAttribute("data-priced")).toBe("true");
+    expect(claudeCost?.textContent).toMatch(/^\$/);
+
+    expect(sharedSides[1].textContent).toContain("Codex");
+    expect(sharedSides[1].querySelector("[data-probe='cross-source-project-tokens']")?.textContent).toBe(
+      "400,000 token"
+    );
+    const codexCost = sharedSides[1].querySelector("[data-probe='cross-source-project-cost']");
+    expect(codexCost?.getAttribute("data-priced")).toBe("false");
+    expect(codexCost?.textContent).toBe("未定价");
+    expect(codexCost?.getAttribute("title")).toContain(CODEX);
+
+    // 第二行：claude-only，Codex 侧 tokens 为 0 → 成本「—」，不印 $0.00 假零。
+    expect(rows[1].textContent).toContain("claude-only");
+    const onlySides = rows[1].querySelectorAll("[data-probe='cross-source-project-side']");
+    expect(onlySides[0].querySelector("[data-probe='cross-source-project-cost']")?.textContent).toMatch(
+      /^\$/
+    );
+    expect(onlySides[1].querySelector("[data-probe='cross-source-project-tokens']")?.textContent).toBe(
+      "0 token"
+    );
+    expect(onlySides[1].querySelector("[data-probe='cross-source-project-sessions']")?.textContent).toBe(
+      "0 会话"
+    );
+    const zeroCost = onlySides[1].querySelector("[data-probe='cross-source-project-cost']");
+    expect(zeroCost?.getAttribute("data-priced")).toBe("none");
+    expect(zeroCost?.textContent).toBe("—");
+    expect(rows[1].textContent).not.toContain("$0.00");
+
+    // 成本永不合计：区块里没有「合计 $」或 totalUsd 读数。
+    expect(section.textContent).not.toMatch(/合计\s*\$/);
+    expect(section.querySelector("[data-probe='cross-source-project-total-usd']")).toBeNull();
+  });
+
+  it("uses one shared scale across every project side (width = tokens / global max)", () => {
+    render(<CrossSourcePanel inputs={PROJECTS} days={7} now={NOW} />);
+    const section = screen
+      .getByLabelText("跨来源对比")
+      .querySelector("[data-probe='cross-source-projects']") as HTMLElement;
+    const rows = section.querySelectorAll("[data-probe='cross-source-project']");
+
+    const widths = [...rows].map((row) =>
+      [...row.querySelectorAll(`.${styles.projectBar}`)].map((bar) =>
+        parseFloat((bar as HTMLElement).style.width)
+      )
+    );
+    // 全表单侧最大值 = 500,000（shared 的 Claude）。
+    expect(widths[0]).toEqual([100, 80]);
+    expect(widths[1][0]).toBeCloseTo(20, 6);
+    expect(widths[1][1]).toBe(0);
+  });
+
+  it("shows the display name via formatProjectPath and never renders absolute paths or encoded labels", () => {
+    render(<CrossSourcePanel inputs={PROJECTS} days={7} now={NOW} />);
+    const region = screen.getByLabelText("跨来源对比");
+    const html = region.innerHTML;
+
+    expect(region.textContent).toContain("shared");
+    expect(region.textContent).toContain("claude-only");
+    expect(region.textContent).not.toContain("/Users/me");
+    expect(region.textContent).not.toContain("-Users-me-");
+    expect(html).not.toContain("/Users/me");
+    expect(html).not.toContain("-Users-me-");
+  });
+
+  it("merges the same physical project across sources by projectPath and hides the key", () => {
+    const inputs: UsageSessionInput[] = [
+      input(
+        [record("m1", at(0), SONNET, { inputTokens: 45_000 })],
+        "-repo-claude-api",
+        "claude",
+        "/repo/claude-api"
+      ),
+      input(
+        [record("m2", at(0), CODEX, { inputTokens: 10_000 })],
+        "claude-api",
+        "codex",
+        "/repo/claude-api"
+      )
+    ];
+    render(<CrossSourcePanel inputs={inputs} days={7} now={NOW} />);
+    const section = screen
+      .getByLabelText("跨来源对比")
+      .querySelector("[data-probe='cross-source-projects']") as HTMLElement;
+
+    const rows = section.querySelectorAll("[data-probe='cross-source-project']");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("claude-api");
+    const sides = rows[0].querySelectorAll("[data-probe='cross-source-project-side']");
+    expect(sides).toHaveLength(2);
+    expect(sides[0].textContent).toContain("Claude");
+    expect(sides[0].textContent).toContain("45,000 token");
+    expect(sides[1].textContent).toContain("Codex");
+    expect(sides[1].textContent).toContain("10,000 token");
+    expect(sides[1].textContent).toContain("未定价");
+    expect(rows[0].textContent).toContain("两侧合计 55,000 token");
+    // 内部 key（可能是绝对路径）与编码目录名都不渲染。
+    expect(section.innerHTML).not.toContain("/repo/claude-api");
+    expect(section.innerHTML).not.toContain("-repo-claude-api");
+    expect(section.textContent).not.toContain("projectKey");
+  });
+
+  it("renders an empty projectLabel bucket as 未归属项目", () => {
+    const inputs: UsageSessionInput[] = [
+      input([record("u1", at(0), SONNET, { inputTokens: 1_000 })], ""),
+      input([record("u2", at(0), CODEX, { inputTokens: 500 })], "", "codex")
+    ];
+    render(<CrossSourcePanel inputs={inputs} days={7} now={NOW} />);
+    const section = screen
+      .getByLabelText("跨来源对比")
+      .querySelector("[data-probe='cross-source-projects']") as HTMLElement;
+    expect(section.querySelector("[data-probe='cross-source-project']")?.textContent).toContain(
+      "未归属项目"
+    );
+  });
+
+  it("caps visible rows at 8 and summarizes the rest without adding a tab stop", () => {
+    const inputs: UsageSessionInput[] = [];
+    for (let index = 0; index < 10; index += 1) {
+      const label = `-Users-me-p${String(index).padStart(2, "0")}`;
+      inputs.push(
+        input(
+          [record(`a${index}`, at(0), SONNET, { inputTokens: 10_000 - index * 100 })],
+          label,
+          "claude",
+          `/Users/me/p${String(index).padStart(2, "0")}`
+        )
+      );
+    }
+    // 让 comparison 非 null：给第一个项目补一条 Codex 用量。
+    inputs.push(
+      input(
+        [record("c0", at(0), CODEX, { inputTokens: 50 })],
+        "-Users-me-p00",
+        "codex",
+        "/Users/me/p00"
+      )
+    );
+    render(<CrossSourcePanel inputs={inputs} days={7} now={NOW} />);
+
+    const section = screen
+      .getByLabelText("跨来源对比")
+      .querySelector("[data-probe='cross-source-projects']") as HTMLElement;
+    expect(section.querySelectorAll("[data-probe='cross-source-project']")).toHaveLength(8);
+
+    const more = section.querySelector("[data-probe='cross-source-projects-more']") as HTMLElement;
+    expect(more).not.toBeNull();
+    // p08 + p09 的 token：9,200 + 9,100 = 18,300。
+    expect(more.textContent).toBe("另有 2 个项目（共 18,300 token）");
+    expect(more.getAttribute("title")).toContain("p08");
+    expect(more.getAttribute("title")).toContain("p09");
+    // 折叠说明是纯文本，不是按钮 / details：不新增键盘停点。
+    expect(section.querySelector("button, details, summary")).toBeNull();
+  });
+
+  it("renders nothing when there are no project rows", () => {
+    const { container } = render(<ProjectComparison projects={[]} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("keeps project styles on tokens with ellipsis / wrap guards for long names and narrow viewports", () => {
+    // 不硬编码颜色：去掉注释（里面有 Issue #编号）后只用 --chart-* 令牌。
+    const css = PANEL_CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(css).toMatch(/\.projectBar\[data-source="claude"\][^{]*\{[^}]*var\(--chart-1\)/);
+    expect(css).toMatch(
+      /\.projectBar\[data-source="codex"\][^{]*\{[^}]*var\(--chart-2\)[\s\S]*?var\(--chart-2-soft\)/
+    );
+
+    // 长项目名省略号 + 可收缩；行内换行，960 + 130% 不横向溢出。
+    const nameBlock = /\.projectName\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(nameBlock).toContain("text-overflow: ellipsis");
+    expect(nameBlock).toContain("min-width: 0");
+    // 三列固定（标签 / 轨道 / 定宽读数）：所有行轨道等长，共用刻度不被读数宽度带偏。
+    const sideBlock = /\.projectSide\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(sideBlock).toContain("grid-template-columns: 4.5em minmax(0, 1fr) 17em");
+    expect(sideBlock).toContain("min-width: 0");
+    // 窄容器（<=720px）读数落到下一行，仍然不横向溢出。
+    const containerBlock = /@container \(max-width: 720px\) \{([\s\S]*)\}\s*$/.exec(css)?.[1] ?? "";
+    expect(containerBlock).toContain(".projectReadout");
+    expect(containerBlock).toContain("grid-column: 1 / -1");
+    expect(css).toMatch(/@container \(max-width: 720px\)/);
   });
 });
