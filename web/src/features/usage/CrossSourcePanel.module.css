@@ -398,6 +398,184 @@
   line-height: var(--lh-xs);
 }
 
+/* 按项目对照（Issue #565）：同一 projectLabel 下 Claude / Codex 并排。
+   条宽共用全表最大刻度，不各自归一化。Claude 实色 --chart-1；Codex 用
+   --chart-2 / --chart-2-soft 的斜纹，与来源名文字一起承担「形状」通道。 */
+.projects {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.projectsHead {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.projectsTitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+}
+
+.projectsNote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.projectList {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.projectRow {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: var(--sp-2) 0;
+}
+
+.projectRow + .projectRow {
+  border-top: 1px solid var(--border);
+}
+
+.projectHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+
+.projectName {
+  overflow: hidden;
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectTotal {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.projectSides {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+/* 三列固定：标签 4.5em / 轨道 1fr / 读数 17em。读数列定宽，保证所有行的
+   轨道等长——否则「共用全表最大刻度」会被读数文字的长短偷偷改掉。 */
+.projectSide {
+  display: grid;
+  grid-template-columns: 4.5em minmax(0, 1fr) 17em;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  min-width: 0;
+}
+
+.projectSideLabel {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 4.5em;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 8px 是数据刻度，不是间距；轨道底与份额条同款。 */
+.projectTrack {
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  height: 8px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.projectBar {
+  display: block;
+  box-sizing: border-box;
+  height: 100%;
+  border-radius: var(--r-xs);
+}
+
+.projectBar[data-source="claude"] {
+  background: var(--chart-1);
+}
+
+/* 斜纹：底是 -soft 面积，45° 实色条纹——灰度 / 色弱下仍与 Claude 实色可区分。 */
+.projectBar[data-source="codex"] {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--chart-2) 0 3px,
+    var(--chart-2-soft) 3px 6px
+  );
+}
+
+.projectReadout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0 var(--sp-1);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.projectTokens {
+  white-space: nowrap;
+}
+
+.projectSessions {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.projectSep {
+  color: var(--text-tertiary);
+}
+
+.projectCost {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.projectsMore {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
 .footnote {
   margin: 0;
   color: var(--text-tertiary);
@@ -420,11 +598,26 @@
   stroke-width: 2;
 }
 
+[data-contrast="high"] .projectTrack {
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
 /* 窄容器：两栏与两组模型各塌成一列；趋势随 viewBox 缩放，无横向滚动。 */
 @container (max-width: 720px) {
   .sides,
   .models {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 读数换到轨道下一行、占满整行；标签与轨道两列不变，轨道仍等长。 */
+  .projectSide {
+    grid-template-columns: 4.5em minmax(0, 1fr);
+  }
+
+  .projectReadout {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    text-align: left;
   }
 
   .side + .side {

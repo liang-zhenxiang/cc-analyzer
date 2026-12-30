@@ -436,6 +436,81 @@ export function crossSourceScenario(overrides: Partial<MockScenario> = {}): Mock
 }
 
 /**
+ * 跨来源项目对照的「同一物理项目跨来源合并」场景（Issue #565）。
+ *
+ * 在 `crossSourceScenario()` 上再放一份 cwd 为 `/repo/claude-api` 的 Codex
+ * rollout（10,000 token，gpt-5-codex 未定价）：Claude 侧该项目的 projectPath
+ * 也是 `/repo/claude-api`，按真实路径规范化后应与 Claude 的 45,000 合并到
+ * 同一行（55,000），而不是因为 Claude 编码标签 `-repo-claude-api` 与 Codex
+ * 标签 `claude-api` 不同而拆成两行。
+ */
+export function crossSourceSharedProjectScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const base = crossSourceScenario(overrides);
+  const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
+  const sessionId = "codex-e2e-shared-0003";
+  const content = [
+    JSON.stringify({
+      type: "session_meta",
+      timestamp: at,
+      payload: {
+        id: sessionId,
+        session_id: sessionId,
+        timestamp: at,
+        cwd: "/repo/claude-api",
+        model_provider: "custom",
+        git: { branch: "main", commit_hash: "e2e0000000000000" }
+      }
+    }),
+    JSON.stringify({
+      type: "turn_context",
+      timestamp: at,
+      payload: { model: "gpt-5-codex", effort: "medium", cwd: "/repo/claude-api" }
+    }),
+    JSON.stringify({
+      type: "token_usage_record",
+      timestamp: at,
+      payload: {
+        usage: {
+          input_tokens: 10_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 10_000
+        },
+        turn_token_usage: {
+          input_tokens: 10_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 10_000
+        },
+        thread_token_usage: {
+          input_tokens: 10_000,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: 0,
+          reasoning_output_tokens: 0,
+          total_tokens: 10_000
+        }
+      }
+    })
+  ].join("\n");
+
+  return {
+    ...base,
+    files: {
+      ...base.files,
+      [`${HOME}/.codex/sessions/2026/12/03/rollout-2026-12-03T10-00-00-${sessionId}.jsonl`]:
+        content
+    }
+  };
+}
+
+/**
  * Claude 套餐窗口只算 Claude（Issue #466）。
  *
  * 在 `crossSourceScenario` 上再放一份「刚刚」的 Codex rollout，让它落进当前
