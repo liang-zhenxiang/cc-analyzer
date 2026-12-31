@@ -46,6 +46,7 @@ describe("LOCAL_STORAGE_ENTRIES 注册表", () => {
       "cca-session-notes-v1",
       "cca-session-bookmarks-v1",
       "cca-saved-searches",
+      "cca-search-history-v1",
       "cca-recent-sessions-v1",
       "cca-recent-commands-v1",
       "cca-custom-pricing-v1",
@@ -57,6 +58,9 @@ describe("LOCAL_STORAGE_ENTRIES 注册表", () => {
       expect(byKey.get(key)?.category, key).toBe("content");
       expect(byKey.get(key)?.kind, key).toBe("exact");
     }
+    // 搜索历史（Issue #571）：归类为用户内容，标签与说明可读。
+    expect(byKey.get("cca-search-history-v1")?.label).toBe("搜索历史");
+    expect(byKey.get("cca-search-history-v1")?.description).toContain("只存本机");
     // 偏好设置与提醒记录的代表键。
     expect(byKey.get("cca-theme")?.category).toBe("preference");
     expect(byKey.get("cca-thresholds")?.category).toBe("preference");

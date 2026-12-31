@@ -21,6 +21,13 @@ import {
   SAVED_SEARCHES_MAX,
   type SavedSearch
 } from "./savedSearches";
+import {
+  clearSearchHistory,
+  loadSearchHistory,
+  recordSearchHistory,
+  removeSearchHistory,
+  type SearchHistoryEntry
+} from "./searchHistory";
 import styles from "./SearchPalette.module.css";
 
 /** One flat, keyboard-navigable list item: a hit. */
@@ -138,6 +145,12 @@ export function SearchPalette({
   const [query, setQuery] = useState("");
   // I7 保存的搜索：列表只在打开时读一次（存储是缓存，坏了按空列表渲染）。
   const [saved, setSaved] = useState<SavedSearch[]>([]);
+  // 搜索历史（Issue #571）：同样只在打开时读一次；最近搜索在前。
+  const [history, setHistory] = useState<SearchHistoryEntry[]>([]);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  // 本次打开已记录过的查询：外部关闭（不经过 close()）时避免同一查询重复写盘。
+  const recordedQueryRef = useRef<string | null>(null);
+  const wasOpenRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -168,6 +181,23 @@ export function SearchPalette({
     setCodexRevision((value) => value + 1);
   }, []);
 
+  /**
+   * 把当前非空查询记入历史（Issue #571）：只在选择结果 / 关闭面板时调用，
+   * 不在每次输入时记录（避免逐键噪音）。空查询不记录、不写盘。
+   */
+  const recordHistory = () => {
+    const trimmed = query.trim();
+    if (trimmed === "") return;
+    recordedQueryRef.current = trimmed;
+    setHistory(recordSearchHistory(window.localStorage, trimmed, Date.now()));
+  };
+
+  /** 所有内部关闭路径的统一出口：先记录当前非空查询，再交给父级关闭。 */
+  const close = () => {
+    recordHistory();
+    onClose();
+  };
+
   useEffect(() => {
     if (open) {
       setQuery("");
@@ -181,13 +211,30 @@ export function SearchPalette({
       setToday(dayStartOf(Date.now()));
       setActiveIndex(0);
       setSaved(loadSavedSearches(window.localStorage));
+      setHistory(loadSearchHistory(window.localStorage));
+      setConfirmClearHistory(false);
+      recordedQueryRef.current = null;
+      wasOpenRef.current = true;
       setSaving(false);
       setSaveName("");
       setSaveError(null);
       // 浮层打开后焦点进输入框——键盘流从第一击就可用。
       inputRef.current?.focus();
+    } else if (wasOpenRef.current) {
+      // 外部关闭（⌘K 切命令面板 / ⌘1-3 切页 / 进入大屏）不经过 close()：
+      // 这里补记一次；已由 close() / reveal() 记过的同一查询不重复写盘。
+      wasOpenRef.current = false;
+      const trimmed = query.trim();
+      if (trimmed !== "" && recordedQueryRef.current !== trimmed) {
+        setHistory(recordSearchHistory(window.localStorage, trimmed, Date.now()));
+      }
     }
   }, [open]);
+
+  // 查询非空时最近搜索区块隐藏：清掉残留的二次确认态，下次回到空查询是干净的。
+  useEffect(() => {
+    if (query !== "") setConfirmClearHistory(false);
+  }, [query]);
 
   // seed 应用必须排在重置 effect 之后（同一 commit 内按声明顺序执行）：
   // 重置先把 query 清空，这里再把预填查询写回去；非 seed 打开仍回到空查询。
@@ -306,11 +353,11 @@ export function SearchPalette({
       // Codex 命中走「切到用量页 + 展开会话」握手；没有回调时不做任何事，
       // 绝不退回到 onReveal（那会把 rollout 路径当成 Claude 会话）。
       if (!onRevealCodex) return;
-      onClose();
+      close();
       onRevealCodex(item.sessionPath);
       return;
     }
-    onClose();
+    close();
     onReveal(item.sessionPath, item.hit.recordId);
   };
 
@@ -450,12 +497,12 @@ export function SearchPalette({
     <div
       className={styles.backdrop}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) close();
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
-          onClose();
+          close();
           return;
         }
         // 焦点在 chip（或结果行）上时 Enter 由原生 button 的 click 负责：
@@ -699,6 +746,82 @@ export function SearchPalette({
             onPickDay={pickDay}
             onPickProject={pickProject}
           />
+        ) : null}
+        {query === "" && history.length > 0 ? (
+          <div className={styles.history} data-probe="search-history">
+            <div className={styles.historyHeader}>
+              <h3 className={styles.historyTitle}>最近搜索</h3>
+              <div className={styles.historyActions}>
+                {confirmClearHistory ? (
+                  <button
+                    type="button"
+                    className={styles.historyCancel}
+                    data-probe="search-history-clear-cancel"
+                    onClick={() => setConfirmClearHistory(false)}
+                  >
+                    取消
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={
+                    confirmClearHistory ? styles.historyClearConfirm : styles.historyClear
+                  }
+                  data-probe="search-history-clear"
+                  onClick={() => {
+                    if (!confirmClearHistory) {
+                      setConfirmClearHistory(true);
+                      return;
+                    }
+                    setHistory(clearSearchHistory(window.localStorage));
+                    setConfirmClearHistory(false);
+                    // 区块随即消失；焦点送回输入框（WKWebView 不显式聚焦会掉到 body）。
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {confirmClearHistory ? "确认清空" : "清空"}
+                </button>
+              </div>
+            </div>
+            <ul className={styles.historyList}>
+              {history.map((entry) => (
+                <li key={entry.query} className={styles.historyItem}>
+                  <button
+                    type="button"
+                    className={styles.historyChip}
+                    data-probe="search-history-item"
+                    data-query={entry.query}
+                    title={entry.query}
+                    onClick={() => {
+                      // 只回填查询，保留当前来源 / 时间 / 项目筛选。
+                      setQuery(entry.query);
+                      setActiveIndex(0);
+                      inputRef.current?.focus();
+                    }}
+                  >
+                    <span className={styles.historyQuery}>{entry.query}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.historyRemove}
+                    aria-label={`删除搜索历史 ${entry.query}`}
+                    data-probe="search-history-remove"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      const next = removeSearchHistory(window.localStorage, entry.query);
+                      setHistory(next);
+                      if (next.length === 0) {
+                        setConfirmClearHistory(false);
+                        inputRef.current?.focus();
+                      }
+                    }}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
         {query === "" && saved.length > 0 ? (
           <div className={styles.saved} data-probe="saved-searches">

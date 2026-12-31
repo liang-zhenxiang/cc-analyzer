@@ -602,6 +602,173 @@ describe("I7 保存的搜索", () => {
 });
 
 /**
+ * 搜索历史（Issue #571）：最近 10 条搜索词，只存本机 `cca-search-history-v1`。
+ * 记录时机：选择结果 / 关闭面板时记录非空查询；不逐键记录。
+ */
+describe("搜索历史（Issue #571）", () => {
+  const HISTORY_KEY = "cca-search-history-v1";
+
+  beforeEach(() => {
+    sharedSearchIndex.clear();
+    window.localStorage.clear();
+  });
+
+  const historyBlock = () => document.querySelector('[data-probe="search-history"]');
+  const historyItems = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-probe="search-history-item"]')];
+  const historyQueries = () =>
+    historyItems().map((node) => node.getAttribute("data-query"));
+  const storedHistory = () => JSON.parse(window.localStorage.getItem(HISTORY_KEY) ?? "[]");
+
+  function seedHistory(list: Array<{ query: string; at: number }>) {
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+  }
+
+  it("空历史不渲染区块；空查询关闭不记录", async () => {
+    const { onClose } = renderPalette(SOURCE_FILES);
+    expect(historyBlock()).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalled();
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
+  });
+
+  it("Esc 关闭：输入过程中不记录，关闭时记录 trim 后的非空查询与时间戳", async () => {
+    const { onClose } = renderPalette(SOURCE_FILES);
+    await userEvent.type(inputOf(), " 关键词 ");
+    // 逐键输入不是记录时机。
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalled();
+    const stored = storedHistory();
+    expect(stored).toEqual([{ query: "关键词", at: expect.any(Number) }]);
+    expect(stored[0].at).toBeGreaterThan(0);
+  });
+
+  it("点击遮罩关闭也记录非空查询", async () => {
+    const { onClose } = renderPalette(SOURCE_FILES);
+    await userEvent.type(inputOf(), "parser");
+    const dialog = screen.getByRole("dialog", { name: "全局搜索" });
+    await userEvent.click(dialog.parentElement as HTMLElement);
+    expect(onClose).toHaveBeenCalled();
+    expect(storedHistory().map((item: { query: string }) => item.query)).toEqual(["parser"]);
+  });
+
+  it("选择结果关闭面板时记录查询（含 Enter 选择）", async () => {
+    const onReveal = vi.fn();
+    const { onClose } = renderPalette(SOURCE_FILES, { onReveal });
+    await userEvent.type(inputOf(), "关键词");
+    await waitForRows(5);
+
+    await userEvent.keyboard("{Enter}");
+    expect(onReveal).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+    expect(storedHistory()).toEqual([{ query: "关键词", at: expect.any(Number) }]);
+  });
+
+  it("重新打开搜索面板时显示最近搜索；点击条目回填查询并出结果", async () => {
+    const bridges = createBridges(SOURCE_FILES);
+    const onClose = vi.fn();
+    const onReveal = vi.fn();
+    const renderWithOpen = (open: boolean) => (
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette open={open} onClose={onClose} onReveal={onReveal} />
+      </BridgesProvider>
+    );
+    const { rerender } = render(renderWithOpen(true));
+    await userEvent.type(inputOf(), "关键词");
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalled();
+
+    rerender(renderWithOpen(false));
+    rerender(renderWithOpen(true));
+    expect(historyBlock()).not.toBeNull();
+    expect(historyQueries()).toEqual(["关键词"]);
+    expect(historyItems()[0] as HTMLElement).toHaveAttribute("title", "关键词");
+
+    await userEvent.click(historyItems()[0] as HTMLElement);
+    expect(inputOf()).toHaveValue("关键词");
+    expect(inputOf()).toHaveFocus();
+    await waitForRows(5);
+  });
+
+  it("外部关闭（open 直接变 false，不经过 onClose）也补记非空查询", async () => {
+    const bridges = createBridges(SOURCE_FILES);
+    const renderWithOpen = (open: boolean) => (
+      <BridgesProvider bridges={bridges}>
+        <SearchPalette open={open} onClose={vi.fn()} onReveal={vi.fn()} />
+      </BridgesProvider>
+    );
+    const { rerender } = render(renderWithOpen(true));
+    await userEvent.type(inputOf(), "关键词");
+    rerender(renderWithOpen(false));
+    expect(storedHistory().map((item: { query: string }) => item.query)).toEqual(["关键词"]);
+  });
+
+  it("删除单条：只删该条并更新存储；删掉最后一条后整块消失", async () => {
+    seedHistory([
+      { query: "关键词", at: 2 },
+      { query: "parser", at: 1 }
+    ]);
+    renderPalette(SOURCE_FILES);
+    expect(historyQueries()).toEqual(["关键词", "parser"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "删除搜索历史 关键词" }));
+    expect(historyQueries()).toEqual(["parser"]);
+    expect(storedHistory()).toEqual([{ query: "parser", at: 1 }]);
+    // 删除不触发回填。
+    expect(inputOf()).toHaveValue("");
+
+    await userEvent.click(screen.getByRole("button", { name: "删除搜索历史 parser" }));
+    expect(historyBlock()).toBeNull();
+    expect(storedHistory()).toEqual([]);
+    expect(inputOf()).toHaveFocus();
+  });
+
+  it("清空需要二次确认：取消不删，确认后清空存储并收起区块", async () => {
+    seedHistory([
+      { query: "关键词", at: 2 },
+      { query: "parser", at: 1 }
+    ]);
+    renderPalette(SOURCE_FILES);
+
+    const clearButton = () =>
+      document.querySelector<HTMLButtonElement>('[data-probe="search-history-clear"]')!;
+    expect(clearButton()).toHaveTextContent("清空");
+    await userEvent.click(clearButton());
+    expect(clearButton()).toHaveTextContent("确认清空");
+    expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+    // 确认前不删。
+    expect(historyQueries()).toEqual(["关键词", "parser"]);
+    expect(storedHistory()).toHaveLength(2);
+
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(clearButton()).toHaveTextContent("清空");
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+    expect(historyQueries()).toEqual(["关键词", "parser"]);
+
+    await userEvent.click(clearButton());
+    await userEvent.click(screen.getByRole("button", { name: "确认清空" }));
+    expect(historyBlock()).toBeNull();
+    expect(storedHistory()).toEqual([]);
+    expect(window.localStorage.getItem(HISTORY_KEY)).toBe("[]");
+    expect(inputOf()).toHaveFocus();
+  });
+
+  it("查询非空时隐藏最近搜索区块；清空输入后重新显示", async () => {
+    seedHistory([{ query: "关键词", at: 1 }]);
+    renderPalette(SOURCE_FILES);
+    expect(historyBlock()).not.toBeNull();
+
+    await userEvent.type(inputOf(), "parser");
+    expect(historyBlock()).toBeNull();
+
+    await userEvent.clear(inputOf());
+    expect(historyBlock()).not.toBeNull();
+  });
+});
+
+/**
  * 搜索 2.0（#408）的分布带与筛选。
  *
  * 夹具跨六个本地自然日、三个项目：alpha 今天 2 条、-1 一条、-3 一条、-2 一条
@@ -1378,6 +1545,7 @@ describe("Codex 会话来源（Issue #555）", () => {
 
   beforeEach(() => {
     sharedSearchIndex.clear();
+    window.localStorage.clear();
   });
 
   it("来源过滤多一档「Codex 会话」：只选它时只剩 Codex 命中", async () => {
@@ -1417,6 +1585,10 @@ describe("Codex 会话来源（Issue #555）", () => {
     expect(onRevealCodex).toHaveBeenCalledWith(CODEX_PATH);
     expect(onReveal).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
+    // 选择 Codex 命中同样记入搜索历史（Issue #571）。
+    expect(
+      JSON.parse(window.localStorage.getItem("cca-search-history-v1") ?? "[]")[0]?.query
+    ).toBe("codex-demo");
   });
 
   it("键盘 Enter 命中 Codex 行同样调用 onRevealCodex", async () => {
