@@ -297,6 +297,13 @@ export const LOCAL_STORAGE_ENTRIES: readonly LocalStorageEntry[] = [
     kind: "exact"
   },
   {
+    key: "cca-search-history-v1",
+    label: "搜索历史",
+    description: "最近搜索过的关键词（最多 10 条），只存本机。",
+    category: "content",
+    kind: "exact"
+  },
+  {
     key: "cca-recent-sessions-v1",
     label: "最近打开的会话",
     description: "最近打开过的会话（标题与项目显示名，不在此显示路径）。",

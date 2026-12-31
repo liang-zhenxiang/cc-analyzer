@@ -499,3 +499,153 @@
   outline: var(--focus-ring-width) solid var(--accent);
   outline-offset: var(--focus-ring-inset);
 }
+
+/* 搜索历史（Issue #571）：空查询时位于保存的搜索上方，紧凑 chips 自动换行；
+   与保存的搜索同一套「限高 + 内部竖滚」口径，不把面板撑出视口。 */
+.history {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--sp-1);
+  max-height: 148px;
+  padding: var(--sp-2) var(--sp-3);
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+}
+
+.historyHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.historyTitle {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+}
+
+.historyActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* 区块头动作用文字链接而不是按钮框：安静地挂在右侧，二次确认才着强调色。 */
+.historyClear,
+.historyClearConfirm,
+.historyCancel {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  cursor: pointer;
+}
+
+.historyClear {
+  color: var(--text-tertiary);
+}
+
+.historyClear:hover {
+  color: var(--text-secondary);
+}
+
+.historyClearConfirm {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.historyClearConfirm:hover {
+  color: var(--accent-hover);
+}
+
+.historyCancel {
+  color: var(--text-secondary);
+}
+
+.historyClear:focus-visible,
+.historyClearConfirm:focus-visible,
+.historyCancel:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.historyList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.historyItem {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.historyChip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 var(--sp-5) 0 var(--sp-2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.historyChip:hover {
+  border-color: var(--border-strong);
+}
+
+.historyChip:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.historyQuery {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyRemove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  cursor: pointer;
+}
+
+.historyRemove:hover {
+  color: var(--text);
+}
+
+.historyRemove:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-inset);
+}
