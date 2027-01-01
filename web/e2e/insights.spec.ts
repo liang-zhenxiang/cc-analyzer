@@ -63,7 +63,12 @@ test.describe("有达到阈值的项", () => {
 
     // 范围文案与精确日期 title。
     await expect(rows.first()).toContainText("近 30 天 vs 上一个 30 天");
-    await expect(rows.first().locator("span[title]")).toHaveAttribute("title", /^当前 \d+\/\d+–/);
+    // 跨年窗口（如 12/3–次年 1/1）的起止日期会带年份前缀，同日历年则不带——
+    // 两种写法都合法，只要求「当前」开头且给出起止区间（2027-01-01 跨年假红）。
+    await expect(rows.first().locator("span[title]")).toHaveAttribute(
+      "title",
+      /^当前 (\d{4}\/)?\d+\/\d+–(\d{4}\/)?\d+\/\d+/
+    );
 
     // 展开模型行的依据：百分点（当前 100.0% / 上一个 0.0%）。
     await rows.nth(0).click();

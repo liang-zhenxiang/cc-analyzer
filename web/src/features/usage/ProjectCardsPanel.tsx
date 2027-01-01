@@ -422,10 +422,12 @@ function BudgetHistoryRow({
 /**
  * 项目卡片（Round CC / F6）：整行网格，一张卡一个项目。
  *
- * 卡片是否可点由 `onOpenProject` 决定：传了回调才是 `<button>`（带
- * 「后续版本提供」的 title）；缺省时渲染静态 `<article>`，去掉 hover /
- * 指针 / 焦点语义——这一轮唯一调用方没有传回调，不能造一个点了没反应的
- * 按钮（评审 P1-4）。不新造路由，也不假装已经跳转。
+ * 卡片是否可点由 `onOpenProject` 决定（Issue #573 起为「查看项目详情」）：
+ * 传了回调时卡头正文是 `<button>`（`title="查看项目详情"`，可访问名带项目名），
+ * 外层仍是 `<article>`——卡内还有预算表单 / 历史展开按钮，它们必须是正文按钮的
+ * 兄弟节点，不能嵌进 `<button>` 里；整卡 aria-label 留在 `<article>` 上，e2e 与
+ * 读屏读到的仍是同一段完整读数。缺省时渲染静态 `<article>`，去掉 hover / 指针 /
+ * 焦点语义——不能造一个点了没反应的按钮（评审 P1-4）。
  *
  * 卡内不再套一层有底色的卡片：Panel 体里只有网格 gap 这一层语言（见
  * MilestonesPanel 的同款裁决），每格用一条上发丝线与上一行分开。
@@ -445,7 +447,7 @@ export function ProjectCardsPanel({
   inputs: readonly UsageSessionInput[];
   days: number;
   limit?: number;
-  /** 后续版本的项目筛选入口；本轮缺省即「暂不可去」。 */
+  /** 打开项目详情的回调；缺省时卡片退成静态 `<article>`（不可点）。 */
   onOpenProject?: (label: string) => void;
   /** 挂载时刻的固定时钟（测试注入；缺省取挂载那一刻）。 */
   now?: number;
@@ -577,14 +579,16 @@ export function ProjectCardsPanel({
                 key={card.label}
                 className={styles.card}
                 data-probe="card-item"
+                data-project-label={card.label}
                 data-interactive="true"
+                aria-label={ariaLabel}
               >
                 <button
                   type="button"
                   className={styles.cardButton}
                   data-interactive="true"
-                  title="项目筛选视图将在后续版本提供"
-                  aria-label={ariaLabel}
+                  title="查看项目详情"
+                  aria-label={`查看项目详情：${card.displayName}`}
                   onClick={() => onOpenProject(card.label)}
                 >
                   {body}
@@ -598,6 +602,7 @@ export function ProjectCardsPanel({
                 key={card.label}
                 className={styles.card}
                 data-probe="card-item"
+                data-project-label={card.label}
                 data-interactive="false"
                 aria-label={ariaLabel}
               >

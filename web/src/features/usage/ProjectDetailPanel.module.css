@@ -1,0 +1,684 @@
+/* 项目详情面板（Issue #573）。
+   颜色、间距、字号全部走 tokens.css：数据图形只用 --chart-*；未定价用 --warning
+   （不着红）；超预算用文字 + 斜线贯穿；无硬编码颜色。面板是文档流内的行内区域，
+   不用 position: fixed（WKWebView 的 PDF 导出不画 fixed）。 */
+
+.panel {
+  container-type: inline-size;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+}
+
+.panel:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.header {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.heading {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.title {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  line-height: var(--lh-base);
+  overflow-wrap: anywhere;
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.closeButton {
+  min-height: var(--control-h-sm);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.body {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+/* ---- KPI 行：六个小读数瓦片，auto-fit 在 960 + 130% 下自动折行 ---- */
+
+.kpiGrid {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.kpiTile {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--sp-05);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+}
+
+.kpiLabel {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.kpiValue {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-05) var(--sp-1);
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  line-height: var(--lh-lg);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.kpiNote {
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.unpriced {
+  color: var(--warning);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---- 分区网格：宽屏两列（模型 / 预算并排），窄容器塌成单列 ---- */
+
+.sections {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3) var(--sp-4);
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+@container (max-width: 960px) {
+  .kpiGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wide {
+    grid-column: auto;
+  }
+}
+
+@container (max-width: 560px) {
+  .kpiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.section {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+
+.sectionHead {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.sectionTitle {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+}
+
+.sectionScope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.sectionEmpty,
+.sectionNote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* ---- 每日趋势：SVG 柱（0 值短桩）+ 峰值 / 合计 / 起止日期 ---- */
+
+.trendMeta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.trendSvg {
+  display: block;
+  width: 100%;
+  height: 120px;
+}
+
+.trendBaseline {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.trendBar {
+  fill: var(--chart-1-soft);
+  stroke: var(--chart-1);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.trendBarZero {
+  fill: var(--text-tertiary);
+}
+
+.trendAxis {
+  display: flex;
+  min-width: 0;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 模型构成：共用刻度占比条 ---- */
+
+.modelList {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-2);
+  list-style: none;
+}
+
+.modelRow {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.modelHead {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.modelName {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+  overflow-wrap: anywhere;
+}
+
+.modelTokens {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.modelCost {
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.modelHead .unpriced {
+  margin-left: auto;
+}
+
+.shareRow {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.shareTrack {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.shareFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-xs);
+  background: var(--chart-1);
+}
+
+.modelShare {
+  flex: none;
+  min-width: 3.5em;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- 预算：与项目卡片同一套文案 helper 与视觉语言 ---- */
+
+.budget {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.budgetHead {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetLabel {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.budgetAmounts {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.budgetBar {
+  position: relative;
+  overflow: hidden;
+  height: 6px;
+  border-radius: var(--r-xs);
+  background: var(--bg-active);
+}
+
+.budgetFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--r-xs);
+  background: var(--accent);
+}
+
+/* 超预算：斜线贯穿进度条（不是红条）。 */
+.budgetStrike {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 4px,
+    var(--text) 4px 5px
+  );
+  pointer-events: none;
+}
+
+.budgetFoot {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.budgetPct {
+  color: var(--text-secondary);
+}
+
+.budgetOver {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.budgetNote {
+  color: var(--text-tertiary);
+}
+
+.budgetNone {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.budgetNoneLabel {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.historyList {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-15);
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.historyRow {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0 var(--sp-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.historyMonth {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.historyBody {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--sp-1);
+}
+
+.historyAmounts {
+  color: var(--text-secondary);
+}
+
+.historyDetail {
+  color: var(--text-tertiary);
+}
+
+.historyOver {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.historyStrike {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    var(--text) 5px 6px
+  );
+  opacity: 0.25;
+  pointer-events: none;
+}
+
+/* ---- 近期会话：来源徽章 + 标题 / 项目名 + 读数；Claude 行可点 ---- */
+
+.sessionList {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: var(--sp-1);
+  list-style: none;
+}
+
+.sessionItem {
+  min-width: 0;
+}
+
+.sessionRowButton,
+.sessionRowStatic {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  text-align: left;
+}
+
+.sessionRowButton {
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-out);
+}
+
+.sessionRowButton:hover {
+  background: var(--bg-hover);
+}
+
+.sessionRowButton:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-inset);
+}
+
+.sourceBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--lh-xs);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.sourceBadge[data-source="claude"] {
+  border-color: var(--chart-1);
+  background: var(--chart-1-soft);
+  color: var(--text);
+}
+
+.sourceBadge[data-source="codex"] {
+  border-color: var(--chart-2);
+  background: var(--chart-2-soft);
+  color: var(--text);
+}
+
+.sessionIdentity {
+  display: flex;
+  flex: 1 1 160px;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--sp-05);
+}
+
+.sessionTitle {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+  overflow-wrap: anywhere;
+}
+
+.sessionProject {
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  overflow-wrap: anywhere;
+}
+
+.sessionMetrics {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.metric {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--sp-05);
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.metricLabel {
+  color: var(--text-tertiary);
+}
+
+.metricValue {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.remainder {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* ---- 标签概览 ---- */
+
+.tagsSummary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.tagList {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tagChip {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-05) var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-inset);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.tagName {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tagCount {
+  flex: none;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}

@@ -1,5 +1,6 @@
-import { test, expect, roundEERecords, roundEEScenario } from "./fixtures";
+import { test, expect, roundEEScenario } from "./fixtures";
 import type { Page } from "@playwright/test";
+import { formatModelId, formatTokenCount } from "../src/lib/format";
 
 /**
  * Round EE（第三批十功能）端到端验收。
@@ -9,28 +10,6 @@ import type { Page } from "@playwright/test";
  * 会话（上下文 20k→100k，合计 302,500 token）。断言里的数值都是从这些记录手算的，
  * **不从界面读回来当期望值**。
  */
-
-/**
- * 最贵一周的 token 总量：按本地周一 00:00 分桶，从夹具记录现算。
- * 写死 332,600 会随「now」跨周漂移（实测到 11 月后变成 362,500）。
- */
-function eeCostliestWeekTotal(): number {
-  const weeks = new Map<number, number>();
-  for (const record of roundEERecords()) {
-    const usage = (record.message as { usage?: Record<string, number> } | undefined)?.usage;
-    if (!usage) continue;
-    const day = new Date(String(record.timestamp));
-    const start = new Date(day.getFullYear(), day.getMonth(), day.getDate());
-    start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-    const total =
-      (usage.input_tokens ?? 0) +
-      (usage.output_tokens ?? 0) +
-      (usage.cache_creation_input_tokens ?? 0) +
-      (usage.cache_read_input_tokens ?? 0);
-    weeks.set(start.getTime(), (weeks.get(start.getTime()) ?? 0) + total);
-  }
-  return Math.max(...weeks.values());
-}
 
 test.use({ scenario: roundEEScenario() });
 
@@ -221,7 +200,9 @@ type AnnualFixtureRecord = {
   timestamp?: string;
   isSidechain?: boolean;
   isMeta?: boolean;
+  compactSummary?: boolean;
   message?: {
+    model?: string;
     usage?: {
       input_tokens?: number;
       output_tokens?: number;
@@ -255,12 +236,42 @@ function dayMonthLabel(ts: number): string {
   return `${day.getMonth() + 1}/${day.getDate()}`;
 }
 
-function annualLabels(): {
+type AnnualExpectations = {
   year: number;
-  topMonthLabel: string;
-  costliestWeekLabel: string;
+  totalTokens: number;
+  totalTokensText: string;
+  totalMessages: number;
+  activeDays: number;
+  firstDayIso: string;
+  lastDayIso: string;
+  dataStartsMidYear: boolean;
+  topMonth: { month: number; tokensText: string; shareText: string } | null;
+  topModel: { label: string; tokensText: string; shareText: string } | null;
   longestStreakDays: number;
-} {
+  costliestWeek: { label: string; tokensText: string } | null;
+  peakDay: { date: string } | null;
+};
+
+function isoDayOf(ts: number): string {
+  const date = new Date(ts);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
+}
+
+function annualShareText(tokens: number, total: number): string {
+  if (!Number.isFinite(total) || total <= 0) return "占全年 —";
+  return `占全年 ${((tokens / total) * 100).toFixed(1)}%`;
+}
+
+/**
+ * 年报全部读数从夹具独立现算（口径照 `annualReportOf`：最新记录本地年、
+ * 消息数只算 user / assistant 非压缩摘要、月 / 周 / 模型 / 日并列取更早或
+ * 字典序、连击按本地自然日逐日判）。不写死数字：跨年（1 月 1 日）运行时
+ * 夹具横跨两年，目标年只剩当天记录，标题与各项读数都随之改变
+ * （2027-01-01 CI 实测）。
+ */
+function annualLabels(): AnnualExpectations {
   const records: AnnualFixtureRecord[] = [];
   for (const [path, content] of Object.entries(roundEEScenario().files)) {
     if (!path.endsWith(".jsonl")) continue;
@@ -280,12 +291,22 @@ function annualLabels(): {
   const inYear = usable.filter(
     (record) => new Date(record.timestamp!).getFullYear() === year
   );
+  const byDay = new Map<number, number>();
   const byMonth = new Map<number, number>();
   const byWeek = new Map<number, number>();
-  const days = new Set<number>();
+  const byModel = new Map<string, number>();
+  let totalTokens = 0;
+  let totalMessages = 0;
   for (const record of inYear) {
     const at = Date.parse(record.timestamp!);
-    days.add(startOfLocalDay(at));
+    const day = startOfLocalDay(at);
+    if (!byDay.has(day)) byDay.set(day, 0);
+    if (
+      (record.type === "user" || record.type === "assistant") &&
+      record.compactSummary !== true
+    ) {
+      totalMessages += 1;
+    }
     const usage = record.message?.usage;
     if (!usage) continue;
     const tokens =
@@ -293,33 +314,55 @@ function annualLabels(): {
       (usage.output_tokens ?? 0) +
       (usage.cache_creation_input_tokens ?? 0) +
       (usage.cache_read_input_tokens ?? 0);
-    if (tokens <= 0) continue;
+    totalTokens += tokens;
+    byDay.set(day, (byDay.get(day) ?? 0) + tokens);
     const month = new Date(at).getMonth() + 1;
     byMonth.set(month, (byMonth.get(month) ?? 0) + tokens);
     const week = startOfLocalWeek(at);
     byWeek.set(week, (byWeek.get(week) ?? 0) + tokens);
+    const model = record.message?.model ?? "未知模型";
+    byModel.set(model, (byModel.get(model) ?? 0) + tokens);
   }
-  let topMonth: [number, number] | null = null;
-  for (const entry of byMonth) {
+  let topMonth: { month: number; tokens: number } | null = null;
+  for (const [month, tokens] of byMonth) {
     if (
       topMonth === null ||
-      entry[1] > topMonth[1] ||
-      (entry[1] === topMonth[1] && entry[0] < topMonth[0])
+      tokens > topMonth.tokens ||
+      (tokens === topMonth.tokens && month < topMonth.month)
     ) {
-      topMonth = entry;
+      topMonth = { month, tokens };
     }
   }
-  let topWeek: [number, number] | null = null;
-  for (const entry of byWeek) {
+  let topWeekStart: number | null = null;
+  let topWeekTokens = 0;
+  for (const [weekStart, tokens] of byWeek) {
     if (
-      topWeek === null ||
-      entry[1] > topWeek[1] ||
-      (entry[1] === topWeek[1] && entry[0] < topWeek[0])
+      tokens > topWeekTokens ||
+      (tokens === topWeekTokens && topWeekStart !== null && weekStart < topWeekStart)
     ) {
-      topWeek = entry;
+      topWeekStart = weekStart;
+      topWeekTokens = tokens;
     }
   }
-  const sortedDays = [...days].sort((left, right) => left - right);
+  let topModel: { model: string; tokens: number } | null = null;
+  for (const [model, tokens] of byModel) {
+    if (
+      topModel === null ||
+      tokens > topModel.tokens ||
+      (tokens === topModel.tokens && model.localeCompare(topModel.model) < 0)
+    ) {
+      topModel = { model, tokens };
+    }
+  }
+  const sortedDays = [...byDay.keys()].sort((left, right) => left - right);
+  const firstDayStart = sortedDays[0];
+  let peakDay: { date: string; tokens: number } | null = null;
+  for (const day of sortedDays) {
+    const tokens = byDay.get(day) ?? 0;
+    if (peakDay === null || tokens > peakDay.tokens) {
+      peakDay = { date: dayMonthLabel(day), tokens };
+    }
+  }
   let longestStreakDays = 0;
   let run = 0;
   let previous: number | null = null;
@@ -328,11 +371,38 @@ function annualLabels(): {
     previous = day;
     longestStreakDays = Math.max(longestStreakDays, run);
   }
+  const januaryFirst = new Date(year, 0, 1).getTime();
   return {
     year,
-    topMonthLabel: topMonth === null ? "" : `${topMonth[0]} 月`,
-    costliestWeekLabel: topWeek === null ? "" : dayMonthLabel(topWeek[0]),
-    longestStreakDays
+    totalTokens,
+    totalTokensText: totalTokens.toLocaleString("en-US"),
+    totalMessages,
+    activeDays: sortedDays.length,
+    firstDayIso: isoDayOf(firstDayStart),
+    lastDayIso: isoDayOf(sortedDays[sortedDays.length - 1]),
+    dataStartsMidYear: firstDayStart > januaryFirst,
+    topMonth:
+      topMonth && topMonth.tokens > 0
+        ? {
+            month: topMonth.month,
+            tokensText: formatTokenCount(topMonth.tokens),
+            shareText: annualShareText(topMonth.tokens, totalTokens)
+          }
+        : null,
+    topModel:
+      topModel && topModel.tokens > 0
+        ? {
+            label: formatModelId(topModel.model),
+            tokensText: formatTokenCount(topModel.tokens),
+            shareText: annualShareText(topModel.tokens, totalTokens)
+          }
+        : null,
+    longestStreakDays,
+    costliestWeek:
+      topWeekStart !== null && topWeekTokens > 0
+        ? { label: dayMonthLabel(topWeekStart), tokensText: formatTokenCount(topWeekTokens) }
+        : null,
+    peakDay: peakDay && peakDay.tokens > 0 ? { date: peakDay.date } : null
   };
 }
 
@@ -361,38 +431,74 @@ test.describe("Round EE · 年报", () => {
       `第 ${labels.year} 年最贵的一周`
     ]);
 
-    // 夹具相对 `Date.now()` 生成，起点日期与天数**不能写死**（2026-10-29 的
-    // CI 就是因为写死 10-09/18 天而红）。年报吃整个扫描窗口（默认场景 + 本夹具），
-    // 天数会随两者重叠略有出入，所以只断言格式、起点落在夹具窗口内、天数在合理范围。
-    const heading = report.getByRole("heading", {
-      name: /^数据从 \d{4}-\d{2}-\d{2} 开始（已记录 \d+ 天）$/
-    });
-    await expect(heading).toBeVisible();
-    const match = (await heading.innerText()).match(
-      /^数据从 (\d{4})-(\d{2})-(\d{2}) 开始（已记录 (\d+) 天）$/
+    // 夹具相对 `Date.now()` 生成，起点日期、天数与各项读数都**不能写死**
+    // （2026-10-29 写死 10-09/18 天红过一次；2027-01-01 跨年又让标题与读数
+    // 整体换年）。所有期望值来自 annualLabels() 对夹具的独立现算。
+    if (labels.dataStartsMidYear) {
+      const heading = report.getByRole("heading", {
+        name: `数据从 ${labels.firstDayIso} 开始（已记录 ${labels.activeDays} 天）`
+      });
+      await expect(heading).toBeVisible();
+      const start = new Date(
+        Number(labels.firstDayIso.slice(0, 4)),
+        Number(labels.firstDayIso.slice(5, 7)) - 1,
+        Number(labels.firstDayIso.slice(8, 10))
+      );
+      const now = new Date();
+      const earliest = new Date(now);
+      earliest.setDate(earliest.getDate() - 19);
+      earliest.setHours(0, 0, 0, 0);
+      expect(start.getTime()).toBeGreaterThanOrEqual(earliest.getTime());
+      expect(start.getTime()).toBeLessThanOrEqual(now.getTime());
+      expect(labels.activeDays).toBeGreaterThanOrEqual(18);
+      expect(labels.activeDays).toBeLessThanOrEqual(20);
+    } else {
+      // 数据从当年 1 月 1 日开始（含跨年首日运行）：没有「年中起点」可言，
+      // 标题就是年份本身。
+      await expect(
+        report.getByRole("heading", { name: `${labels.year} 年报` })
+      ).toBeVisible();
+      expect(labels.firstDayIso).toBe(`${labels.year}-01-01`);
+    }
+
+    const region = (name: string) =>
+      report.getByRole("region", { name: `第 ${labels.year} 年${name}` });
+
+    // 卡 1：总量、起止与活跃天数。
+    const headline = region("总量");
+    await expect(headline).toContainText(labels.totalTokensText);
+    await expect(headline).toContainText(
+      `${labels.firstDayIso} → ${labels.lastDayIso}`
     );
-    expect(match).not.toBeNull();
-    const [, year, month, day, activeDays] = match!;
-    const start = new Date(Number(year), Number(month) - 1, Number(day));
-    const now = new Date();
-    const earliest = new Date(now);
-    earliest.setDate(earliest.getDate() - 19);
-    earliest.setHours(0, 0, 0, 0);
-    expect(start.getTime()).toBeGreaterThanOrEqual(earliest.getTime());
-    expect(start.getTime()).toBeLessThanOrEqual(now.getTime());
-    expect(Number(activeDays)).toBeGreaterThanOrEqual(18);
-    expect(Number(activeDays)).toBeLessThanOrEqual(20);
-    await expect(report).toContainText("522,500");
-    await expect(report).toContainText("44");
-    await expect(report).toContainText(labels.topMonthLabel);
-    // 月份占比随夹具窗口跨月而变（实测 10/11 两月时约 57.9%），只断格式。
-    await expect(report).toContainText(/占全年 \d+\.\d%/);
-    await expect(report).toContainText("Sonnet 4.5");
-    await expect(report).toContainText("322,300");
-    await expect(report).toContainText("61.7%");
-    await expect(report).toContainText(`${labels.longestStreakDays}天`);
-    await expect(report).toContainText(eeCostliestWeekTotal().toLocaleString("en-US"));
-    await expect(report).toContainText(`${labels.costliestWeekLabel} 起的一周`);
+    await expect(headline).toContainText(`${labels.activeDays} 天`);
+
+    // 卡 2：消息数。
+    await expect(region("消息数")).toContainText(
+      labels.totalMessages.toLocaleString("en-US")
+    );
+
+    // 卡 3 / 卡 4：最活跃月份与主力模型（含占比）。
+    expect(labels.topMonth).not.toBeNull();
+    await expect(region("最活跃的月份")).toContainText(`${labels.topMonth!.month} 月`);
+    await expect(region("最活跃的月份")).toContainText(labels.topMonth!.tokensText);
+    await expect(region("最活跃的月份")).toContainText(labels.topMonth!.shareText);
+    expect(labels.topModel).not.toBeNull();
+    await expect(region("主力模型")).toContainText(labels.topModel!.label);
+    await expect(region("主力模型")).toContainText(labels.topModel!.tokensText);
+    await expect(region("主力模型")).toContainText(labels.topModel!.shareText);
+
+    // 卡 5：最长连击。
+    await expect(region("最长连击")).toContainText(`${labels.longestStreakDays}天`);
+
+    // 卡 6：最贵的一周（按 token 排名）与单日峰值脚注。
+    expect(labels.costliestWeek).not.toBeNull();
+    await expect(region("最贵的一周")).toContainText(labels.costliestWeek!.tokensText);
+    await expect(region("最贵的一周")).toContainText(
+      `${labels.costliestWeek!.label} 起的一周`
+    );
+    if (labels.peakDay) {
+      await expect(region("最贵的一周")).toContainText(`单日峰值 ${labels.peakDay.date}`);
+    }
 
     await expect(page.getByText(/全部 \d+ 个已扫描会话纳入年度统计/)).toBeVisible();
     await expect(page.getByRole("tablist", { name: "时间范围" })).toHaveCount(0);
