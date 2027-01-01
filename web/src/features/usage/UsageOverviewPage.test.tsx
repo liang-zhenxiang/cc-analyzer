@@ -8,6 +8,10 @@ import { BridgesProvider } from "../../api/bridges";
 import type { Bridges } from "../../api/types";
 import { NotificationProvider } from "../../app/NotificationProvider";
 import type { SessionMeta } from "../sessions/metadataCache";
+import {
+  resetSessionNotesForTest,
+  setSessionNote
+} from "../sessions/sessionNotes";
 import { setSubscription } from "../settings/subscription";
 import { UsageOverviewPage, type UsageView } from "./UsageOverviewPage";
 import { getAlertInbox, resetAlertInboxForTest } from "./alertInbox";
@@ -319,6 +323,7 @@ afterEach(() => {
   resetLimitAlertDeliveryForTest();
   resetMonthlyBudgetAlertsForTest();
   resetCostAnomalyAlertsForTest();
+  resetSessionNotesForTest();
   window.localStorage.clear();
   // 模块级视角缓存必须一起清：只清 localStorage 会让下一个用例继续
   // 读到上一个用例激活的视角，页面看起来「少了几个板块」。
@@ -2260,5 +2265,153 @@ describe("UsageOverviewPage · 保存的视角（Issue #481）", () => {
       });
     },
     15_000
+  );
+});
+
+/**
+ * 项目详情（Issue #573）：点项目卡 → 板块内展开详情 → 点会话回调 →
+ * 关闭 / Esc 收起并还焦点；切换区间后项目不在窗口内时如实显示空态。
+ */
+describe("UsageOverviewPage 项目详情（Issue #573）", () => {
+  function detailSession(id: string, timestamp: number, cwd: string, prompt: string): string {
+    return (
+      [
+        JSON.stringify({
+          type: "user",
+          sessionId: id,
+          cwd,
+          timestamp: new Date(timestamp).toISOString(),
+          uuid: `${id}-u`,
+          message: { role: "user", content: prompt }
+        }),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: id,
+          cwd,
+          timestamp: new Date(timestamp + 5_000).toISOString(),
+          uuid: `${id}-a`,
+          parentUuid: `${id}-u`,
+          message: {
+            id: `msg-${id}`,
+            role: "assistant",
+            model: "claude-sonnet-4-5-20250929",
+            content: [{ type: "text", text: "ok" }],
+            usage: {
+              input_tokens: 1_000_000,
+              output_tokens: 0,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0
+            }
+          }
+        })
+      ].join("\n") + "\n"
+    );
+  }
+
+  function projectFiles(): Record<string, string> {
+    const now = Date.now();
+    return {
+      [`${PROJECTS_ROOT}/-repo-alpha/alpha-1.jsonl`]: detailSession(
+        "alpha-1",
+        now - 6 * 3_600_000,
+        "/repo/alpha",
+        "排查导出问题"
+      ),
+      [`${PROJECTS_ROOT}/-repo-gamma/gamma-1.jsonl`]: detailSession(
+        "gamma-1",
+        now - 10 * 86_400_000,
+        "/repo/gamma",
+        "十天前的会话"
+      )
+    };
+  }
+
+  it(
+    "点项目卡打开详情；会话行回调 onOpenSession；关闭 / Esc 收起并还焦点",
+    async () => {
+      const user = userEvent.setup();
+      const bridges = createUsageBridges(projectFiles());
+      const onOpenSession = vi.fn();
+      setSessionNote(`${PROJECTS_ROOT}/-repo-alpha/alpha-1.jsonl`, {
+        note: "排查导出",
+        tags: ["回归", "重要"]
+      });
+      renderPage(bridges, { onOpenSession });
+
+      const trigger = await screen.findByRole(
+        "button",
+        { name: "查看项目详情：alpha" },
+        { timeout: 15_000 }
+      );
+      // 未打开时详情面板不挂载（收起零高度）。
+      expect(screen.queryByRole("region", { name: /^项目详情 · / })).toBeNull();
+
+      await user.click(trigger);
+      const region = await screen.findByRole("region", { name: "项目详情 · alpha" });
+      expect(within(region).getByText("近 30 天 · 项目详情")).toBeInTheDocument();
+      const tokensTile = region.querySelector('[data-kpi="tokens"]') as HTMLElement;
+      expect(within(tokensTile).getByText("1.0M")).toBeInTheDocument();
+      const costTile = region.querySelector('[data-kpi="cost"]') as HTMLElement;
+      expect(within(costTile).getByText("$3.00")).toBeInTheDocument();
+      expect(within(region).getByText("Sonnet 4.5")).toBeInTheDocument();
+      expect(within(region).getByText("回归")).toBeInTheDocument();
+      expect(within(region).getByText("重要")).toBeInTheDocument();
+      // 面板 DOM 不含路径 / 编码目录名。
+      expect(region.innerHTML).not.toContain("/repo/alpha");
+      expect(region.innerHTML).not.toContain("-repo-alpha");
+      expect(region.innerHTML).not.toContain(".jsonl");
+      // 打开后焦点在面板本体。
+      expect(document.activeElement).toBe(region);
+
+      const sessionRow = within(region).getByRole("button", {
+        name: /^打开会话：排查导出问题/
+      });
+      await user.click(sessionRow);
+      expect(onOpenSession).toHaveBeenCalledTimes(1);
+      expect(onOpenSession.mock.calls[0][0]).toMatchObject({
+        path: `${PROJECTS_ROOT}/-repo-alpha/alpha-1.jsonl`
+      });
+
+      // 收起按钮：面板离场，焦点还给触发卡片按钮。
+      await user.click(within(region).getByRole("button", { name: "收起项目详情" }));
+      expect(screen.queryByRole("region", { name: /^项目详情 · / })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+
+      // 再次打开后按 Esc：同样收起并还焦点。
+      await user.click(trigger);
+      const reopened = await screen.findByRole("region", { name: "项目详情 · alpha" });
+      expect(reopened).toBeInTheDocument();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("region", { name: /^项目详情 · / })).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    },
+    20_000
+  );
+
+  it(
+    "切换时间范围后项目不在窗口内：详情保留并如实显示空态，切回恢复",
+    async () => {
+      const user = userEvent.setup();
+      const bridges = createUsageBridges(projectFiles());
+      renderPage(bridges);
+
+      const trigger = await screen.findByRole(
+        "button",
+        { name: "查看项目详情：gamma" },
+        { timeout: 15_000 }
+      );
+      await user.click(trigger);
+      const region = await screen.findByRole("region", { name: "项目详情 · gamma" });
+      expect(within(region).getByText("十天前的会话")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("tab", { name: "近 7 天" }));
+      expect(
+        await within(region).findByText("近 7 天里没有该项目的数据。")
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole("tab", { name: "近 30 天" }));
+      expect(await within(region).findByText("十天前的会话")).toBeInTheDocument();
+    },
+    20_000
   );
 });

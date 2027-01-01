@@ -133,6 +133,7 @@ import { SessionGanttPanel } from "./SessionGanttPanel";
 import { PosterPanel } from "./PosterPanel";
 import { ProjectArenaPanel } from "./ProjectArenaPanel";
 import { ProjectCardsPanel } from "./ProjectCardsPanel";
+import { ProjectDetailPanel } from "./ProjectDetailPanel";
 import { TagCenterPanel } from "./TagCenterPanel";
 import { Skeleton } from "../../components/Skeleton";
 import { LensSlot } from "./LensSlot";
@@ -459,6 +460,9 @@ export function UsageOverviewPage({
   // 不会漏画 `position: fixed` 之外的普通块。
   const [codexSessionsOpen, setCodexSessionsOpen] = useState(false);
   const codexSessionsEntryRef = useRef<HTMLButtonElement>(null);
+  // 项目详情（Issue #573）：点项目卡后在「项目卡片」板块内展开；null = 收起。
+  // 面板只在打开时挂载（收起零高度），切换区间后若项目不在窗口内则显示如实空态。
+  const [detailProject, setDetailProject] = useState<string | null>(null);
   // 全局搜索 → Codex 会话展开（Issue #555）：页面先消费外部请求，再把
   // `path` 转成面板的 `openRequest`，面板消费后回调收口。
   const [codexPanelRequest, setCodexPanelRequest] = useState<{
@@ -1111,6 +1115,21 @@ export function UsageOverviewPage({
   function openSessionByPath(path: string) {
     const session = sessionsByPath.get(path);
     if (session && onOpenSession) onOpenSession(session);
+  }
+
+  /**
+   * 收起项目详情并把焦点还给触发它的卡片按钮（Issue #573）。卡片一直挂载着，
+   * 同步归还即可；若项目在所选区间内已不在场（卡片消失），不强行聚焦。
+   */
+  function closeProjectDetail() {
+    const current = detailProject;
+    if (current !== null) {
+      const card = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-probe="card-item"]')
+      ).find((element) => element.dataset.projectLabel === current);
+      card?.querySelector<HTMLElement>("button")?.focus();
+    }
+    setDetailProject(null);
   }
 
   /**
@@ -2064,7 +2083,23 @@ export function UsageOverviewPage({
                 整行插在分布与日历之间——「先看分布、再挑一个项目看细读数」。 */}
             <LensSlot id="project-cards" visible={lensVisible}>
               <div className={styles.compactionRow}>
-                <ProjectCardsPanel inputs={inputs} days={days} />
+                <div className={styles.projectCardsStack}>
+                  <ProjectCardsPanel
+                    inputs={inputs}
+                    days={days}
+                    onOpenProject={(label) => setDetailProject(label)}
+                  />
+                  {detailProject !== null ? (
+                    <ProjectDetailPanel
+                      label={detailProject}
+                      inputs={inputs}
+                      days={days}
+                      now={readouts.now}
+                      onClose={closeProjectDetail}
+                      onOpenSession={onOpenSession}
+                    />
+                  ) : null}
+                </div>
               </div>
             </LensSlot>
 

@@ -84,8 +84,8 @@ function inputs(): UsageSessionInput[] {
   ];
 }
 
-/** 卡可能是 `<button>`（传了 onOpenProject）或静态 `<article>`；两种容器
-    都带同一份 aria-label，按它取卡，不把角色写死。 */
+/** 卡容器始终是 `<article>`（传了 onOpenProject 时内部正文按钮可点，预算控件是
+    兄弟节点）；整卡 aria-label 在 `<article>` 上，按它取卡，不把角色写死。 */
 function cardOf(name: string): HTMLElement {
   return screen.getByLabelText(new RegExp(`^${name}：`));
 }
@@ -147,7 +147,7 @@ describe("ProjectCardsPanel", () => {
   it("renders static containers instead of dead buttons when no opener is provided", () => {
     render(<ProjectCardsPanel inputs={inputs()} days={30} now={NOW} />);
 
-    // 唯一调用方没有传 onOpenProject：卡片不能以按钮语义出现，
+    // 未传 onOpenProject：卡片不能以按钮语义出现，
     // 否则用户会点一次「什么都没发生」（评审 P1-4）。
     expect(screen.queryByRole("button", { name: /^alpha：/ })).toBeNull();
     const alpha = cardOf("alpha");
@@ -158,7 +158,7 @@ describe("ProjectCardsPanel", () => {
     expect(alpha.querySelector("polyline")).not.toBeNull();
   });
 
-  it("calls back with the encoded label and explains that the view does not exist yet", async () => {
+  it("calls back with the encoded label from a real details button (no nested buttons)", async () => {
     const user = userEvent.setup();
     const onOpenProject = vi.fn();
     render(
@@ -170,11 +170,43 @@ describe("ProjectCardsPanel", () => {
       />
     );
     const alpha = cardOf("alpha");
-    expect(alpha.tagName).toBe("BUTTON");
+    // 外层仍是 article：卡内预算控件必须是正文按钮的兄弟节点，不能嵌进 button。
+    expect(alpha.tagName).toBe("ARTICLE");
     expect(alpha).toHaveAttribute("data-interactive", "true");
-    expect(alpha).toHaveAttribute("title", "项目筛选视图将在后续版本提供");
-    await user.click(alpha);
+    expect(alpha).toHaveAttribute("data-project-label", ALPHA);
+    // e2e 与读屏依赖的整卡 aria-label 仍在 article 上。
+    expect(alpha.getAttribute("aria-label")).toMatch(/^alpha：/);
+
+    const trigger = within(alpha).getByRole("button", {
+      name: "查看项目详情：alpha"
+    });
+    expect(trigger).toHaveAttribute("title", "查看项目详情");
+    expect(trigger.querySelector("button, input")).toBeNull();
+
+    await user.click(trigger);
     expect(onOpenProject).toHaveBeenCalledWith(ALPHA);
+  });
+
+  it("budget controls are not swallowed by the card opener", async () => {
+    const user = userEvent.setup();
+    const onOpenProject = vi.fn();
+    render(
+      <ProjectCardsPanel
+        inputs={inputs()}
+        days={30}
+        onOpenProject={onOpenProject}
+        now={NOW}
+      />
+    );
+    const alpha = within(cardOf("alpha"));
+    await user.click(alpha.getByRole("button", { name: "设预算" }));
+    expect(onOpenProject).not.toHaveBeenCalled();
+
+    const input = alpha.getByLabelText(/月度预算（USD）/);
+    await user.type(input, "5");
+    await user.keyboard("{Enter}");
+    expect(onOpenProject).not.toHaveBeenCalled();
+    expect(alpha.getByText("$4.50 / $5.00")).toBeInTheDocument();
   });
 
   it("limits the number of cards", () => {

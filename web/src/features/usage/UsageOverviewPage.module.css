@@ -376,6 +376,14 @@
   grid-column: 1 / -1;
 }
 
+/* 项目卡片与（打开时的）项目详情面板纵向堆叠：详情挂在同一板块内、卡片之后，
+   收起时不占任何高度（Issue #573）。 */
+.projectCardsStack {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-3);
+}
+
 /* 模型名与数值靠这份清单可读；色块索引与 StackedBar 一致。
    两列排，六项也只占三行——它是网格里最高的那块，压缩它就够首屏了。 */
 .modelLegend {
