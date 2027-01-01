@@ -99,6 +99,17 @@ const ggMonthCount =
   (ggNow.getMonth() - ggFirstMonth.getMonth()) +
   1;
 
+/**
+ * G4：年报逐月卡只展示**最新记录所在年份**的月份（`buildMonthlyReport(...)
+ * .months.filter(m => m.year === report.year)`）。夹具在跨年时（例如 1 月 1 日
+ * 运行：Q1 退到去年、本月记录在今年）会横跨两个年份，此时当前年的月数从 1 月
+ * 算到当前月，而不是 `ggMonthCount` 的全跨度。
+ */
+const annualMonthCount =
+  ggFirstMonth.getFullYear() === ggNow.getFullYear()
+    ? ggMonthCount
+    : ggNow.getMonth() + 1;
+
 /** G4：当前月的 token 合计（usage 四计数之和，含工具调用记录）。 */
 function usageTokensOf(record: GgFixtureRecord): number {
   const usage = record.message?.usage;
@@ -286,7 +297,7 @@ test.describe("Round GG 十功能", () => {
     await openUsage(page);
     await page.getByRole("tab", { name: "年报" }).click();
     const months = page.locator("[data-probe='annual-months'] button");
-    await expect(months).toHaveCount(ggMonthCount);
+    await expect(months).toHaveCount(annualMonthCount);
     await expect(months.last()).toHaveAttribute("aria-label", currentMonthLabel);
     await months.last().click();
     await expect(page.getByRole("tab", { name: "用量", exact: true })).toHaveAttribute(
