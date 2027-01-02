@@ -5911,6 +5911,140 @@ export function setupTaxScenario(overrides: Partial<MockScenario> = {}): MockSce
   return { ...defaultScenario(overrides), files };
 }
 
+/* ──────────────────────────────────────────────────────────────────────────
+ * 模型成本构成趋势（Issue #575）场景
+ *
+ * 时间戳锚定本地自然日（`daysAgo`），不写死绝对日期：今天可能是任意一天，
+ * 含跨月 / 跨年。账目按定价快照的 input 单价可逐字复算：
+ *   - 今天：opus 1M input（$15）+ sonnet 1M input（$3）= $18；
+ *   - 昨天：sonnet 2M input（$6）+ gpt-5 1M input（未定价）= $6 + 1M 未定价 token；
+ *   - 前天：haiku 1M input（$1）+ sonnet 1M input（$3）= $4；
+ *   - 窗口合计 $28：opus $15（53.6%）> sonnet $12（42.9%）> haiku $1（3.6%）。
+ * 只装本场景的会话文件（emptyScenario 打底），避免默认夹具的旧记录落进窗口。
+ * ────────────────────────────────────────────────────────────────────────── */
+
+const MODEL_TREND_SONNET = "claude-sonnet-4-5-20250929";
+const MODEL_TREND_OPUS = "claude-opus-4-1-20250805";
+const MODEL_TREND_HAIKU = "claude-haiku-4-5-20251001";
+const MODEL_TREND_UNPRICED = "gpt-5";
+
+/** 一段会话的 JSONL：一条 user（定标题）+ 若干带 usage 的 assistant。 */
+function modelTrendSessionLines(
+  sessionId: string,
+  cwd: string,
+  records: Array<{ at: number; model: string; input: number }>
+): string {
+  const base = { sessionId, cwd, gitBranch: "main", version: "2.1.0" };
+  const lines: string[] = [
+    JSON.stringify({
+      ...base,
+      type: "user",
+      timestamp: new Date(records[0]!.at - 60_000).toISOString(),
+      uuid: `${sessionId}-u`,
+      parentUuid: null,
+      isSidechain: false,
+      message: { role: "user", content: `模型成本趋势夹具 ${sessionId}` }
+    })
+  ];
+  records.forEach((entry, index) => {
+    lines.push(
+      JSON.stringify({
+        ...base,
+        type: "assistant",
+        timestamp: new Date(entry.at).toISOString(),
+        uuid: `${sessionId}-a${index}`,
+        parentUuid: index === 0 ? `${sessionId}-u` : `${sessionId}-a${index - 1}`,
+        isSidechain: false,
+        message: {
+          id: `${sessionId}-msg-${index}`,
+          role: "assistant",
+          model: entry.model,
+          content: [{ type: "text", text: "一次模型成本调用。" }],
+          usage: {
+            input_tokens: entry.input,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0
+          }
+        }
+      })
+    );
+  });
+  return `${lines.join("\n")}\n`;
+}
+
+function modelTrendDayAt(now: number, daysAgo: number, hour: number, minute = 0): number {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() - daysAgo);
+  day.setHours(hour, minute, 0, 0);
+  return day.getTime();
+}
+
+/**
+ * 模型成本构成趋势主场景：3 个已定价模型 + 1 个未定价模型，跨 3 天，其余天
+ * 补零（见上方账目）。
+ */
+export function modelCostTrendScenario(overrides: Partial<MockScenario> = {}): MockScenario {
+  const now = Date.now();
+  const todayAt = modelTrendDayAt(now, 0, 0, 1);
+  const yesterdayAt = modelTrendDayAt(now, 1, 10);
+  const twoDaysAgoAt = modelTrendDayAt(now, 2, 10);
+  const files: Record<string, string> = {};
+
+  const add = (
+    slug: string,
+    cwd: string,
+    records: Array<{ at: number; model: string; input: number }>
+  ) => {
+    files[`${HOME}/.claude/projects/${projectDir(cwd)}/${slug}.jsonl`] =
+      modelTrendSessionLines(slug, cwd, records);
+  };
+
+  add("trend-today", "/repo/trend-today", [
+    { at: todayAt, model: MODEL_TREND_OPUS, input: 1_000_000 },
+    { at: todayAt + 1_000, model: MODEL_TREND_SONNET, input: 1_000_000 }
+  ]);
+  add("trend-yesterday", "/repo/trend-yesterday", [
+    { at: yesterdayAt, model: MODEL_TREND_SONNET, input: 2_000_000 },
+    { at: yesterdayAt + 1_000, model: MODEL_TREND_UNPRICED, input: 1_000_000 }
+  ]);
+  add("trend-two-days", "/repo/trend-two-days", [
+    { at: twoDaysAgoAt, model: MODEL_TREND_HAIKU, input: 1_000_000 },
+    { at: twoDaysAgoAt + 1_000, model: MODEL_TREND_SONNET, input: 1_000_000 }
+  ]);
+
+  return {
+    ...emptyScenario(),
+    updater: { currentVersion: APP_VERSION, ...overrides.updater },
+    files,
+    ...overrides
+  };
+}
+
+/**
+ * 全部模型未定价场景：今天一段 gpt-5 2M input（2.0M token）——面板走
+ * 「全部模型未定价，无法计算成本趋势」空态，不画图、不印 $0.00。
+ */
+export function modelCostTrendAllUnpricedScenario(
+  overrides: Partial<MockScenario> = {}
+): MockScenario {
+  const now = Date.now();
+  const todayAt = modelTrendDayAt(now, 0, 0, 1);
+  const files: Record<string, string> = {
+    [`${HOME}/.claude/projects/${projectDir("/repo/trend-unpriced")}/trend-unpriced.jsonl`]:
+      modelTrendSessionLines("trend-unpriced", "/repo/trend-unpriced", [
+        { at: todayAt, model: MODEL_TREND_UNPRICED, input: 2_000_000 }
+      ])
+  };
+  return {
+    ...emptyScenario(),
+    updater: { currentVersion: APP_VERSION, ...overrides.updater },
+    files,
+    ...overrides
+  };
+}
+
 type Fixtures = { scenario: MockScenario };
 
 export const test = base.extend<Fixtures>({

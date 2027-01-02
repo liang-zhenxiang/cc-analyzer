@@ -571,15 +571,18 @@ describe("UsageOverviewPage", () => {
     expect(document.querySelector('[data-probe="project-source-note"]')).toBeNull();
 
     // The stacked bar's legend prints the model family and version as readable
-    // text; the raw id stays in the tooltip so nothing is lost. `span` scopes
-    // this to the legend: the F1 flow diagram prints the same model names as
-    // SVG text nodes (tspan), which are not part of this panel.
-    expect(screen.getByText("Sonnet 4.5", { selector: "span" })).toBeInTheDocument();
-    expect(screen.getByText("Haiku 4.5", { selector: "span" })).toBeInTheDocument();
+    // text; the raw id stays in the tooltip so nothing is lost. Scope to the
+    // 「按模型分布」panel: other panels (F1 flow's SVG tspans, the model cost
+    // trend legend) print the same model names.
+    const modelPanel = screen
+      .getByRole("heading", { name: "按模型分布" })
+      .closest("section")!;
+    expect(within(modelPanel).getByText("Sonnet 4.5", { selector: "span" })).toBeInTheDocument();
+    expect(within(modelPanel).getByText("Haiku 4.5", { selector: "span" })).toBeInTheDocument();
     // select 的 option 也带同名 title（Round HH 后页面里多了模型下拉），
     // getByTitle 不认 selector——用 querySelector 直接锚图例 span。
     expect(
-      document.querySelector('span[title="claude-sonnet-4-5-20250929"]')
+      modelPanel.querySelector('span[title="claude-sonnet-4-5-20250929"]')
     ).not.toBeNull();
   });
 
