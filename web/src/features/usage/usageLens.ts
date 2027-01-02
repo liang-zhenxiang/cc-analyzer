@@ -38,6 +38,7 @@ export const USAGE_SECTIONS: readonly UsageSection[] = [
   { id: "session-compare", name: "会话对比" },
   { id: "cost-attribution", name: "成本归因" },
   { id: "distribution-row", name: "每日消耗 · 项目分布" },
+  { id: "cost-composition", name: "模型成本趋势" },
   { id: "project-cards", name: "项目卡片" },
   { id: "tag-center", name: "标签中心" },
   { id: "fingerprint-habits", name: "指纹雷达 · 工作习惯" },

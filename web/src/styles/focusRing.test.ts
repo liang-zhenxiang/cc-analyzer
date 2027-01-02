@@ -190,21 +190,23 @@ describe("焦点环的几何只走令牌", () => {
    * 项目详情（Issue #573）再加 2 条：面板本体（打开时聚焦，内嵌负偏移）与
    * 近期会话行按钮（全宽控件，内嵌负偏移）。
    * 重数后：环宽度 122、偏移 75 + 44、消费规则 128。
+   * 模型成本构成趋势（Issue #575）再加 1 条：可聚焦的 SVG 图表（正偏移）。
+   * 重数后：环宽度 123、偏移 76 + 44、消费规则 129。
    */
-  it("令牌被 128 条规则消费，环宽度 122 处、偏移 75 + 44 处、焦点竖条 7 处", () => {
+  it("令牌被 129 条规则消费，环宽度 123 处、偏移 76 + 44 处、焦点竖条 7 处", () => {
     const count = (pattern: RegExp) => ALL_SOURCE.match(pattern)?.length ?? 0;
     // 只数「消费」的规则：tokens.css 里那几块是**声明**（`--focus-ring-width: 2px;`），
     // 不含 `var(...)`，不能被算进消费方。
     const consumingRules = ALL_RULES.filter((rule) => /var\(--focus-ring-/.test(rule.body));
 
-    expect(count(/outline(?:-width)?:\s*var\(--focus-ring-width\)/g)).toBe(122);
-    expect(count(/outline-offset:\s*var\(--focus-ring-offset\)/g)).toBe(75);
+    expect(count(/outline(?:-width)?:\s*var\(--focus-ring-width\)/g)).toBe(123);
+    expect(count(/outline-offset:\s*var\(--focus-ring-offset\)/g)).toBe(76);
     // 内嵌负偏移有两种写法：直接令牌，与 calc(-1 * 令牌)（Round GG 筛选栏）。
     const insetDirect = count(/outline-offset:\s*var\(--focus-ring-inset\)/g);
     const insetCalc = count(/outline-offset:\s*calc\(-1 \* var\(--focus-ring-inset\)\)/g);
     expect(insetDirect + insetCalc).toBe(44);
     expect(count(/inset\s+var\(--focus-ring-width\)\s+0\s+0\s+var\(--accent\)/g)).toBe(7);
-    expect(consumingRules.length).toBe(128);
+    expect(consumingRules.length).toBe(129);
   });
 });
 

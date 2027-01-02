@@ -1,0 +1,319 @@
+/* 模型成本构成趋势（Issue #575）：每日按模型的估算成本堆叠面积图。
+
+   颜色只来自既有令牌：模型系列走 --chart-1..6（大面积填充只用 -soft，实色
+   只给描边 / 图例色块 / 游标点），未定价斜纹走 --warning，游标与焦点走
+   --accent。不借 --cat-*，不硬编码色值。
+
+   图形几何（viewBox、绘图区、色块 10px 等）属于「形」，写在 TSX / 这里；
+   间距一律走 --sp-*，字号行高成对走 --fs-* / --lh-*，保证 130% 字号下不裁字。
+   本图没有过渡与动画，prefers-reduced-motion 下自然保持静止。 */
+
+.root {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-2);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.scope {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.head {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+}
+
+.caliber {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.total {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  white-space: nowrap;
+}
+
+.totalLabel {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.totalValue {
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: var(--lh-md);
+  font-variant-numeric: tabular-nums;
+}
+
+.unpricedMark {
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.unpricedText {
+  color: var(--warning);
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  border-radius: var(--r-xs);
+}
+
+.chart:focus-visible {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.area {
+  /* 填充由 TSX 按模型索引内联给出（CSS module 类名无法按索引计算）。 */
+  stroke: none;
+}
+
+.areaLine {
+  fill: none;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.axisText {
+  fill: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.axisTextToday {
+  fill: var(--text-secondary);
+}
+
+.hatchBase {
+  fill: transparent;
+}
+
+.hatchLine {
+  stroke: var(--warning);
+  stroke-width: 1.5;
+}
+
+.unpricedMarker {
+  /* 轴下短斜纹条：小标记允许实色，由 pattern 的 --warning 线构成。 */
+  stroke: none;
+}
+
+.cursorBand {
+  fill: var(--accent-soft);
+}
+
+.cursorLine {
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.cursorDot {
+  fill: var(--text);
+  stroke: var(--bg-subtle);
+  stroke-width: 1.5;
+}
+
+.hit {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.readout {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+  min-height: var(--lh-base);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-inset);
+}
+
+.readoutHead {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+}
+
+.readoutDate {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: var(--lh-sm);
+}
+
+.readoutHint {
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutTotal {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.readoutModels {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readoutModel {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.readoutModelName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.readoutModelValue {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: var(--r-xs);
+}
+
+.unpricedSwatch {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--warning);
+}
+
+.unpricedSwatch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    var(--warning) 2px 3px
+  );
+  opacity: 0.8;
+}
+
+.unpricedValue {
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+
+.unpricedNote {
+  margin: 0;
+  color: var(--warning);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.legendBlock {
+  display: grid;
+  min-width: 0;
+  gap: var(--sp-1);
+}
+
+.legendList {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legendItem {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.legendName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.legendValue {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.legendShare {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.footnote {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+/* 高对比度：soft 填充在纯白 / 纯黑上仍由实色上边界线与游标区分；
+   斜纹用 --warning 实色，已是最高对比档。这里只给图表焦点补强边界。 */
+:global([data-contrast="high"]) .chart {
+  box-shadow: inset 0 0 0 1px var(--border);
+}

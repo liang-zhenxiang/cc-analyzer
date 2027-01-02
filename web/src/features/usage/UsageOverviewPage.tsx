@@ -73,6 +73,7 @@ import { buildSetupTax } from "./setupTax";
 import { SessionShapePanel } from "./SessionShapePanel";
 import { UsageCalendarPanel } from "./UsageCalendarPanel";
 import { CostHeatmapPanel } from "./CostHeatmapPanel";
+import { ModelCostTrendPanel } from "./ModelCostTrendPanel";
 import {
   addLocalDays,
   aggregateRange,
@@ -2077,6 +2078,21 @@ export function UsageOverviewPage({
               projects={range.topProjects}
               projectSources={projectSources}
             />
+            </LensSlot>
+
+            {/* 模型成本构成趋势（Issue #575）：紧接「每日 Token 消耗」所在行
+                之后，回答「每天的钱花在哪个模型上、构成怎么变」。整行——堆叠
+                面积图在半宽列里会挤成噪点；窗口跟随上方区间选择器。未定价模型
+                只标 token、不按 $0 计，自定义价改动后随 `useCustomPricing` 重算。 */}
+            <LensSlot id="cost-composition" visible={lensVisible}>
+              <div className={styles.compactionRow}>
+                <ModelCostTrendPanel
+                  inputs={inputs}
+                  days={days}
+                  now={readouts.now}
+                  scanning={scanning}
+                />
+              </div>
             </LensSlot>
 
             {/* F6 项目卡片（Round CC）：一张卡一段读数 + 14 天走势，半宽列读不全；

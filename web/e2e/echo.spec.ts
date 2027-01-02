@@ -76,11 +76,26 @@ test.describe("回声", () => {
     await expect(first.getByText("代表", { exact: true })).toHaveCount(1);
 
     // 行按时间升序：每行的 data-echo-session 是会话路径，不直接暴露时间；
-    // 用可见时间戳（MM-DD HH:mm）做单调性检查。
+    // 用可见时间戳（MM-DD HH:mm）做单调性检查。时间戳没有年份，字符串排序
+    // 在跨年窗口（12 月 → 1 月）会把 01-01 排到 12-31 前面（2027-01-02 CI
+    // 假红）：检测到同时含 12 月与 1 月时，把 1 月换算到 12 月之后再比较。
     const stamps = await first.locator("[data-echo-session]").evaluateAll((rows) =>
       rows.map((row) => row.querySelector("span")?.textContent?.trim() ?? "")
     );
-    expect(stamps).toEqual([...stamps].sort());
+    const months = stamps.map((stamp) => Number(stamp.slice(0, 2)));
+    const wrapsYear = months.includes(12) && months.includes(1);
+    const stampKey = (stamp: string): number => {
+      const match = /^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(stamp);
+      if (!match) throw new Error(`无法解析回声时间戳：${stamp}`);
+      const month = Number(match[1]);
+      const adjustedMonth = wrapsYear && month === 1 ? 13 : month;
+      return (
+        ((adjustedMonth * 32 + Number(match[2])) * 24 + Number(match[3])) * 60 +
+        Number(match[4])
+      );
+    };
+    const keys = stamps.map(stampKey);
+    expect(keys).toEqual([...keys].sort((a, b) => a - b));
 
     await head.click();
     await expect(head).toHaveAttribute("aria-expanded", "false");
