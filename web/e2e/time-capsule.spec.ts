@@ -1,4 +1,4 @@
-import { test, expect, defaultScenario } from "./fixtures";
+import { test, expect, defaultScenario, emptyScenario } from "./fixtures";
 
 /**
  * 时间胶囊（Issue #325）端到端：
@@ -73,8 +73,20 @@ test("时间胶囊：100 天前的记录让卡片出现", { tag: "@time-capsule"
 });
 
 test.describe("没有可比的历史日", () => {
-  // 独立场景：默认夹具的日期与三个候选日都不重合，胶囊整卡不渲染。
-  test.use({ scenario: defaultScenario() });
+  // 独立场景：只在「3 天前」放一条记录——三个候选日（一年前同日 / 上个月同日 /
+  // 100 天前）都不与它重合，胶囊整卡不渲染。此前复用 defaultScenario 的固定
+  // 日期夹具，2027-01-02 时它的 2026-01-02 恰好撞上「一年前的今天」而假红；
+  // 相对日期构造在任何一天都成立。
+  test.use({
+    scenario: emptyScenario({
+      files: {
+        "/Users/e2e/.claude/projects/-repo-capsule/capsule-recent.jsonl": sessionAt(
+          Date.now() - 3 * DAY,
+          "capsule-recent"
+        )
+      }
+    })
+  });
 
   test("时间胶囊：整卡不渲染", { tag: "@time-capsule" }, async ({ page }) => {
     await page.goto("/");
